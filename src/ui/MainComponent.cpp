@@ -488,7 +488,7 @@ void MainComponent::resized()
     // visual con el usuario).
     if (isWavesViewVisible)
     {
-        const int wavesHeight = juce::jlimit(140, 200, area.getHeight() * 2 / 5);
+        const int wavesHeight = juce::jlimit(105, 150, area.getHeight() * 3 / 10);
         precisionWaves.setBounds(area.removeFromTop(wavesHeight));
         area.removeFromTop(6);
     }
