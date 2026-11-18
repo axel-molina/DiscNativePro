@@ -173,7 +173,7 @@ DeckComponent::DeckComponent(int deckNum, DeckPlayer& player, AudioEngine& audio
 
     pitchSlider.setSliderStyle(juce::Slider::LinearVertical);
     pitchSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-    pitchSlider.setRange(-8.0, 8.0, 0.05);
+    pitchSlider.setRange(-10.0, 10.0, 0.05);
     pitchSlider.setValue(0.0);
     pitchSlider.setDoubleClickReturnValue(true, 0.0);
     pitchSlider.onValueChange = [this]() {

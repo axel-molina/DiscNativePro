@@ -3005,3 +3005,24 @@ Vista conmutable estilo VirtualDJ/rekordbox para beatmatch manual, aprobada por 
 - Capturas con la app real (`/tmp/dnp-onda.png`, `/tmp/dnp-onda-seek.png`, `/tmp/dnp-paused.png`): dos tracks cargados (110.0 y 119.7 BPM) sonando → lanes full-width scrolleando, aguja roja central, números de compás coherentes con la escala (espaciado medido ≈ 168 px/s = ancho/8), medidor de fase visible, región reproducida sombreada. Clic en la lane inferior hizo seek en Deck 2 (tiempo restante y overview cambiaron) y con transporte parado la vista quedó congelada. Vista clásica intacta al construir (captura previa al toggle).
 - Automatización de clics detenida al detectar que la ventana se movió (el usuario estaba operando la app en paralelo); la iteración visual de proporciones queda para su revisión en vivo.
 - Pendiente de probar en vivo por el usuario: zoom con rueda (cliclick no soporta scroll; el código espeja el handler probado de VerticalWaveform) y arrastre fino. Paso 2 (scratch vinilo) fuera de alcance.
+
+---
+
+# P49 (rama p48-precision-waves): rango de pitch ±10 % (SYNC 110.1)
+
+## Diagnóstico
+Log temporal (ya retirado) del caso reportado por el usuario: pista origen 109.9966666667 (label 110.0), pista a sincronizar original 119.6928571429 → pitch necesario −8.1009 %, fuera del rango ±8 % → clamp a −8.0 % → BPM resultante 110.1174 (label 110.1). No era redondeo ni error de la matemática: era el clamp del fader (el label ya marcaba «! SYNC fuera de rango»).
+
+## Decisión del usuario
+Ampliar el rango por defecto a **±10 %** (opción recomendada).
+
+## Cambios
+- `src/audio/DeckPlayer.h`: `pitchRange` por defecto 8 → 10 (y comentario del setter).
+- `src/ui/DeckComponent.cpp`: slider de pitch −10…+10 (paso 0.05).
+- `src/ui/SettingsModalComponent.cpp`: opción 1 del combo ±8 → ±10 (es/en) y mapeo 10.0f.
+- `src/midi/MidiManager.cpp`: ciclo de rango por MIDI (genérico y Denon) devuelve a 10 en vez de 8.
+
+## Verificación
+- Comprobación numérica del caso real: con ±10 % el pitch −8.1009 % entra y el BPM resultante es 109.9967 (label 110.0); con ±8 % era 110.1174 (label 110.1).
+- `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
+- **Pendiente de validación humana**: repetir SYNC con esas pistas y comprobar que queda 110.0 sin aviso de fuera de rango; el slider llega a ±10 y el combo de Ajustes dice ±10 %.

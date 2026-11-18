@@ -50,7 +50,7 @@ public:
     double getBeatPhase() const;
 
     // Tempo / Pitch
-    void setPitchPercent(float percent); // -8.0 to +8.0, etc.
+    void setPitchPercent(float percent); // -10.0 to +10.0 por defecto
     float getPitchPercent() const { return pitchPercent.load(); }
     bool isPitchClamped() const { return pitchClamped.load(); }
     void setPitchBend(float bend); // Temporary nudge (e.g. +/- 0.05)
@@ -237,7 +237,7 @@ private:
 
     std::atomic<float> pitchPercent { 0.0f };
     std::atomic<float> pitchBend { 0.0f };
-    std::atomic<float> pitchRange { 8.0f };
+    std::atomic<float> pitchRange { 10.0f };
     std::atomic<bool> pitchClamped { false };
     std::atomic<int> jogMode { 0 };
     std::atomic<bool> keylock { true };

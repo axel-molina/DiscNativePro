@@ -344,7 +344,7 @@ bool MidiManager::dispatchMappedAction(const MidiActionDefinition& def, const ju
         {
             auto& d1 = engine.getDeck(0);
             float cur = d1.getPitchRange();
-            d1.setPitchRange((cur < 12.0f) ? 16.0f : ((cur < 30.0f) ? 50.0f : 8.0f));
+            d1.setPitchRange((cur < 12.0f) ? 16.0f : ((cur < 30.0f) ? 50.0f : 10.0f));
             return true;
         }
     }
@@ -423,7 +423,7 @@ bool MidiManager::dispatchMappedAction(const MidiActionDefinition& def, const ju
         {
             auto& d2 = engine.getDeck(1);
             float cur = d2.getPitchRange();
-            d2.setPitchRange((cur < 12.0f) ? 16.0f : ((cur < 30.0f) ? 50.0f : 8.0f));
+            d2.setPitchRange((cur < 12.0f) ? 16.0f : ((cur < 30.0f) ? 50.0f : 10.0f));
             return true;
         }
     }
@@ -1419,7 +1419,7 @@ void MidiManager::handleDenonMessage(const juce::MidiMessage& message)
                 {
                     auto& d = engine.getDeck(0);
                     const float cur = d.getPitchRange();
-                    d.setPitchRange((cur < 12.0f) ? 16.0f : ((cur < 30.0f) ? 50.0f : 8.0f));
+                    d.setPitchRange((cur < 12.0f) ? 16.0f : ((cur < 30.0f) ? 50.0f : 10.0f));
                     return;
                 }
                 case DenonMidi::kHotCue1:
@@ -1469,7 +1469,7 @@ void MidiManager::handleDenonMessage(const juce::MidiMessage& message)
                 {
                     auto& d = engine.getDeck(1);
                     const float cur = d.getPitchRange();
-                    d.setPitchRange((cur < 12.0f) ? 16.0f : ((cur < 30.0f) ? 50.0f : 8.0f));
+                    d.setPitchRange((cur < 12.0f) ? 16.0f : ((cur < 30.0f) ? 50.0f : 10.0f));
                     return;
                 }
                 case DenonMidi::kHotCue1:

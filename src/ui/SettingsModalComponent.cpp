@@ -390,7 +390,7 @@ void SettingsModalComponent::setupGeneralTab()
     pitchRangeLabel.setColour(juce::Label::textColourId, juce::Colour::fromRGB(160, 165, 180));
     bodyContent.addChildComponent(pitchRangeLabel);
 
-    pitchRangeCombo.addItem(juce::String::fromUTF8("±8% (Precisión estándar Club)"), 1);
+    pitchRangeCombo.addItem(juce::String::fromUTF8("±10% (Precisión estándar Club)"), 1);
     pitchRangeCombo.addItem(juce::String::fromUTF8("±16% (Rango extendido)"), 2);
     pitchRangeCombo.addItem(juce::String::fromUTF8("±50% (Extremo / Transiciones abiertas)"), 3);
 
@@ -401,7 +401,7 @@ void SettingsModalComponent::setupGeneralTab()
 
     pitchRangeCombo.onChange = [this]() {
         int id = pitchRangeCombo.getSelectedId();
-        float r = 8.0f;
+        float r = 10.0f;
         if (id == 2) r = 16.0f;
         else if (id == 3) r = 50.0f;
         audioEngine.setPitchRange(r);
@@ -770,7 +770,7 @@ void SettingsModalComponent::refreshLanguage()
     pitchRangeLabel.setText(LanguageManager::trUtf8("Rango de Pitch por defecto:", "Default Pitch Range:"), juce::dontSendNotification);
     int curPitch = pitchRangeCombo.getSelectedId();
     pitchRangeCombo.clear(juce::dontSendNotification);
-    pitchRangeCombo.addItem(LanguageManager::trUtf8("±8% (Precisión estándar Club)", "±8% (Standard Club Precision)"), 1);
+    pitchRangeCombo.addItem(LanguageManager::trUtf8("±10% (Precisión estándar Club)", "±10% (Standard Club Precision)"), 1);
     pitchRangeCombo.addItem(LanguageManager::trUtf8("±16% (Rango extendido)", "±16% (Extended Range)"), 2);
     pitchRangeCombo.addItem(LanguageManager::trUtf8("±50% (Extremo / Transiciones abiertas)", "±50% (Extreme / Open Transitions)"), 3);
     pitchRangeCombo.setSelectedId(curPitch > 0 ? curPitch : 1, juce::dontSendNotification);
