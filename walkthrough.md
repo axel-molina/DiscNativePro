@@ -3076,3 +3076,19 @@ El usuario confirmó: **«listo quedó bien el sync»**. Con el rango ±10 % el 
 ## Verificación
 - `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
 - **Pendiente de validación humana**: modo ONDA sin onda central (hueco vacío en el mixer, knobs/meter/crossfader intactos); modo 2 decks con la onda central como antes; alternar ida y vuelta sin regresiones.
+
+---
+
+# P53 (rama p48-precision-waves, paso 3): faders de bandeja al centro en modo ONDA
+
+> Usuario (2026-11-18): «mover los faders de volumen de cada bandeja al centro en donde estaban los waves, justo debajo de los knobs de master y phones y de los vumetros».
+
+## Cambios
+- `ChannelStripComponent::setFaderVisible(bool)`: oculta/muestra el fader original del strip.
+- `CenterColumnComponent::setOndaMode(bool)` (reemplaza `setWaveformVisible`): oculta la onda vertical y muestra dos faders en su hueco (Deck 1 izquierda, Deck 2 derecha), debajo de la sección superior de knobs/vumetro. Los faders escriben en `mixer.getChannel(i).volumeFader` y el timer los sincroniza con MIDI/Automix (patrón del strip, `dontSendNotification` mientras se arrastra).
+- `MixerComponent::setOndaMode(bool)`: reenvía al centro y oculta/muestra los faders de ambos strips.
+- `MainComponent`: el toggle ONDA llama a `mixer.setOndaMode(isWavesViewVisible)`.
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
+- **Pendiente de validación humana**: en modo ONDA los dos faders están en el centro y controlan el volumen real de cada bandeja; al volver a 2 decks reaparecen los faders en los strips y la onda central; no hay controles duplicados visibles.

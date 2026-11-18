@@ -18,6 +18,9 @@ public:
     void resized() override;
     void timerCallback() override;
 
+    // P53: en modo ONDA el fader se muestra en la columna central.
+    void setFaderVisible(bool visible);
+
 private:
     int index;
     ChannelStrip& strip;

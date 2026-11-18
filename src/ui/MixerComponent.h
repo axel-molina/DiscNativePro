@@ -14,8 +14,8 @@ public:
     void paint(juce::Graphics& g) override;
     void resized() override;
 
-    // P52: modo ONDA oculta la onda vertical del centro sin tocar el mixer.
-    void setWaveformVisible(bool visible);
+    // P52/P53: modo ONDA cambia la onda central por los faders de bandeja.
+    void setOndaMode(bool active);
 
 private:
     ChannelStripComponent channel1;

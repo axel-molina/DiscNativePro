@@ -18,9 +18,10 @@ public:
     void resized() override;
     void timerCallback() override;
 
-    // P52: en modo ONDA se oculta solo la onda vertical; el resto del mixer
-    // (knobs, medidor, crossfader, tempo blend) sigue igual.
-    void setWaveformVisible(bool visible);
+    // P52/P53: en modo ONDA la onda vertical se cambia por los dos faders de
+    // volumen; el resto del mixer (knobs, medidor, crossfader, tempo blend)
+    // sigue igual.
+    void setOndaMode(bool active);
 
 private:
     void syncTempoBlendState();
@@ -46,6 +47,11 @@ private:
     juce::Label deck2Label;
     juce::Slider crossfader;
     DjLookAndFeel djLookAndFeel;
+
+    // P53: faders de bandeja reubicados en el hueco de la onda (modo ONDA).
+    juce::Slider ondaFader1;
+    juce::Slider ondaFader2;
+    bool ondaMode { false };
 
     int tempoBlendSignature = -1;
 

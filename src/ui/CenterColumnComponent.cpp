@@ -72,6 +72,22 @@ CenterColumnComponent::CenterColumnComponent(AudioEngine& engine)
     };
     addAndMakeVisible(crossfader);
 
+    // P53: faders de bandeja para el modo ONDA. Apuntan a los mismos atomicos
+    // que los faders de los channel strips (una sola verdad: el mixer).
+    auto setupOndaFader = [this](juce::Slider* f, int channel) {
+        f->setLookAndFeel(&djLookAndFeel);
+        f->setSliderStyle(juce::Slider::LinearVertical);
+        f->setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+        f->setRange(0.0, 1.0, 0.01);
+        f->setValue(mixer.getChannel(channel).volumeFader.load(), juce::dontSendNotification);
+        f->onValueChange = [this, f, channel]() {
+            mixer.getChannel(channel).volumeFader.store((float)f->getValue());
+        };
+        addChildComponent(f); // ocultos hasta activar ONDA
+    };
+    setupOndaFader(&ondaFader1, 0);
+    setupOndaFader(&ondaFader2, 1);
+
     syncTempoBlendState();
     startTimerHz(60);
 }
@@ -80,11 +96,16 @@ CenterColumnComponent::~CenterColumnComponent()
 {
     stopTimer();
     crossfader.setLookAndFeel(nullptr);
+    ondaFader1.setLookAndFeel(nullptr);
+    ondaFader2.setLookAndFeel(nullptr);
 }
 
-void CenterColumnComponent::setWaveformVisible(bool visible)
+void CenterColumnComponent::setOndaMode(bool active)
 {
-    verticalWaveform.setVisible(visible);
+    ondaMode = active;
+    verticalWaveform.setVisible(!active);
+    ondaFader1.setVisible(active);
+    ondaFader2.setVisible(active);
     resized();
 }
 
@@ -107,6 +128,16 @@ void CenterColumnComponent::timerCallback()
     if (!crossfader.isMouseButtonDown())
     {
         crossfader.setValue(mixer.getCrossfader(), juce::dontSendNotification);
+    }
+
+    // P53: los faders del centro (modo ONDA) siguen al mixer en tiempo real
+    // (MIDI / Automix), igual que los faders de los channel strips.
+    if (ondaMode)
+    {
+        if (!ondaFader1.isMouseButtonDown())
+            ondaFader1.setValue(mixer.getChannel(0).volumeFader.load(), juce::dontSendNotification);
+        if (!ondaFader2.isMouseButtonDown())
+            ondaFader2.setValue(mixer.getChannel(1).volumeFader.load(), juce::dontSendNotification);
     }
 
     // El motor es la unica verdad del Tempo Blend (AutoMix tambien lo cambia por codigo)
@@ -242,6 +273,21 @@ void CenterColumnComponent::resized()
     bottomArea.removeFromTop(4);
     crossfader.setBounds(bottomArea.reduced(4, 0));
 
-    // 3. Middle Section: Dual Vertical Waveform fills all remaining space!
-    verticalWaveform.setBounds(area);
+    // 3. Middle Section: en modo ONDA los dos faders ocupan el hueco de la
+    // onda vertical (Deck 1 izquierda, Deck 2 derecha); si no, la onda sigue
+    // llenando todo el espacio restante.
+    if (ondaMode)
+    {
+        auto faderArea = area.reduced(20, 8);
+        const int gap = 24;
+        const int faderWidth = juce::jmax(20, (faderArea.getWidth() - gap) / 2);
+        auto left = faderArea.removeFromLeft(faderWidth);
+        faderArea.removeFromLeft(gap);
+        ondaFader1.setBounds(left);
+        ondaFader2.setBounds(faderArea);
+    }
+    else
+    {
+        verticalWaveform.setBounds(area);
+    }
 }

@@ -73,6 +73,12 @@ ChannelStripComponent::~ChannelStripComponent()
     volumeFader.setLookAndFeel(nullptr);
 }
 
+void ChannelStripComponent::setFaderVisible(bool visible)
+{
+    volumeFader.setVisible(visible);
+    resized();
+}
+
 void ChannelStripComponent::timerCallback()
 {
     vuMeter.setLevels(strip.meterPeakLeft.load(), strip.meterPeakRight.load());

@@ -15,9 +15,12 @@ MixerComponent::~MixerComponent()
 {
 }
 
-void MixerComponent::setWaveformVisible(bool visible)
+void MixerComponent::setOndaMode(bool active)
 {
-    centerColumn.setWaveformVisible(visible);
+    centerColumn.setOndaMode(active);
+    channel1.setFaderVisible(!active);
+    channel2.setFaderVisible(!active);
+    resized();
 }
 
 void MixerComponent::paint(juce::Graphics& g)
