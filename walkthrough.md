@@ -3044,3 +3044,19 @@ El usuario confirmó: **«listo quedó bien el sync»**. Con el rango ±10 % el 
 ## Verificación
 - `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
 - **Pendiente de validación humana**: clic suelto sobre una lane no mueve la aguja; mantener clic y arrastrar mueve la onda como antes; rueda y selección de lane por mitad (deck 1 arriba / deck 2 abajo) sin cambios.
+
+---
+
+# P51 (rama p48-precision-waves): clic sin seek en los waves centrales (modo 2 decks)
+
+> Usuario (2026-11-18): «quiero el mismo fix en los waves centrales del modo 2 decks, para que sea una funcionalidad por defecto».
+
+## Cambios
+- `src/ui/VerticalWaveform.cpp::mouseDown()`: ya no llama a `setPosition()`; el ancla del arrastre es la posición actual del deck (`dragAnchorPos = d.getPosition()`), con `dragAnchorY = e.position.y`.
+- `mouseDrag()` queda igual: arrastre vertical mueve la onda de forma relativa.
+- Se elimina `timeAtY()` (sin uso) y se actualiza el comentario de la clase.
+- `OverviewWaveform` (ondas sobre cada plato) NO se toca: el usuario las excluyó explícitamente.
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
+- **Pendiente de validación humana**: clic suelto en la onda central (mitad izquierda/derecha) no mueve la aguja; mantener clic y arrastrar mueve la onda como antes; zoom con rueda sin cambios.

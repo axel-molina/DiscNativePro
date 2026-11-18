@@ -42,13 +42,6 @@ DeckPlayer& VerticalWaveform::deckForX(float x) const
     return x < (float)getWidth() * 0.5f ? deck1 : deck2;
 }
 
-double VerticalWaveform::timeAtY(const DeckPlayer& player, float y) const
-{
-    const float centerY = std::floor((float)getHeight() * 0.5f);
-    // Misma geometria que renderDeckHalf(): arriba = futuro.
-    return player.getPosition() + (double)(centerY - y) / (double)pixelsPerSecond;
-}
-
 void VerticalWaveform::applyDragPosition(const juce::MouseEvent& e)
 {
     auto& d = (dragDeck == 0) ? deck1 : deck2;
@@ -71,12 +64,10 @@ void VerticalWaveform::mouseDown(const juce::MouseEvent& e)
     }
 
     dragDeck = (&d == &deck1) ? 0 : 1;
-    // Clic simple: salto al instante que hay bajo el puntero.
-    const double dur = d.getLengthInSeconds();
-    dragAnchorPos = juce::jlimit(0.0, dur, timeAtY(d, e.position.y));
+    // P51: el clic suelto NO reubica la aguja (igual que en las ondas ONDA).
+    // El ancla es la posición actual; solo mouseDrag desplaza la onda.
+    dragAnchorPos = d.getPosition();
     dragAnchorY = e.position.y;
-    d.setPosition(dragAnchorPos);
-    repaint();
 }
 
 void VerticalWaveform::mouseDrag(const juce::MouseEvent& e)
