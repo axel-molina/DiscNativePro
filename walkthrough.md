@@ -3107,3 +3107,17 @@ El usuario confirmó: **«listo quedó bien el sync»**. Con el rango ±10 % el 
 ## Verificación
 - `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
 - **Pendiente de validación humana**: en ONDA cada fader tiene su vumetro al lado con niveles reales y los strips no muestran fader ni vumetro; en 2 decks todo vuelve al strip con la onda central.
+
+---
+
+# P55 (rama p48-precision-waves, paso 4): sin vinilos en modo ONDA
+
+> Usuario (2026-11-18): «ahora lo que vamos a hacer es quitar los vinilos de cada lado, los discos se van». Solo en modo ONDA; el hueco queda vacío; en 2 decks siguen igual.
+
+## Cambios
+- `DeckComponent`: `setOndaMode(bool)` y helper `refreshJogWheelVisibility()`; visibilidad = `!ondaMode && !isVideoMode && !isDragOver`. Se sustituyeron todos los `jogWheel.setVisible(...)` directos (10 call sites: carga, video, drag&drop, resized) por el helper, para que ninguna acción vuelva a mostrar el disco en ONDA.
+- `MainComponent`: el toggle ONDA llama a `deck1.setOndaMode()` y `deck2.setOndaMode()`.
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
+- **Pendiente de validación humana**: ONDA sin discos en ninguna bandeja (pitch, transporte, hot cues y overview intactos); 2 decks con jog wheel visible incluso tras cargar/video/drag; alternar sin regresiones.

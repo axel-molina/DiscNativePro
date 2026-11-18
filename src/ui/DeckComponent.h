@@ -61,6 +61,8 @@ public:
     void loadYouTubeVideo(const struct YouTubeSearchResult& result, LoadOrigin origin = LoadOrigin::User);
     bool isVideoModeActive() const { return isVideoMode; }
     bool isVideoPlayingActive() const { return isVideoPlaying; }
+    // P55: en modo ONDA el disco (jog wheel) se oculta; el resto del deck sigue.
+    void setOndaMode(bool active);
     void setVideoVolume(float effectiveVolume);
     void playVideo();
     void pauseVideo();
@@ -97,6 +99,7 @@ private:
     void loadAudioFileNow(const juce::File& file, LoadOrigin origin);
     void loadYouTubeVideoNow(const struct YouTubeSearchResult& result, LoadOrigin origin);
 
+    void refreshJogWheelVisibility();
     void updateLabels();
     void updateKeyLockButton();
     void updateKeyShiftDisplay();
@@ -111,6 +114,7 @@ private:
     juce::Colour accent;
     bool isDragOver { false };
     bool isVideoMode { false };
+    bool ondaMode { false };
     bool isVideoPlaying { false };
     bool isExtractingAudio { false };
     float extractionProgress { 0.0f };

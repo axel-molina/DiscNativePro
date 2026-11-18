@@ -87,6 +87,8 @@ MainComponent::MainComponent()
         topBar.setWavesActive(isWavesViewVisible);
         precisionWaves.setVisible(isWavesViewVisible);
         mixer.setOndaMode(isWavesViewVisible);
+        deck1.setOndaMode(isWavesViewVisible);
+        deck2.setOndaMode(isWavesViewVisible);
         resized();
     };
 

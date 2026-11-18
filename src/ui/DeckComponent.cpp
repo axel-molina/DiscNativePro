@@ -469,6 +469,20 @@ DeckComponent::~DeckComponent()
     pitchSlider.setLookAndFeel(nullptr);
 }
 
+void DeckComponent::setOndaMode(bool active)
+{
+    ondaMode = active;
+    refreshJogWheelVisibility();
+    resized();
+}
+
+void DeckComponent::refreshJogWheelVisibility()
+{
+    // P55: en modo ONDA el disco no se muestra; video y drag&drop siguen
+    // ocultándolo igual que antes. Fuente única para todos los call sites.
+    jogWheel.setVisible(!ondaMode && !isVideoMode && !isDragOver);
+}
+
 void DeckComponent::languageChanged()
 {
     if (!isLoaded())
@@ -552,7 +566,7 @@ void DeckComponent::loadAudioFileNow(const juce::File& file, LoadOrigin origin)
             videoPlayer->stop();
             videoPlayer->setVisible(false);
         }
-        jogWheel.setVisible(true);
+        refreshJogWheelVisibility();
 
         // Garantizar que CoreAudio este activo para el streaming del deck
         engine.ensureAudioDeviceRunning();
@@ -631,7 +645,7 @@ void DeckComponent::fileDragEnter(const juce::StringArray&, int, int)
 {
     isDragOver = true;
     if (!isVideoMode)
-        jogWheel.setVisible(false);
+        refreshJogWheelVisibility();
     repaint();
 }
 
@@ -639,7 +653,7 @@ void DeckComponent::fileDragExit(const juce::StringArray&)
 {
     isDragOver = false;
     if (!isVideoMode)
-        jogWheel.setVisible(true);
+        refreshJogWheelVisibility();
     repaint();
 }
 
@@ -647,7 +661,7 @@ void DeckComponent::filesDropped(const juce::StringArray& files, int /*x*/, int 
 {
     isDragOver = false;
     if (!isVideoMode)
-        jogWheel.setVisible(true);
+        refreshJogWheelVisibility();
     for (const auto& f : files)
     {
         juce::File file(f);
@@ -669,7 +683,7 @@ void DeckComponent::itemDragEnter(const SourceDetails&)
 {
     isDragOver = true;
     if (!isVideoMode)
-        jogWheel.setVisible(false);
+        refreshJogWheelVisibility();
     repaint();
 }
 
@@ -677,7 +691,7 @@ void DeckComponent::itemDragExit(const SourceDetails&)
 {
     isDragOver = false;
     if (!isVideoMode)
-        jogWheel.setVisible(true);
+        refreshJogWheelVisibility();
     repaint();
 }
 
@@ -685,7 +699,7 @@ void DeckComponent::itemDropped(const SourceDetails& dragSourceDetails)
 {
     isDragOver = false;
     if (!isVideoMode)
-        jogWheel.setVisible(true);
+        refreshJogWheelVisibility();
     juce::String desc = dragSourceDetails.description.toString();
     if (desc.startsWith("yt:"))
     {
@@ -750,7 +764,7 @@ void DeckComponent::loadYouTubeVideoNow(const YouTubeSearchResult& result, LoadO
 
         videoPlayer->loadVideo(result.id, result.title, autoplay);
         videoPlayer->setVisible(true);
-        jogWheel.setVisible(false);
+        refreshJogWheelVisibility();
 
         auto displayTitle = result.title.isNotEmpty() ? result.title : ("YouTube Video (" + result.id + ")");
         auto displayArtist = result.artist.isNotEmpty() ? result.artist : "YouTube DJ";
@@ -788,7 +802,7 @@ void DeckComponent::loadYouTubeVideoNow(const YouTubeSearchResult& result, LoadO
         videoPlayer->stop();
         videoPlayer->setVisible(false);
     }
-    jogWheel.setVisible(true);
+    refreshJogWheelVisibility();
 
     auto displayTitle = result.title.isNotEmpty() ? result.title : ("YouTube Video (" + result.id + ")");
     auto displayArtist = result.artist.isNotEmpty() ? result.artist : "YouTube DJ";
@@ -1832,7 +1846,7 @@ void DeckComponent::resized()
             videoPlayer->setBounds(area);
             videoPlayer->setVisible(isVideoMode);
         }
-        jogWheel.setVisible(!isVideoMode);
+        refreshJogWheelVisibility();
     }
     else
     {
@@ -1845,7 +1859,7 @@ void DeckComponent::resized()
             videoPlayer->setBounds(area);
             videoPlayer->setVisible(isVideoMode);
         }
-        jogWheel.setVisible(!isVideoMode);
+        refreshJogWheelVisibility();
     }
 
     // Layout Pitch Area
