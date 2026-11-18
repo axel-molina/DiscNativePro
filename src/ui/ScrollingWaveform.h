@@ -20,9 +20,9 @@ public:
     void timerCallback() override;
     void visibilityChanged() override;
 
-    // Clic = seek al instante bajo el puntero (mitad superior = Deck 1,
-    // inferior = Deck 2); arrastre horizontal = mover la posicion de ese
-    // deck; rueda = zoom compartido (espejo de VerticalWaveform, eje X).
+    // Mitad superior = Deck 1, inferior = Deck 2. Clic suelto = sin seek;
+    // arrastre horizontal = mover la posición de ese deck de forma relativa;
+    // rueda = zoom compartido (espejo de VerticalWaveform, eje X).
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseDrag(const juce::MouseEvent& e) override;
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
@@ -32,7 +32,6 @@ private:
                           juce::Rectangle<float> area, int deckIndex, bool invert);
     void drawPhaseIndicator(juce::Graphics& g, juce::Rectangle<float> bounds);
     DeckPlayer& deckForY(float y) const;
-    double timeAtX(const DeckPlayer& player, float x) const;
     void applyDragPosition(const juce::MouseEvent& e);
 
     DeckPlayer& deck1;

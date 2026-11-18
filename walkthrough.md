@@ -3029,3 +3029,18 @@ Ampliar el rango por defecto a **±10 %** (opción recomendada).
 
 ## Validación humana (2026-11-18) — P49
 El usuario confirmó: **«listo quedó bien el sync»**. Con el rango ±10 % el SYNC alcanza el BPM objetivo sin clamp. Decisión adicional: **el browser se deja como está** (mínimo 190 px con ONDA activo) — no se sube a 240 ni se restaura la fórmula proporcional. Sin cambios de código para el browser.
+
+---
+
+# P50 (rama p48-precision-waves): clic sin seek en las ondas superiores (modo ONDA)
+
+> Usuario (2026-11-18): «al hacer clic para arrastrar la onda se reposiciona según donde hice clic, mismo comportamiento que los waves centrales; quiero que mantener clic me permita mover la onda como actualmente pero sin reubicar el wave».
+
+## Cambios
+- `src/ui/ScrollingWaveform.cpp::mouseDown()`: ya no llama a `d.setPosition()`. El ancla del arrastre es la posición actual del deck (`dragAnchorPos = d.getPosition()`), con `dragAnchorX = e.position.x`.
+- `mouseDrag()` queda igual: `setPosition(ancla + (anchorX - x)/pixelsPerSecond)` → el arrastre mueve la onda de forma relativa, sin el salto inicial.
+- Se elimina `timeAtX()` (quedó sin uso) y se actualiza el comentario de la clase.
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
+- **Pendiente de validación humana**: clic suelto sobre una lane no mueve la aguja; mantener clic y arrastrar mueve la onda como antes; rueda y selección de lane por mitad (deck 1 arriba / deck 2 abajo) sin cambios.

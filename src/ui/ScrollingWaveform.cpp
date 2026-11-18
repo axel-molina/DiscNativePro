@@ -67,12 +67,6 @@ DeckPlayer& ScrollingWaveform::deckForY(float y) const
     return y < (float)getHeight() * 0.5f ? deck1 : deck2;
 }
 
-double ScrollingWaveform::timeAtX(const DeckPlayer& player, float x) const
-{
-    const float centerX = std::floor((float)getWidth() * 0.5f);
-    return player.getPosition() + (double)(x - centerX) / (double)pixelsPerSecond;
-}
-
 void ScrollingWaveform::applyDragPosition(const juce::MouseEvent& e)
 {
     auto& d = (dragDeck == 0) ? deck1 : deck2;
@@ -95,11 +89,10 @@ void ScrollingWaveform::mouseDown(const juce::MouseEvent& e)
     }
 
     dragDeck = (&d == &deck1) ? 0 : 1;
-    const double dur = d.getLengthInSeconds();
-    dragAnchorPos = juce::jlimit(0.0, dur, timeAtX(d, e.position.x));
+    // P50: el clic suelto NO reubica la aguja. El ancla es la posición actual;
+    // solo mouseDrag desplaza la onda, de forma relativa al arrastre.
+    dragAnchorPos = d.getPosition();
     dragAnchorX = e.position.x;
-    d.setPosition(dragAnchorPos);
-    repaint();
 }
 
 void ScrollingWaveform::mouseDrag(const juce::MouseEvent& e)
