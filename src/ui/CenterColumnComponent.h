@@ -48,9 +48,12 @@ private:
     juce::Slider crossfader;
     DjLookAndFeel djLookAndFeel;
 
-    // P53: faders de bandeja reubicados en el hueco de la onda (modo ONDA).
+    // P53/P54: faders de bandeja y sus vumetros reubicados en el hueco de la
+    // onda (modo ONDA).
     juce::Slider ondaFader1;
     juce::Slider ondaFader2;
+    VuMeter ondaMeter1;
+    VuMeter ondaMeter2;
     bool ondaMode { false };
 
     int tempoBlendSignature = -1;

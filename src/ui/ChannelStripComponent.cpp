@@ -75,7 +75,9 @@ ChannelStripComponent::~ChannelStripComponent()
 
 void ChannelStripComponent::setFaderVisible(bool visible)
 {
+    // P54: el vumetro se va con su fader al centro en modo ONDA.
     volumeFader.setVisible(visible);
+    vuMeter.setVisible(visible);
     resized();
 }
 
@@ -126,7 +128,7 @@ void ChannelStripComponent::paint(juce::Graphics& g)
     g.drawHorizontalLine(32, 4.0f, (float)getWidth() - 4.0f);
 
     // Separator between FILTER knob and Volume Fader (cleanly raised with ample fader headroom)
-    if (faderSeparatorY > 0.0f)
+    if (volumeFader.isVisible() && faderSeparatorY > 0.0f)
     {
         g.setColour(juce::Colour::fromRGB(36, 42, 56));
         g.drawHorizontalLine((int)faderSeparatorY, 4.0f, (float)getWidth() - 4.0f);

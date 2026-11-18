@@ -87,6 +87,8 @@ CenterColumnComponent::CenterColumnComponent(AudioEngine& engine)
     };
     setupOndaFader(&ondaFader1, 0);
     setupOndaFader(&ondaFader2, 1);
+    addChildComponent(ondaMeter1); // ocultos hasta activar ONDA
+    addChildComponent(ondaMeter2);
 
     syncTempoBlendState();
     startTimerHz(60);
@@ -106,6 +108,8 @@ void CenterColumnComponent::setOndaMode(bool active)
     verticalWaveform.setVisible(!active);
     ondaFader1.setVisible(active);
     ondaFader2.setVisible(active);
+    ondaMeter1.setVisible(active);
+    ondaMeter2.setVisible(active);
     resized();
 }
 
@@ -138,6 +142,8 @@ void CenterColumnComponent::timerCallback()
             ondaFader1.setValue(mixer.getChannel(0).volumeFader.load(), juce::dontSendNotification);
         if (!ondaFader2.isMouseButtonDown())
             ondaFader2.setValue(mixer.getChannel(1).volumeFader.load(), juce::dontSendNotification);
+        ondaMeter1.setLevels(mixer.getChannel(0).meterPeakLeft.load(), mixer.getChannel(0).meterPeakRight.load());
+        ondaMeter2.setLevels(mixer.getChannel(1).meterPeakLeft.load(), mixer.getChannel(1).meterPeakRight.load());
     }
 
     // El motor es la unica verdad del Tempo Blend (AutoMix tambien lo cambia por codigo)
@@ -280,11 +286,20 @@ void CenterColumnComponent::resized()
     {
         auto faderArea = area.reduced(20, 8);
         const int gap = 24;
-        const int faderWidth = juce::jmax(20, (faderArea.getWidth() - gap) / 2);
-        auto left = faderArea.removeFromLeft(faderWidth);
+        const int halfWidth = juce::jmax(36, (faderArea.getWidth() - gap) / 2);
+        auto leftHalf = faderArea.removeFromLeft(halfWidth);
         faderArea.removeFromLeft(gap);
-        ondaFader1.setBounds(left);
-        ondaFader2.setBounds(faderArea);
+
+        // Mismo patrón que el channel strip: fader a la izquierda, vumetro
+        // angosto a la derecha, ambos dentro de la mitad del deck.
+        auto placeDeck = [](juce::Rectangle<int> half, juce::Slider& fader, VuMeter& meter) {
+            auto meterArea = half.removeFromRight(juce::jmin(12, half.getWidth() / 4));
+            half.removeFromRight(4);
+            meter.setBounds(meterArea.reduced(0, 2));
+            fader.setBounds(half);
+        };
+        placeDeck(leftHalf, ondaFader1, ondaMeter1);
+        placeDeck(faderArea, ondaFader2, ondaMeter2);
     }
     else
     {

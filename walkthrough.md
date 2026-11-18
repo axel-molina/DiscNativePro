@@ -3092,3 +3092,18 @@ El usuario confirmó: **«listo quedó bien el sync»**. Con el rango ±10 % el 
 ## Verificación
 - `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
 - **Pendiente de validación humana**: en modo ONDA los dos faders están en el centro y controlan el volumen real de cada bandeja; al volver a 2 decks reaparecen los faders en los strips y la onda central; no hay controles duplicados visibles.
+
+---
+
+# P54 (rama p48-precision-waves, paso 3b): vumetros junto a los faders centrales
+
+> Usuario (2026-11-18): «claro pero se deberían haber llevado los vumetros con ellos».
+
+## Cambios
+- `ChannelStripComponent::setFaderVisible(bool)` oculta/muestra también el `vuMeter`; `paint()` no dibuja el separador del fader cuando la sección está oculta.
+- `CenterColumnComponent`: nuevos `ondaMeter1/2`, visibles solo en ONDA, ubicados a la derecha de su fader dentro de cada mitad del hueco central (mismo patrón que el channel strip).
+- El timer alimenta los vumetros con `meterPeakLeft/Right` reales de cada canal del mixer.
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
+- **Pendiente de validación humana**: en ONDA cada fader tiene su vumetro al lado con niveles reales y los strips no muestran fader ni vumetro; en 2 decks todo vuelve al strip con la onda central.
