@@ -2987,3 +2987,21 @@ Los precompilados Linux de v1.4.2 (tarball, `.deb` y AppImage) no abren en Ubunt
 - CI de rama: `gh workflow run build-linux.yml --ref axel-molina/v1.4.3` → run **44226105443** = **success**. Log del job: `Image: ubuntu-24.04` ✓.
 - Símbolos del artefacto `DiscNativePro-Linux-x64` (tarball extraído): versión máxima **GLIBC_2.38** (≤ 2.39 exigido) ✓ → compatible con Ubuntu 24.04+ / Debian 13+ / Fedora 40+.
 - Pendiente: visto bueno del usuario para merge a `main` + tag `v1.4.3`; tras publicar, verificar los 3 assets Linux del release y finalizar el wording de docs/web (retirar notas interinas).
+
+---
+
+# P48 (v1.5) Precision Waves — paso 1: vista ONDA full-width
+
+## Qué se construyó
+Vista conmutable estilo VirtualDJ/rekordbox para beatmatch manual, aprobada por el usuario («procede, necesito ver como va quedando el feature»). Rama `axel-molina/p48-precision-waves` (base = v1.4.3), commit fce0e15.
+
+- `src/ui/ScrollingWaveform.h/.cpp`: reciclado del componente huérfano. Grid REAL por deck (`getOriginalBpm()` + `getFirstBeatOffset()`, tiempo-archivo sin pitch, mismo criterio que `getBeatPhase()`); downbeats con línea brillante + número `compás.beat`; beats secundarios tenues; zoom compartido por rueda (`pixelsPerSecond` 20..300, default ancho/8 s); clic = seek y arrastre horizontal = mover posición (mitad superior = Deck 1, inferior = Deck 2); interpolación fraccional de picos; región de loop (criterio P40); sombreado de región reproducida; repaint con transporte parado (delta de posición + cambio de loop); timer 60 Hz solo con la vista visible (`visibilityChanged`); indicador de fase compacto sobre la aguja (diff envuelto de `getBeatPhase()`, verde si |diff| < 0.06, ámbar si no); badges 1/2 con los acentos de cada bandeja.
+- `src/ui/TopBarComponent.h/.cpp`: botón ONDA junto a SMP (mismo estilo/estados activos que FX/SMP), `onWavesClicked`, `setWavesActive`, tooltip bilingüe.
+- `src/ui/MainComponent.h/.cpp`: `precisionWaves` + `isWavesViewVisible`, toggle con el patrón FX/SMP; en `resized()` la franja de ondas (140..200 px) va arriba del workspace full-width, decks y mixer completos debajo, biblioteca al mínimo (190 px) mientras la vista está activa.
+- Fix de warning latente en TopBar (`getStringWidthFloat` deprecated → `GlyphArrangement::getBoundingBox`): el build vuelve a quedar 0 errores / 0 warnings de código del proyecto.
+
+## Verificación
+- `cmake --build build`: exit 0, 0 warnings de proyecto (solo el ld conocido de ORT). Relanzamiento OK (PID 95034).
+- Capturas con la app real (`/tmp/dnp-onda.png`, `/tmp/dnp-onda-seek.png`, `/tmp/dnp-paused.png`): dos tracks cargados (110.0 y 119.7 BPM) sonando → lanes full-width scrolleando, aguja roja central, números de compás coherentes con la escala (espaciado medido ≈ 168 px/s = ancho/8), medidor de fase visible, región reproducida sombreada. Clic en la lane inferior hizo seek en Deck 2 (tiempo restante y overview cambiaron) y con transporte parado la vista quedó congelada. Vista clásica intacta al construir (captura previa al toggle).
+- Automatización de clics detenida al detectar que la ventana se movió (el usuario estaba operando la app en paralelo); la iteración visual de proporciones queda para su revisión en vivo.
+- Pendiente de probar en vivo por el usuario: zoom con rueda (cliclick no soporta scroll; el código espeja el handler probado de VerticalWaveform) y arrastre fino. Paso 2 (scratch vinilo) fuera de alcance.
