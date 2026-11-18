@@ -3026,3 +3026,6 @@ Ampliar el rango por defecto a **±10 %** (opción recomendada).
 - Comprobación numérica del caso real: con ±10 % el pitch −8.1009 % entra y el BPM resultante es 109.9967 (label 110.0); con ±8 % era 110.1174 (label 110.1).
 - `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
 - **Pendiente de validación humana**: repetir SYNC con esas pistas y comprobar que queda 110.0 sin aviso de fuera de rango; el slider llega a ±10 y el combo de Ajustes dice ±10 %.
+
+## Validación humana (2026-11-18) — P49
+El usuario confirmó: **«listo quedó bien el sync»**. Con el rango ±10 % el SYNC alcanza el BPM objetivo sin clamp. Decisión adicional: **el browser se deja como está** (mínimo 190 px con ONDA activo) — no se sube a 240 ni se restaura la fórmula proporcional. Sin cambios de código para el browser.
