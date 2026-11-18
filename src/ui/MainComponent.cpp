@@ -20,7 +20,8 @@ MainComponent::MainComponent()
       deck1(0, audioEngine.getDeck(0), audioEngine, UiPalette::accentBright),
       deck2(1, audioEngine.getDeck(1), audioEngine, juce::Colour::fromRGB(148, 163, 184)),
       mixer(audioEngine),
-      library(audioEngine.getFormatManager())
+      library(audioEngine.getFormatManager()),
+      precisionWaves(audioEngine.getDeck(0), audioEngine.getDeck(1))
 {
     tooltipWindow = std::make_unique<juce::TooltipWindow>(this, 700);
     // Inicialización pesada diferida a un tick del message loop: la ventana ya
@@ -80,6 +81,14 @@ MainComponent::MainComponent()
         resized();
     };
 
+    // P48: vista de ondas de precision full-width (mismo patron FX/SMP)
+    topBar.onWavesClicked = [this]() {
+        isWavesViewVisible = !isWavesViewVisible;
+        topBar.setWavesActive(isWavesViewVisible);
+        precisionWaves.setVisible(isWavesViewVisible);
+        resized();
+    };
+
     // Fullscreen toggle
     topBar.onFullscreenClicked = [this]() {
         if (auto* top = getTopLevelComponent())
@@ -107,6 +116,9 @@ MainComponent::MainComponent()
     addChildComponent(samplerPanel);
     samplerPanel.setVisible(isSamplerPanelVisible);
     topBar.setSmpActive(isSamplerPanelVisible);
+    addChildComponent(precisionWaves);
+    precisionWaves.setVisible(isWavesViewVisible);
+    topBar.setWavesActive(isWavesViewVisible);
     addAndMakeVisible(topBar);
     addAndMakeVisible(deck1);
     addAndMakeVisible(mixer);
@@ -450,6 +462,10 @@ void MainComponent::resized()
 
     float totalRemainingHeight = static_cast<float>(area.getHeight());
     int libHeight = juce::jlimit(190, 480, static_cast<int>(totalRemainingHeight * (isFxPanelVisible ? 0.35f : 0.41f)));
+    // P48: con la vista ONDA activa la biblioteca baja a su minimo para
+    // dar aire a las ondas y a las bandejas.
+    if (isWavesViewVisible)
+        libHeight = 190;
     library.setBounds(area.removeFromBottom(libHeight));
 
     // 3. Optional FX Strip (54px) directly below Decks/Mixer and above Library (djay Pro style)
@@ -466,6 +482,17 @@ void MainComponent::resized()
 
     // 4. Center workspace: Deck 1 (left), Center Mixer, Deck 2 (right)
     area.reduce(6, 4);
+
+    // P48: franja de ondas full-width arriba del workspace; decks y mixer
+    // quedan debajo con el alto restante (proporciones sujetas a iteracion
+    // visual con el usuario).
+    if (isWavesViewVisible)
+    {
+        const int wavesHeight = juce::jlimit(140, 200, area.getHeight() * 2 / 5);
+        precisionWaves.setBounds(area.removeFromTop(wavesHeight));
+        area.removeFromTop(6);
+    }
+
     int mixerWidth = 508; // 96px Ch1 + 238px Center + 96px Ch2 + 78px Mic
     int deckWidth = (area.getWidth() - mixerWidth - 12) / 2;
 

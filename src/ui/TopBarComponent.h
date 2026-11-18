@@ -21,11 +21,13 @@ public:
     bool isRecordingActive() const { return isRecording; }
     void setFxActive(bool active);
     void setSmpActive(bool active);
+    void setWavesActive(bool active);
     void setUpdateAvailable(bool available);
 
     std::function<void()> onRecClicked;
     std::function<void()> onFxClicked;
     std::function<void()> onSmpClicked;
+    std::function<void()> onWavesClicked;
     std::function<void()> onSettingsClicked;
     std::function<void()> onFullscreenClicked;
     std::function<void()> onUpdateClicked;
@@ -39,6 +41,7 @@ private:
     DjButton recButton;
     DjButton fxButton;
     DjButton smpButton;
+    DjButton wavesButton;
 
     // Center logo (bounds del logo calculadas en resized() para que no se
     // separe del texto del título)

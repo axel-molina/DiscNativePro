@@ -8,6 +8,7 @@
 #include "LibraryComponent.h"
 #include "FxPanelComponent.h"
 #include "SamplerPanelComponent.h"
+#include "ScrollingWaveform.h"
 #include "../services/UpdateService.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <memory>
@@ -41,9 +42,11 @@ private:
     DeckComponent deck2;
     MixerComponent mixer;
     LibraryComponent library;
+    ScrollingWaveform precisionWaves; // P48: vista ONDA (oculta por defecto)
 
     bool isFxPanelVisible { true };
     bool isSamplerPanelVisible { false };
+    bool isWavesViewVisible { false };
     juce::Component::SafePointer<juce::DialogWindow> settingsWindow;
     juce::Component::SafePointer<juce::DialogWindow> gridWindow; // P16: editor de beat grid
     juce::Component::SafePointer<juce::DialogWindow> welcomeWindow; // P36: aviso de bienvenida
