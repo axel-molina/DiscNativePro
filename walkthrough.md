@@ -3135,3 +3135,17 @@ El usuario confirmó: **«listo quedó bien el sync»**. Con el rango ±10 % el 
 ## Verificación
 - `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
 - **Pendiente de validación humana**: en ONDA el fader de Deck 1 a la derecha y el de Deck 2 a la izquierda, separados del botón GRID; en 2 decks todo como antes.
+
+---
+
+# P57 (rama p48-precision-waves, paso 5b): bend ± e indicador viajan con el fader
+
+> Usuario (2026-11-18): «falta mover el botón de + y el de -, también el indicador del pitch».
+
+## Cambios
+- `DeckComponent::resized()`: el grupo móvil del pitch (`pitchBpmLabel`, `pitchDeltaLabel`, `pitchBendDownButton`, `pitchBendUpButton` y `pitchSlider`) se dispone junto dentro de `pitchFaderArea` en modo ONDA; en 2 decks sigue en `pitchArea`. SYNC, KEY LOCK, Key Shift y GRID permanecen en su columna.
+- Sin cambios en el rango ±10 % ni en los callbacks de bend.
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
+- **Pendiente de validación humana**: en ONDA el borde opuesto muestra indicador +/− y slider como una unidad; en 2 decks el grupo completo vuelve a su columna.

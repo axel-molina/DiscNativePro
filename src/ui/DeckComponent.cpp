@@ -1888,15 +1888,18 @@ void DeckComponent::resized()
     pitchArea.removeFromTop(4);
     gridButton.setBounds(pitchArea.removeFromTop(22).reduced(4, 0));
     pitchArea.removeFromTop(4);
-    pitchBpmLabel.setBounds(pitchArea.removeFromTop(16));
-    pitchDeltaLabel.setBounds(pitchArea.removeFromTop(14));
-    pitchArea.removeFromTop(4);
 
-    // Bottom +/- buttons
-    auto bendArea = pitchArea.removeFromBottom(22).reduced(2, 0);
+    // P57: todo el grupo del fader viaja junto en modo ONDA: indicador de
+    // BPM/Δ%, botones de pitch bend y el slider. En 2 decks sigue en pitchArea.
+    auto faderGroup = ondaMode ? pitchFaderArea : pitchArea;
+    pitchBpmLabel.setBounds(faderGroup.removeFromTop(16));
+    pitchDeltaLabel.setBounds(faderGroup.removeFromTop(14));
+    faderGroup.removeFromTop(4);
+
+    auto bendArea = faderGroup.removeFromBottom(22).reduced(2, 0);
     pitchBendDownButton.setBounds(bendArea.removeFromLeft(24));
     pitchBendUpButton.setBounds(bendArea.removeFromRight(24));
 
-    pitchArea.removeFromBottom(4);
-    pitchSlider.setBounds(ondaMode ? pitchFaderArea : pitchArea);
+    faderGroup.removeFromBottom(4);
+    pitchSlider.setBounds(faderGroup);
 }
