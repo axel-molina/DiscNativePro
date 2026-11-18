@@ -1835,11 +1835,18 @@ void DeckComponent::resized()
     // 4. Center Workspace: Jog Wheel + Pitch Section
     int pitchW = 58;
     juce::Rectangle<int> pitchArea;
+    juce::Rectangle<int> pitchFaderArea;
     if (deckIndex == 0)
     {
-        // Deck 1: Pitch on left edge
+        // Deck 1: columna de pitch a la izquierda; en ONDA el fader se va al
+        // borde contrario para no quedar aplastado por el botón GRID.
         pitchArea = area.removeFromLeft(pitchW);
         area.removeFromLeft(12);
+        if (ondaMode)
+        {
+            pitchFaderArea = area.removeFromRight(pitchW);
+            area.removeFromRight(12);
+        }
         jogWheel.setBounds(area);
         if (videoPlayer != nullptr)
         {
@@ -1850,9 +1857,15 @@ void DeckComponent::resized()
     }
     else
     {
-        // Deck 2: Pitch on right edge
+        // Deck 2: columna de pitch a la derecha; en ONDA el fader se va al
+        // borde contrario (izquierdo).
         pitchArea = area.removeFromRight(pitchW);
         area.removeFromRight(12);
+        if (ondaMode)
+        {
+            pitchFaderArea = area.removeFromLeft(pitchW);
+            area.removeFromLeft(12);
+        }
         jogWheel.setBounds(area);
         if (videoPlayer != nullptr)
         {
@@ -1885,5 +1898,5 @@ void DeckComponent::resized()
     pitchBendUpButton.setBounds(bendArea.removeFromRight(24));
 
     pitchArea.removeFromBottom(4);
-    pitchSlider.setBounds(pitchArea);
+    pitchSlider.setBounds(ondaMode ? pitchFaderArea : pitchArea);
 }

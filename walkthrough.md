@@ -3121,3 +3121,17 @@ El usuario confirmó: **«listo quedó bien el sync»**. Con el rango ±10 % el 
 ## Verificación
 - `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
 - **Pendiente de validación humana**: ONDA sin discos en ninguna bandeja (pitch, transporte, hot cues y overview intactos); 2 decks con jog wheel visible incluso tras cargar/video/drag; alternar sin regresiones.
+
+---
+
+# P56 (rama p48-precision-waves, paso 5): fader de pitch al lado contrario en ONDA
+
+> Usuario (2026-11-18): «el pitch de cada deck va a pasar a su lado contrario, así que no va a estar aplastado por el botón de editor de grid». Decisión por entrevista: solo el slider se mueve; la columna de SYNC/KEY/Key Shift/GRID se queda.
+
+## Cambios
+- `DeckComponent::resized()`: en modo ONDA se reservan 58 px en el borde opuesto del deck (Deck 1 → derecha, Deck 2 → izquierda) con 12 px de separación, y `pitchSlider` usa esa área. En 2 decks el fader sigue en su columna original.
+- Sin cambios en rangos, callbacks ni en el botón GRID.
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
+- **Pendiente de validación humana**: en ONDA el fader de Deck 1 a la derecha y el de Deck 2 a la izquierda, separados del botón GRID; en 2 decks todo como antes.
