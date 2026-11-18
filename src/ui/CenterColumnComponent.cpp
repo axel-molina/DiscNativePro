@@ -82,6 +82,12 @@ CenterColumnComponent::~CenterColumnComponent()
     crossfader.setLookAndFeel(nullptr);
 }
 
+void CenterColumnComponent::setWaveformVisible(bool visible)
+{
+    verticalWaveform.setVisible(visible);
+    resized();
+}
+
 void CenterColumnComponent::timerCallback()
 {
     masterMeter.setLevels(mixer.getMasterPeakLeft(), mixer.getMasterPeakRight());

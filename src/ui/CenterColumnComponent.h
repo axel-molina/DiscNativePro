@@ -18,6 +18,10 @@ public:
     void resized() override;
     void timerCallback() override;
 
+    // P52: en modo ONDA se oculta solo la onda vertical; el resto del mixer
+    // (knobs, medidor, crossfader, tempo blend) sigue igual.
+    void setWaveformVisible(bool visible);
+
 private:
     void syncTempoBlendState();
     void updateTempoBlendAppearance(bool active);

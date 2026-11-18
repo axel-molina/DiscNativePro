@@ -15,6 +15,11 @@ MixerComponent::~MixerComponent()
 {
 }
 
+void MixerComponent::setWaveformVisible(bool visible)
+{
+    centerColumn.setWaveformVisible(visible);
+}
+
 void MixerComponent::paint(juce::Graphics& g)
 {
     g.fillAll(juce::Colour::fromRGB(12, 13, 18));

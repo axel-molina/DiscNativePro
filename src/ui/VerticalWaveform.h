@@ -13,6 +13,7 @@ public:
 
     void paint(juce::Graphics& g) override;
     void timerCallback() override;
+    void visibilityChanged() override;
 
     // Clic suelto = sin seek; arrastre vertical = mover la posición del deck
     // de forma relativa; rueda = zoom (solo en memoria, por sesión).

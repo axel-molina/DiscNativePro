@@ -7,7 +7,23 @@ VerticalWaveform::VerticalWaveform(DeckPlayer& p1, DeckPlayer& p2)
     : deck1(p1), deck2(p2)
 {
     setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
-    startTimerHz(60);
+}
+
+void VerticalWaveform::visibilityChanged()
+{
+    // El timer de 60 Hz solo corre mientras la onda es visible (en modo ONDA
+    // se oculta desde el mixer y no debe gastar CPU).
+    if (isShowing())
+    {
+        lastPos1 = -1.0;
+        lastPos2 = -1.0;
+        startTimerHz(60);
+        repaint();
+    }
+    else
+    {
+        stopTimer();
+    }
 }
 
 VerticalWaveform::~VerticalWaveform()

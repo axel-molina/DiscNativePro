@@ -86,6 +86,7 @@ MainComponent::MainComponent()
         isWavesViewVisible = !isWavesViewVisible;
         topBar.setWavesActive(isWavesViewVisible);
         precisionWaves.setVisible(isWavesViewVisible);
+        mixer.setWaveformVisible(!isWavesViewVisible);
         resized();
     };
 

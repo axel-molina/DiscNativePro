@@ -14,6 +14,9 @@ public:
     void paint(juce::Graphics& g) override;
     void resized() override;
 
+    // P52: modo ONDA oculta la onda vertical del centro sin tocar el mixer.
+    void setWaveformVisible(bool visible);
+
 private:
     ChannelStripComponent channel1;
     CenterColumnComponent centerColumn;

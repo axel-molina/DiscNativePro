@@ -3060,3 +3060,19 @@ El usuario confirmó: **«listo quedó bien el sync»**. Con el rango ±10 % el 
 ## Verificación
 - `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
 - **Pendiente de validación humana**: clic suelto en la onda central (mitad izquierda/derecha) no mueve la aguja; mantener clic y arrastrar mueve la onda como antes; zoom con rueda sin cambios.
+
+---
+
+# P52 (rama p48-precision-waves, paso 2): ocultar onda central en modo ONDA
+
+> Usuario (2026-11-18): «empecemos quitando los waves centrales». Decisiones confirmadas: solo la onda vertical (se mantienen MASTER/PHONES, medidor, SMOOTH, TEMPO BLEND y crossfader) y dejar el espacio vacío por ahora.
+
+## Cambios
+- `src/ui/VerticalWaveform.cpp/.h`: el timer de 60 Hz ya no arranca en el constructor; nuevo `visibilityChanged()` que lo inicia/para según `isShowing()` (así la onda oculta no repinta).
+- `src/ui/CenterColumnComponent.cpp/.h`: `setWaveformVisible(bool)` → `verticalWaveform.setVisible(visible)` + `resized()`. Resto del mixer intacto; hueco vacío.
+- `src/ui/MixerComponent.cpp/.h`: reenvío `setWaveformVisible(bool)` a `centerColumn`.
+- `src/ui/MainComponent.cpp`: el toggle ONDA llama a `mixer.setWaveformVisible(!isWavesViewVisible)`.
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
+- **Pendiente de validación humana**: modo ONDA sin onda central (hueco vacío en el mixer, knobs/meter/crossfader intactos); modo 2 decks con la onda central como antes; alternar ida y vuelta sin regresiones.
