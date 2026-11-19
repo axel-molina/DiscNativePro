@@ -1747,16 +1747,35 @@ void DeckComponent::resized()
 {
     auto area = getLocalBounds().reduced(8, 6);
 
+    // P61: en ONDA la columna del fader de pitch se reserva ANTES del header,
+    // para que ocupe todo el alto del deck. Deck 1 a la derecha, Deck 2 a la
+    // izquierda. El resto de controles se angosta para caber en lo que queda.
+    const int pitchW = 58;
+    juce::Rectangle<int> pitchFaderArea;
+    if (ondaMode)
+    {
+        if (deckIndex == 0)
+        {
+            pitchFaderArea = area.removeFromRight(pitchW);
+            area.removeFromRight(6);
+        }
+        else
+        {
+            pitchFaderArea = area.removeFromLeft(pitchW);
+            area.removeFromLeft(6);
+        }
+    }
+    auto narrow = [this](int w) { return ondaMode ? juce::jmax(16, static_cast<int>(w * 0.85f)) : w; };
+
     // 1. Header (44px)
     auto headerArea = area.removeFromTop(44);
 
-    // Left artwork takes 52px
-    headerArea.removeFromLeft(52);
+    // Left artwork + metadata (en ONDA un poco más angostos, P61)
+    headerArea.removeFromLeft(narrow(52));
 
-    // Right metadata block (Time, Key, BPM)
-    auto rightMeta = headerArea.removeFromRight(186);
-    bpmLabel.setBounds(rightMeta.removeFromRight(46));
-    keyBadge.setBounds(rightMeta.removeFromRight(68).reduced(2, 9));
+    auto rightMeta = headerArea.removeFromRight(narrow(186));
+    bpmLabel.setBounds(rightMeta.removeFromRight(narrow(46)));
+    keyBadge.setBounds(rightMeta.removeFromRight(narrow(68)).reduced(2, 9));
     timeRemainingLabel.setBounds(rightMeta);
 
     // Title and Artist fill the middle header space
@@ -1771,7 +1790,7 @@ void DeckComponent::resized()
 
     // 2b. Hot Cue pads row (28px)
     auto hotCueRow = area.removeFromBottom(28);
-    hotCueRowLabel.setBounds(hotCueRow.removeFromLeft(62).reduced(2, 0));
+    hotCueRowLabel.setBounds(hotCueRow.removeFromLeft(narrow(62)).reduced(2, 0));
     hotCueRow.removeFromLeft(4);
     int padW = (hotCueRow.getWidth() - 18) / 4;
     for (int i = 0; i < 4; ++i)
@@ -1806,11 +1825,11 @@ void DeckComponent::resized()
 
     // 2c. Performance row (24px): ‹ | size | › | ROLL | rollSize | SLIP
     auto perfRow = area.removeFromBottom(24);
-    jumpBackButton.setBounds(perfRow.removeFromLeft(26).reduced(1, 0));
-    jumpSizeButton.setBounds(perfRow.removeFromLeft(32).reduced(1, 0));
-    jumpFwdButton.setBounds(perfRow.removeFromLeft(26).reduced(1, 0));
-    slipToggleButton.setBounds(perfRow.removeFromRight(42).reduced(1, 0));
-    rollSizeButton.setBounds(perfRow.removeFromRight(34).reduced(1, 0));
+    jumpBackButton.setBounds(perfRow.removeFromLeft(narrow(26)).reduced(1, 0));
+    jumpSizeButton.setBounds(perfRow.removeFromLeft(narrow(32)).reduced(1, 0));
+    jumpFwdButton.setBounds(perfRow.removeFromLeft(narrow(26)).reduced(1, 0));
+    slipToggleButton.setBounds(perfRow.removeFromRight(narrow(42)).reduced(1, 0));
+    rollSizeButton.setBounds(perfRow.removeFromRight(narrow(34)).reduced(1, 0));
     rollPadButton.setBounds(perfRow.reduced(1, 0));
     area.removeFromBottom(6); // aire entre la fila de performance y PLAY/CUE/Loop
 
@@ -1826,27 +1845,20 @@ void DeckComponent::resized()
 
     // Grouped Loop Controls
     auto loopArea = bottomBar.reduced(2, 0);
-    loopPrevButton.setBounds(loopArea.removeFromLeft(28));
-    loopNextButton.setBounds(loopArea.removeFromRight(28));
+    loopPrevButton.setBounds(loopArea.removeFromLeft(narrow(28)));
+    loopNextButton.setBounds(loopArea.removeFromRight(narrow(28)));
     loopBeatsButton.setBounds(loopArea);
 
     area.removeFromBottom(8);
 
     // 4. Center Workspace: Jog Wheel + Pitch Section
-    int pitchW = 58;
     juce::Rectangle<int> pitchArea;
-    juce::Rectangle<int> pitchFaderArea;
     if (deckIndex == 0)
     {
-        // Deck 1: columna de pitch a la izquierda; en ONDA el fader se va al
-        // borde contrario para no quedar aplastado por el botón GRID.
+        // Deck 1: columna fija (SYNC/KEY/GRID) a la izquierda; el fader ya
+        // tiene su propia columna a todo el alto en el borde derecho (P61).
         pitchArea = area.removeFromLeft(pitchW);
         area.removeFromLeft(12);
-        if (ondaMode)
-        {
-            pitchFaderArea = area.removeFromRight(pitchW);
-            area.removeFromRight(12);
-        }
         jogWheel.setBounds(area);
         if (videoPlayer != nullptr)
         {
@@ -1857,15 +1869,10 @@ void DeckComponent::resized()
     }
     else
     {
-        // Deck 2: columna de pitch a la derecha; en ONDA el fader se va al
-        // borde contrario (izquierdo).
+        // Deck 2: columna fija (SYNC/KEY/GRID) a la derecha; el fader ya
+        // tiene su propia columna a todo el alto en el borde izquierdo (P61).
         pitchArea = area.removeFromRight(pitchW);
         area.removeFromRight(12);
-        if (ondaMode)
-        {
-            pitchFaderArea = area.removeFromLeft(pitchW);
-            area.removeFromLeft(12);
-        }
         jogWheel.setBounds(area);
         if (videoPlayer != nullptr)
         {

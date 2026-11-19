@@ -3194,3 +3194,19 @@ El usuario confirmó: **«listo quedó bien el sync»**. Con el rango ±10 % el 
 ## Verificación
 - `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
 - **Pendiente de validación humana**: en ONDA no hay VU junto a MASTER/PHONES, el centro está más angosto, las bandejas más anchas y los faders/vumetros centrales siguen legibles; en 2 decks todo como antes.
+
+---
+
+# P61 (rama p48-precision-waves, paso 9): columna de pitch a todo el alto del deck
+
+> Usuario (2026-11-18): «el pitch quedó muy comprimido verticalmente; tendrá su propia columna ocupando todo el alto de su panel, eso significa que habrá que achicar los demás botones». Decisión: solo fader + indicador + bend en la columna; achicar botones en ancho.
+
+## Cambios
+- `DeckComponent::resized()`: en ONDA la columna del fader (58 px) se reserva **antes** del header, ocupando todo el alto del deck (Deck 1 derecha, Deck 2 izquierda); se eliminó la reserva antigua dentro del workspace central.
+- El grupo `pitchBpmLabel`/`pitchDeltaLabel`/bend ±/`pitchSlider` se reparte en toda esa altura (indicador arriba, bend abajo, slider largo).
+- En ONDA los anchos fijos del resto (artwork, metadata, label de hot cues, jump/roll/slip y loop) se reducen ~15 % para caber en el ancho restante; las alturas no cambian.
+- SYNC/KEY LOCK/Key Shift/GRID siguen en su columna original.
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
+- **Pendiente de validación humana**: pitch con slider largo de arriba abajo, resto de botones más angostos sin solapes; en 2 decks layout intacto.
