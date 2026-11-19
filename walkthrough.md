@@ -3225,3 +3225,18 @@ El usuario confirmó: **«listo quedó bien el sync»**. Con el rango ±10 % el 
 ## Verificación
 - `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
 - **Pendiente de validación humana**: título y overview completos, pitch arrancando justo debajo de la overview; 2 decks sin cambios.
+
+---
+
+# P63 (rama p48-precision-waves, paso 10): SYNC a transporte, REPEAT a performance
+
+> Usuario (2026-11-18): «el botón de sync pase al lugar del botón del repeat, ajustando su tamaño para que coincida con play y cue; el botón de repeat junto con sus flechas pasará abajo, así que se deberá achicar horizontalmente el botón de roll». Decisión: REPEAT+flechas a la fila de performance junto a ROLL; barra PLAY | CUE | SYNC.
+
+## Cambios
+- `DeckComponent::resized()` (ONDA): `syncButton` ocupa el tercer bloque de la barra de transporte (mismo ancho que PLAY/CUE) y se omite en la columna fija.
+- El grupo `loopPrevButton`/`loopBeatsButton`/`loopNextButton` se coloca en la fila de performance; `rollPadButton` se limita a ~80 px para dejarle espacio.
+- En 2 decks, SYNC sigue en su columna y el grupo de loop en la barra de transporte.
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
+- **Pendiente de validación humana**: ONDA con PLAY | CUE | SYNC, REPEAT+flechas en performance, ROLL angosto, sin duplicados; 2 decks sin cambios.

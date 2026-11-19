@@ -1816,14 +1816,27 @@ void DeckComponent::resized()
         area.removeFromBottom(4);
     }
 
-    // 2c. Performance row (24px): ‹ | size | › | ROLL | rollSize | SLIP
+    // 2c. Performance row (24px): ‹ | size | › | [REPEAT+flechas en ONDA] | ROLL | rollSize | SLIP
     auto perfRow = area.removeFromBottom(24);
     jumpBackButton.setBounds(perfRow.removeFromLeft(narrow(26)).reduced(1, 0));
     jumpSizeButton.setBounds(perfRow.removeFromLeft(narrow(32)).reduced(1, 0));
     jumpFwdButton.setBounds(perfRow.removeFromLeft(narrow(26)).reduced(1, 0));
-    slipToggleButton.setBounds(perfRow.removeFromRight(narrow(42)).reduced(1, 0));
-    rollSizeButton.setBounds(perfRow.removeFromRight(narrow(34)).reduced(1, 0));
-    rollPadButton.setBounds(perfRow.reduced(1, 0));
+    if (ondaMode)
+    {
+        // P63: el grupo de loop baja aquí y ROLL se angosta para dejarle sitio.
+        loopPrevButton.setBounds(perfRow.removeFromLeft(narrow(28)).reduced(1, 0));
+        loopBeatsButton.setBounds(perfRow.removeFromLeft(narrow(48)).reduced(1, 0));
+        loopNextButton.setBounds(perfRow.removeFromLeft(narrow(28)).reduced(1, 0));
+        slipToggleButton.setBounds(perfRow.removeFromRight(narrow(42)).reduced(1, 0));
+        rollSizeButton.setBounds(perfRow.removeFromRight(narrow(34)).reduced(1, 0));
+        rollPadButton.setBounds(perfRow.removeFromLeft(juce::jmin(narrow(80), perfRow.getWidth())).reduced(1, 0));
+    }
+    else
+    {
+        slipToggleButton.setBounds(perfRow.removeFromRight(narrow(42)).reduced(1, 0));
+        rollSizeButton.setBounds(perfRow.removeFromRight(narrow(34)).reduced(1, 0));
+        rollPadButton.setBounds(perfRow.reduced(1, 0));
+    }
     area.removeFromBottom(6); // aire entre la fila de performance y PLAY/CUE/Loop
 
     // 3. Bottom Transport Controls Bar (36px)
@@ -1836,11 +1849,19 @@ void DeckComponent::resized()
     cueButton.setBounds(bottomBar.removeFromLeft(thirdW).reduced(2, 0));
     bottomBar.removeFromLeft(8);
 
-    // Grouped Loop Controls
-    auto loopArea = bottomBar.reduced(2, 0);
-    loopPrevButton.setBounds(loopArea.removeFromLeft(narrow(28)));
-    loopNextButton.setBounds(loopArea.removeFromRight(narrow(28)));
-    loopBeatsButton.setBounds(loopArea);
+    if (ondaMode)
+    {
+        // P63: SYNC toma el lugar del REPEAT, con el mismo ancho que PLAY/CUE.
+        syncButton.setBounds(bottomBar.removeFromLeft(thirdW).reduced(2, 0));
+    }
+    else
+    {
+        // Grouped Loop Controls (modo clásico)
+        auto loopArea = bottomBar.reduced(2, 0);
+        loopPrevButton.setBounds(loopArea.removeFromLeft(narrow(28)));
+        loopNextButton.setBounds(loopArea.removeFromRight(narrow(28)));
+        loopBeatsButton.setBounds(loopArea);
+    }
 
     area.removeFromBottom(8);
 
@@ -1875,9 +1896,12 @@ void DeckComponent::resized()
         refreshJogWheelVisibility();
     }
 
-    // Layout Pitch Area
-    syncButton.setBounds(pitchArea.removeFromTop(22).reduced(4, 0));
-    pitchArea.removeFromTop(4);
+    // Layout Pitch Area (SYNC se va a la barra de transporte en modo ONDA)
+    if (!ondaMode)
+    {
+        syncButton.setBounds(pitchArea.removeFromTop(22).reduced(4, 0));
+        pitchArea.removeFromTop(4);
+    }
     keyLockButton.setBounds(pitchArea.removeFromTop(22).reduced(4, 0));
     pitchArea.removeFromTop(4);
     // P20: Key Shift — [▼][valor][▲] bajo el KEY
