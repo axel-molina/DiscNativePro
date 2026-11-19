@@ -465,10 +465,15 @@ void MainComponent::resized()
 
     float totalRemainingHeight = static_cast<float>(area.getHeight());
     int libHeight = juce::jlimit(190, 480, static_cast<int>(totalRemainingHeight * (isFxPanelVisible ? 0.35f : 0.41f)));
-    // P48: con la vista ONDA activa la biblioteca baja a su minimo para
-    // dar aire a las ondas y a las bandejas.
+    // P58: en modo ONDA la fila decks+mixer tiene altura fija (~300 px) y
+    // todo lo demas va al browser (sin bajar de su minimo de 190 px).
     if (isWavesViewVisible)
-        libHeight = 190;
+    {
+        const int wavesH = juce::jlimit(105, 150, static_cast<int>(area.getHeight()) * 3 / 10);
+        const int bottomExtras = (isFxPanelVisible ? 54 : 0) + (isSamplerPanelVisible ? 76 : 0);
+        libHeight = juce::jmax(190, static_cast<int>(area.getHeight()) - wavesH - 6
+                                       - 300 - bottomExtras - 8); // 8 = area.reduce(6,4)
+    }
     library.setBounds(area.removeFromBottom(libHeight));
 
     // 3. Optional FX Strip (54px) directly below Decks/Mixer and above Library (djay Pro style)
@@ -494,6 +499,9 @@ void MainComponent::resized()
         const int wavesHeight = juce::jlimit(105, 150, area.getHeight() * 3 / 10);
         precisionWaves.setBounds(area.removeFromTop(wavesHeight));
         area.removeFromTop(6);
+        // P58: sin discos, la fila decks+mixer no necesita toda la altura;
+        // se recorta a 300 px y el browser se queda con el resto.
+        area = area.removeFromTop(juce::jmin(300, area.getHeight()));
     }
 
     int mixerWidth = 508; // 96px Ch1 + 238px Center + 96px Ch2 + 78px Mic

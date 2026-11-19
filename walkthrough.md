@@ -3149,3 +3149,17 @@ El usuario confirmó: **«listo quedó bien el sync»**. Con el rango ±10 % el 
 ## Verificación
 - `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
 - **Pendiente de validación humana**: en ONDA el borde opuesto muestra indicador +/− y slider como una unidad; en 2 decks el grupo completo vuelve a su columna.
+
+---
+
+# P58 (rama p48-precision-waves, paso 6): fila decks/mixer a 300 px, browser crece
+
+> Usuario (2026-11-18): «podemos achicar los decks porque ya no están los discos, achicar en altura para darle más lugar al browser». Decisión: altura fija ~300 px para toda la fila, mixer incluido.
+
+## Cambios
+- `MainComponent::resized()`: en modo ONDA, `libHeight` se calcula como el espacio sobrante tras reservar franja ONDA (≤150 px), separación, FX/sampler y 300 px para la fila decks+mixer (browser mínimo 190 px). Antes de repartir la fila, se recorta a `min(300, alto disponible)`.
+- En 2 decks el cálculo de `libHeight` y el reparto quedan intactos.
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
+- **Pendiente de validación humana**: en ONDA la fila decks+mixer mide ~300 px y el browser ocupa el resto; en 2 decks el layout no cambia; sin solapes en ventanas chicas.
