@@ -3255,3 +3255,18 @@ El usuario confirmó: **«listo quedó bien el sync»**. Con el rango ±10 % el 
 ## Verificación
 - `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
 - **Pendiente de validación humana**: en ONDA el grupo de loop debajo de PLAY y desde el borde, ROLL a su derecha, sin duplicados; 2 decks sin cambios.
+
+---
+
+# P65 (rama p48-precision-waves, paso 10c): orden final de la fila de performance
+
+> Usuario (2026-11-19): «vuelve al estado anterior, la disposición debía ser <REPEAT> <Beat Jump size> ROLL LoopRollSize SLIP». SYNC se queda en PLAY|CUE|SYNC; las flechas ‹ › de Beat Jump se mantienen.
+
+## Cambios
+- Se elimina la fila nueva del intento anterior (loop debajo de PLAY).
+- En ONDA la fila de performance queda: loopPrev / loopBeats / loopNext, jumpBack / jumpSize / jumpFwd, ROLL (angosto), LoopRollSize y SLIP a la derecha.
+- En 2 decks la fila se mantiene como siempre.
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
+- **Pendiente de validación humana**: orden exacto de la fila en ONDA, sin fila extra; 2 decks sin cambios.
