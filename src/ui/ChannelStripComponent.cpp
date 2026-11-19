@@ -73,11 +73,12 @@ ChannelStripComponent::~ChannelStripComponent()
     volumeFader.setLookAndFeel(nullptr);
 }
 
-void ChannelStripComponent::setFaderVisible(bool visible)
+void ChannelStripComponent::setOndaMode(bool active)
 {
+    ondaMode = active;
     // P54: el vumetro se va con su fader al centro en modo ONDA.
-    volumeFader.setVisible(visible);
-    vuMeter.setVisible(visible);
+    volumeFader.setVisible(!active);
+    vuMeter.setVisible(!active);
     resized();
 }
 
@@ -147,26 +148,33 @@ void ChannelStripComponent::resized()
     cueButton.setBounds(totalArea.removeFromBottom(24).reduced(4, 1));
     totalArea.removeFromBottom(8);
 
-    // 3. EQ knobs first: 4 equal rows guaranteed. The volume fader absorbs any
-    // height shortage (min 90px) so the FILTER knob never starves on short screens.
-    // ponytail: previous order (fader min 130 first) overflowed the knob area and
-    // the last knob (FILTER) got the leftovers. Knob floor 28 only kicks in where
-    // the old layout overflowed; tall screens render exactly as before (fader max 180).
+    // 3. EQ knobs: 4 filas iguales. En 2 decks el fader absorbe el faltante
+    // (como antes); en ONDA fader y vumetro ya están en el centro, así que
+    // toda la altura libre se reparte entre los knobs (P59).
     int availH = totalArea.getHeight();
-    int knobSpacing = 3;
-    int knobH = juce::jlimit(28, 44, (availH - 90 - 16) / 4);
-    int knobsTotal = (knobH * 4) + (knobSpacing * 3) + 2;
-    int faderH = juce::jlimit(90, 180, availH - knobsTotal - 4);
-    auto faderArea = totalArea.removeFromBottom(faderH);
+    const int knobSpacing = ondaMode ? juce::jlimit(4, 10, availH / 40) : 3;
+    const int knobH = ondaMode
+        ? juce::jlimit(44, 72, (availH - knobSpacing * 3 - 8) / 4)
+        : juce::jlimit(28, 44, (availH - 90 - 16) / 4);
 
-    // Separator line position (raised nicely above the fader)
-    faderSeparatorY = (float)faderArea.getY() - 4.0f;
-    faderArea.removeFromTop(4); // padding below separator line
+    juce::Rectangle<int> faderContent;
+    if (ondaMode)
+    {
+        faderSeparatorY = 0.0f;
+    }
+    else
+    {
+        const int knobsTotal = (knobH * 4) + (knobSpacing * 3) + 2;
+        const int faderH = juce::jlimit(90, 180, availH - knobsTotal - 4);
+        auto faderArea = totalArea.removeFromBottom(faderH);
+        faderSeparatorY = (float)faderArea.getY() - 4.0f;
+        faderArea.removeFromTop(4); // padding below separator line
+        faderContent = faderArea.reduced(2, 0);
+    }
 
-    // 4. EQ Knobs section: perfectly centered vertically in the middle of remaining upper area
+    // 4. EQ Knobs section: centrados verticalmente en el área disponible.
     int totalKnobsHeight = (knobH * 4) + (knobSpacing * 3);
     int topOffset = juce::jmax(2, (totalArea.getHeight() - totalKnobsHeight) / 2);
-
     totalArea.removeFromTop(topOffset);
 
     highKnob.setBounds(totalArea.removeFromTop(knobH).reduced(2, 1));
@@ -177,9 +185,11 @@ void ChannelStripComponent::resized()
     totalArea.removeFromTop(knobSpacing);
     filterKnob.setBounds(totalArea.removeFromTop(knobH).reduced(2, 1));
 
-    // 5. Volume Fader & VU Meter: takes the extended fader height
-    auto faderContent = faderArea.reduced(2, 0);
-    vuMeter.setBounds(faderContent.removeFromRight(12).reduced(0, 2));
-    faderContent.removeFromRight(4);
-    volumeFader.setBounds(faderContent);
+    // 5. Volumen y VU: solo en modo clásico (en ONDA viven en el centro).
+    if (!ondaMode)
+    {
+        vuMeter.setBounds(faderContent.removeFromRight(12).reduced(0, 2));
+        faderContent.removeFromRight(4);
+        volumeFader.setBounds(faderContent);
+    }
 }

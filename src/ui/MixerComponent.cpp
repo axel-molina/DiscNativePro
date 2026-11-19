@@ -18,8 +18,8 @@ MixerComponent::~MixerComponent()
 void MixerComponent::setOndaMode(bool active)
 {
     centerColumn.setOndaMode(active);
-    channel1.setFaderVisible(!active);
-    channel2.setFaderVisible(!active);
+    channel1.setOndaMode(active);
+    channel2.setOndaMode(active);
     resized();
 }
 

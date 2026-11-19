@@ -18,8 +18,8 @@ public:
     void resized() override;
     void timerCallback() override;
 
-    // P53: en modo ONDA el fader se muestra en la columna central.
-    void setFaderVisible(bool visible);
+    // P53/P59: en modo ONDA fader+vumetro van al centro y los knobs crecen.
+    void setOndaMode(bool active);
 
 private:
     int index;
@@ -38,6 +38,7 @@ private:
     DjButton cueButton { "CUE" };
     DjLookAndFeel djLookAndFeel;
     float faderSeparatorY { 0.0f };
+    bool ondaMode { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ChannelStripComponent)
 };

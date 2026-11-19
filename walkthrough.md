@@ -3163,3 +3163,18 @@ El usuario confirmó: **«listo quedó bien el sync»**. Con el rango ±10 % el 
 ## Verificación
 - `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
 - **Pendiente de validación humana**: en ONDA la fila decks+mixer mide ~300 px y el browser ocupa el resto; en 2 decks el layout no cambia; sin solapes en ventanas chicas.
+
+---
+
+# P59 (rama p48-precision-waves, paso 7): knobs de EQ grandes en ONDA
+
+> Usuario (2026-11-18): «los knobs de EQ se achicaron mucho y tienen espacio actualmente para crecer» (captura del channel strip).
+
+## Cambios
+- `ChannelStripComponent::setOndaMode(bool)` reemplaza a `setFaderVisible(bool)` y guarda el estado.
+- `resized()`: en ONDA no se reserva altura para fader/vumetro (ya están en el centro); los 4 knobs usan toda la altura libre con `knobH` 44–72 px y separación 4–10 px, centrados verticalmente. En 2 decks se mantiene la fórmula previa (28–44 px + fader 90–180 px).
+- `MixerComponent::setOndaMode()` reenvía el flag a ambos strips.
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
+- **Pendiente de validación humana**: en ONDA los knobs HIGH/MID/LOW/FILTER ocupan el espacio disponible; en 2 decks tamaño y fader como antes.
