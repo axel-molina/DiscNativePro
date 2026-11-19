@@ -1747,9 +1747,23 @@ void DeckComponent::resized()
 {
     auto area = getLocalBounds().reduced(8, 6);
 
-    // P61: en ONDA la columna del fader de pitch se reserva ANTES del header,
-    // para que ocupe todo el alto del deck. Deck 1 a la derecha, Deck 2 a la
-    // izquierda. El resto de controles se angosta para caber en lo que queda.
+    // 1. Header (44px) — ancho completo: el título no se toca nunca.
+    auto headerArea = area.removeFromTop(44);
+    headerArea.removeFromLeft(52);
+    auto rightMeta = headerArea.removeFromRight(186);
+    bpmLabel.setBounds(rightMeta.removeFromRight(46));
+    keyBadge.setBounds(rightMeta.removeFromRight(68).reduced(2, 9));
+    timeRemainingLabel.setBounds(rightMeta);
+    titleLabel.setBounds(headerArea.removeFromTop(22));
+    artistLabel.setBounds(headerArea);
+    area.removeFromTop(6);
+
+    // 2. Overview Waveform (28px) — también a todo el ancho.
+    overviewWaveform.setBounds(area.removeFromTop(28));
+    area.removeFromTop(6);
+
+    // P62: en ONDA la columna del pitch se reserva recién debajo de la
+    // overview: tapa el espacio inferior, nunca el título ni la onda de arriba.
     const int pitchW = 58;
     juce::Rectangle<int> pitchFaderArea;
     if (ondaMode)
@@ -1766,27 +1780,6 @@ void DeckComponent::resized()
         }
     }
     auto narrow = [this](int w) { return ondaMode ? juce::jmax(16, static_cast<int>(w * 0.85f)) : w; };
-
-    // 1. Header (44px)
-    auto headerArea = area.removeFromTop(44);
-
-    // Left artwork + metadata (en ONDA un poco más angostos, P61)
-    headerArea.removeFromLeft(narrow(52));
-
-    auto rightMeta = headerArea.removeFromRight(narrow(186));
-    bpmLabel.setBounds(rightMeta.removeFromRight(narrow(46)));
-    keyBadge.setBounds(rightMeta.removeFromRight(narrow(68)).reduced(2, 9));
-    timeRemainingLabel.setBounds(rightMeta);
-
-    // Title and Artist fill the middle header space
-    titleLabel.setBounds(headerArea.removeFromTop(22));
-    artistLabel.setBounds(headerArea);
-
-    area.removeFromTop(6);
-
-    // 2. Overview Waveform (28px)
-    overviewWaveform.setBounds(area.removeFromTop(28));
-    area.removeFromTop(6);
 
     // 2b. Hot Cue pads row (28px)
     auto hotCueRow = area.removeFromBottom(28);

@@ -3210,3 +3210,18 @@ El usuario confirmó: **«listo quedó bien el sync»**. Con el rango ±10 % el 
 ## Verificación
 - `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
 - **Pendiente de validación humana**: pitch con slider largo de arriba abajo, resto de botones más angostos sin solapes; en 2 decks layout intacto.
+
+---
+
+# P62 (rama p48-precision-waves, paso 9b): pitch no tapa título ni overview
+
+> Usuario (2026-11-18): «el pitch llega inclusive a interrumpir el título y los waves que estaban encima de los decks; solo se debe extender hasta que se ve la onda de encima de los decks».
+
+## Cambios
+- `DeckComponent::resized()`: header y `overviewWaveform` vuelven a usar todo el ancho del deck (se revirtieron los anchos reducidos en esa zona).
+- La columna del pitch se reserva recién después de la overview y su separación de 6 px, bajando hasta el fondo del panel.
+- El achicamiento de botones sigue solo en las filas inferiores (hot cues, performance, loop).
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
+- **Pendiente de validación humana**: título y overview completos, pitch arrancando justo debajo de la overview; 2 decks sin cambios.
