@@ -1830,10 +1830,9 @@ void DeckComponent::resized()
     jumpFwdButton.setBounds(perfRow.removeFromLeft(narrow(26)).reduced(1, 0));
     slipToggleButton.setBounds(perfRow.removeFromRight(narrow(42)).reduced(1, 0));
     rollSizeButton.setBounds(perfRow.removeFromRight(narrow(34)).reduced(1, 0));
-    if (ondaMode)
-        rollPadButton.setBounds(perfRow.removeFromLeft(juce::jmin(narrow(80), perfRow.getWidth())).reduced(1, 0));
-    else
-        rollPadButton.setBounds(perfRow.reduced(1, 0));
+    // P66: ROLL ocupa todo el ancho que queda entre Beat Jump y los botones
+    // de la derecha (LoopRollSize / SLIP), también en modo ONDA.
+    rollPadButton.setBounds(perfRow.reduced(1, 0));
     area.removeFromBottom(6); // aire entre la fila de performance y PLAY/CUE/Loop
 
     // 3. Bottom Transport Controls Bar (36px)

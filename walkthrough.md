@@ -3270,3 +3270,16 @@ El usuario confirmó: **«listo quedó bien el sync»**. Con el rango ±10 % el 
 ## Verificación
 - `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
 - **Pendiente de validación humana**: orden exacto de la fila en ONDA, sin fila extra; 2 decks sin cambios.
+
+---
+
+# P66 (rama p48-precision-waves, paso 10d): ROLL a todo el ancho
+
+> Usuario (2026-11-19): «el botón de roll debe ocupar todo el largo disponible».
+
+## Cambios
+- `DeckComponent::resized()`: se quita el tope de ~80 px aplicado a `rollPadButton` en P65; ROLL toma todo el rectángulo restante de la fila de performance, entre Beat Jump y LoopRollSize/SLIP.
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
+- **Pendiente de validación humana**: ROLL se extiende hasta LoopRollSize; orden `<REPEAT> <Beat Jump> ROLL LoopRollSize SLIP` intacto.
