@@ -106,6 +106,7 @@ void CenterColumnComponent::setOndaMode(bool active)
 {
     ondaMode = active;
     verticalWaveform.setVisible(!active);
+    masterMeter.setVisible(!active); // P60: en ONDA cada fader ya tiene su VU
     ondaFader1.setVisible(active);
     ondaFader2.setVisible(active);
     ondaMeter1.setVisible(active);
@@ -115,7 +116,8 @@ void CenterColumnComponent::setOndaMode(bool active)
 
 void CenterColumnComponent::timerCallback()
 {
-    masterMeter.setLevels(mixer.getMasterPeakLeft(), mixer.getMasterPeakRight());
+    if (!ondaMode)
+        masterMeter.setLevels(mixer.getMasterPeakLeft(), mixer.getMasterPeakRight());
 
     // Sincronizar perillas MASTER y PHONES con el estado del mezclador (MIDI / Shortcuts)
     if (!masterKnob.isMouseButtonDown())
@@ -258,10 +260,19 @@ void CenterColumnComponent::resized()
     // 1. Top Section (62px): fila de knobs + readout de loudness
     auto topArea = area.removeFromTop(62).reduced(6, 2);
     auto knobRow = topArea.removeFromTop(46);
-    // P19: fila 1-1 alrededor del meter (CEILING vive ahora en la Top Bar)
-    masterKnob.setBounds(knobRow.removeFromLeft(48).reduced(0, 1));
-    phonesKnob.setBounds(knobRow.removeFromRight(48).reduced(0, 1));
-    masterMeter.setBounds(knobRow.reduced(8, 4));
+    // P19: fila 1-1 alrededor del meter (CEILING vive ahora en la Top Bar).
+    // P60: en ONDA el meter maestro se oculta y los knobs ganan un poco de ancho.
+    if (ondaMode)
+    {
+        masterKnob.setBounds(knobRow.removeFromLeft(60).reduced(0, 1));
+        phonesKnob.setBounds(knobRow.removeFromRight(60).reduced(0, 1));
+    }
+    else
+    {
+        masterKnob.setBounds(knobRow.removeFromLeft(48).reduced(0, 1));
+        phonesKnob.setBounds(knobRow.removeFromRight(48).reduced(0, 1));
+        masterMeter.setBounds(knobRow.reduced(8, 4));
+    }
     loudnessLabel.setBounds(topArea.reduced(4, 0));
 
     // 2. Bottom Section (64px)
@@ -284,8 +295,8 @@ void CenterColumnComponent::resized()
     // llenando todo el espacio restante.
     if (ondaMode)
     {
-        auto faderArea = area.reduced(20, 8);
-        const int gap = 24;
+        auto faderArea = area.reduced(8, 8);
+        const int gap = 12;
         const int halfWidth = juce::jmax(36, (faderArea.getWidth() - gap) / 2);
         auto leftHalf = faderArea.removeFromLeft(halfWidth);
         faderArea.removeFromLeft(gap);

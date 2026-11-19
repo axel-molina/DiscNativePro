@@ -3178,3 +3178,19 @@ El usuario confirmó: **«listo quedó bien el sync»**. Con el rango ±10 % el 
 ## Verificación
 - `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
 - **Pendiente de validación humana**: en ONDA los knobs HIGH/MID/LOW/FILTER ocupan el espacio disponible; en 2 decks tamaño y fader como antes.
+
+---
+
+# P60 (rama p48-precision-waves, paso 8): sin VU master y centro comprimido en ONDA
+
+> Usuario (2026-11-18): «quitar los vumetros junto al knob de master y phones... achicar horizontalmente los espacios de los faders centrales, comprimiendo más el centro y expandiendo los decks». Decisiones: solo en ONDA y centro ~180 px.
+
+## Cambios
+- `CenterColumnComponent`: `masterMeter` oculto en ONDA (el timer deja de consultarlo); MASTER/PHONES se ensanchan a 60 px en ese modo.
+- `MainComponent::resized()`: `mixerWidth` 508 → 372 en ONDA (centro 180 px), por lo que cada bandeja gana ~68 px.
+- `CenterColumnComponent::resized()`: en ONDA márgenes del hueco de faders 20 → 8 px y separación entre mitades 24 → 12 px, dejando ~60 px por fader además de su vumetro.
+- En 2 decks nada cambia.
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
+- **Pendiente de validación humana**: en ONDA no hay VU junto a MASTER/PHONES, el centro está más angosto, las bandejas más anchas y los faders/vumetros centrales siguen legibles; en 2 decks todo como antes.

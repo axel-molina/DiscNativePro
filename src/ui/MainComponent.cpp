@@ -504,7 +504,8 @@ void MainComponent::resized()
         area = area.removeFromTop(juce::jmin(300, area.getHeight()));
     }
 
-    int mixerWidth = 508; // 96px Ch1 + 238px Center + 96px Ch2 + 78px Mic
+    // P60: en ONDA el centro se comprime (180 px) y las bandejas crecen.
+    int mixerWidth = isWavesViewVisible ? 372 : 508; // 96 + centro + 96
     int deckWidth = (area.getWidth() - mixerWidth - 12) / 2;
 
     deck1.setBounds(area.removeFromLeft(deckWidth));
