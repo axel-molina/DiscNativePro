@@ -3240,3 +3240,18 @@ El usuario confirmó: **«listo quedó bien el sync»**. Con el rango ±10 % el 
 ## Verificación
 - `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
 - **Pendiente de validación humana**: ONDA con PLAY | CUE | SYNC, REPEAT+flechas en performance, ROLL angosto, sin duplicados; 2 decks sin cambios.
+
+---
+
+# P64 (rama p48-precision-waves, paso 10b): loop en fila nueva debajo de PLAY
+
+> Usuario (2026-11-19): «no, el loop debe quedar debajo del play, tiene que quedar primero contando desde el borde». Decisión: fila nueva bajo PLAY|CUE|SYNC con REPEAT+flechas pegado al borde izquierdo y ROLL a su derecha.
+
+## Cambios
+- `DeckComponent::resized()`: en ONDA se añade una fila de 28 px justo debajo de la barra de transporte. `loopPrev`/`loopBeats`/`loopNext` arrancan desde el borde izquierdo (bajo PLAY) y `rollPadButton` va después, angosto (~80 px).
+- La fila de performance ya no contiene el grupo de loop ni ROLL (solo jump a la izquierda y slip/rollSize a la derecha).
+- En 2 decks, ROLL sigue en performance y el loop en la barra de transporte.
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
+- **Pendiente de validación humana**: en ONDA el grupo de loop debajo de PLAY y desde el borde, ROLL a su derecha, sin duplicados; 2 decks sin cambios.
