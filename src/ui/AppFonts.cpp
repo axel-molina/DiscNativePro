@@ -25,6 +25,18 @@ void AppFonts::initialise()
     sMonoBold    = load (BinaryData::JetBrainsMonoBold_ttf,    BinaryData::JetBrainsMonoBold_ttfSize);
 }
 
+void AppFonts::shutdown()
+{
+    // P67: soltar las referencias mientras el registro interno de JUCE
+    // (CoreTextTypeface::getRegistered) sigue vivo. Si se deja para el
+    // __cxa_finalize_ranges de exit(), el destructor llama a un mutex/set ya
+    // destruido → std::terminate() → SIGABRT al cerrar en macOS.
+    sSansRegular = nullptr;
+    sSansBold    = nullptr;
+    sMonoRegular = nullptr;
+    sMonoBold    = nullptr;
+}
+
 juce::Typeface::Ptr AppFonts::sansRegular() { return sSansRegular; }
 juce::Typeface::Ptr AppFonts::sansBold()    { return sSansBold; }
 juce::Typeface::Ptr AppFonts::monoRegular() { return sMonoRegular; }

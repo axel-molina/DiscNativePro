@@ -117,6 +117,9 @@ public:
         // ORT antes que nada: libera la sesión en contexto vivo (el teardown
         // estático de exit() la mata con abort()).
         StemSeparationService::getInstance().shutdown();
+        // P67: fuentes embebidas antes de que el registro de CoreText muera en
+        // el teardown estático de exit() (mismo patrón que ORT arriba).
+        AppFonts::shutdown();
         mainWindow = nullptr;
     }
 

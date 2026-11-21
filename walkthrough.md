@@ -3283,3 +3283,21 @@ El usuario confirmó: **«listo quedó bien el sync»**. Con el rango ±10 % el 
 ## Verificación
 - `cmake --build build` → 0 errores, sin warnings propios; app Release relanzada.
 - **Pendiente de validación humana**: ROLL se extiende hasta LoopRollSize; orden `<REPEAT> <Beat Jump> ROLL LoopRollSize SLIP` intacto.
+
+---
+
+# P67: fix crash SIGABRT en M1 (fuentes embebidas)
+
+> Usuario (2026-11-21) aprobó el fix preventivo tras el análisis de los crash reports del 17 y 21-nov.
+
+## Causa
+Static destruction order fiasco: los 4 `Typeface::Ptr` estáticos de `AppFonts.cpp:6-9` se destruyen en `__cxa_finalize_ranges` (exit) DESPUÉS de que JUCE haya destruido su `static Registered` de `CoreTextTypeface::getRegistered()` (`juce_Fonts_mac.mm:131`, creado lazy en `AppFonts::initialise()`). El destructor intenta `remove()` de un mutex/set ya destruidos → `std::terminate()` → `SIGABRT`. Introducido por P37 (tipografía embebida, commit fded61f).
+
+## Cambios
+- `src/ui/AppFonts.h/.cpp`: nuevo `AppFonts::shutdown()` que pone a null las 4 Ptr.
+- `src/Main.cpp::shutdown()`: llama `AppFonts::shutdown()` antes de `mainWindow = nullptr` (mismo patrón que el workaround de ORT).
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios.
+- **3 ciclos abrir → quit graceful (osascript) → sin crash**: la app cerró limpio en todos y NO apareció ningún `.ips` nuevo (el más reciente sigue siendo el del 21 03:05, pre-fix). App relanzada al final.
+- **Pendiente**: el `.ips` del tester externo (reporte del 20) para confirmar si su cierre a los segundos es este bug u otro (audio/firma/dylib).
