@@ -76,6 +76,7 @@ juce::String crosswalkMasterKey(const juce::String& group, const juce::String& k
         if (key == "volume")     return "mixer_master_vol";
         if (key == "crossfader") return "mixer_crossfader";
         if (key == "headVolume") return "mixer_phones_vol";
+        if (key == "headMix")    return "mixer_phones_mix"; // P68
     }
     return {};
 }

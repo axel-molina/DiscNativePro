@@ -190,11 +190,15 @@ void ChannelStrip::process(juce::AudioBuffer<float>& buffer, juce::AudioBuffer<f
         colorHighFilter[ch].snapToZero();
     }
 
-    // 4. Apply Trim / Gain (PFL Signal)
+    // 4. Apply Trim / Gain, then Channel Volume Fader (P68: CUE post-fader)
     float channelGain = gain.load();
     buffer.applyGain(channelGain);
+    // P68: el fader se aplica ANTES del tap PFL para que los faders también
+    // afecten lo que se escucha por auriculares con CUE activo. En el master
+    // el resultado es idéntico (se aplica una sola vez, in-place).
+    buffer.applyGain(volumeFader.load());
 
-    // 4. Update VU Meters with smooth decay (monitoring PFL/Gain level)
+    // 5. Update VU Meters (now post-fader, so the UI reflects fader moves)
     float peakL = buffer.getMagnitude(0, 0, numSamples);
     float peakR = numChannels > 1 ? buffer.getMagnitude(1, 0, numSamples) : peakL;
 
@@ -203,7 +207,7 @@ void ChannelStrip::process(juce::AudioBuffer<float>& buffer, juce::AudioBuffer<f
     meterPeakLeft.store(peakL > prevL ? peakL : (prevL * 0.92f));
     meterPeakRight.store(peakR > prevR ? peakR : (prevR * 0.92f));
 
-    // 5. If CUE is enabled, accumulate PFL signal into cue output buffer
+    // 6. If CUE is enabled, accumulate post-fader signal into cue output buffer
     if (cueActive.load() && pflBuffer.getNumChannels() > 0)
     {
         int numPflCh = juce::jmin(buffer.getNumChannels(), pflBuffer.getNumChannels());
@@ -212,9 +216,6 @@ void ChannelStrip::process(juce::AudioBuffer<float>& buffer, juce::AudioBuffer<f
             pflBuffer.addFrom(ch, 0, buffer, ch, 0, numSamples);
         }
     }
-
-    // 6. Apply Channel Volume Fader for Master Mix
-    buffer.applyGain(volumeFader.load());
 }
 
 DjMixer::DjMixer()

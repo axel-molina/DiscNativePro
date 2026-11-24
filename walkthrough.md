@@ -3301,3 +3301,26 @@ Static destruction order fiasco: los 4 `Typeface::Ptr` estáticos de `AppFonts.c
 - `cmake --build build` → 0 errores, sin warnings propios.
 - **3 ciclos abrir → quit graceful (osascript) → sin crash**: la app cerró limpio en todos y NO apareció ningún `.ips` nuevo (el más reciente sigue siendo el del 21 03:05, pre-fix). App relanzada al final.
 - **Pendiente**: el `.ips` del tester externo (reporte del 20) para confirmar si su cierre a los segundos es este bug u otro (audio/firma/dylib).
+
+---
+
+# P68: fixes DDJ-SB2 (5 síntomas) — CÓDIGO LISTO, commit pendiente
+
+> Usuario (2026-11-22): 5 problemas con DDJ-SB2 en v1.4.3, modo 2 decks. Decisiones: CUE post-fader, todos los fixes juntos. Diagnóstico de 3 agentes de exploración.
+
+## Cambios implementados (5 fixes)
+1. `src/audio/DjMixer.cpp`: `applyGain(volumeFader)` movido antes del tap PFL → CUE post-fader; vúmetro post-fader.
+2. `src/midi/MidiMapping.cpp`: nueva acción `mixer_phones_mix` (ch7/CC37) → `setCueMix(norm)`.
+3. `src/midi/MidiManager.cpp`: (a) dispatch `mixer_phones_mix`→setCueMix; (b) ch7 CC37→MIX, CC5→LEVEL; (c) `case 35` en ambos switches Pioneer con return (cross-talk); (d) `cc==31` limitado a ch7 + CC63; (e) SYNC dispatch acepta NoteOn o CC con flanco y usa `def.deckIndex`; (f) touch jog notes 54/53/103 → beginScratch/setScratchVelocity/endScratch + decay en timer.
+4. `src/midi/MidiManager.h`: estado por deck (jogTouch, jogScratchVel, jogLastTickMs, lastSyncCc).
+5. `src/services/MixxxMappingImporter.cpp`: `headMix`→`mixer_phones_mix`.
+
+## Verificación
+- **Build 0 errores / 0 warnings propios** (compilado desde copias recuperadas en /private/var/folders/.../dnp-src vía symlinks, por EDEADLK en el volumen Documents).
+- App Release relanzada (PID activo). **Pendiente validación con DDJ-SB2 física.**
+
+## ⚠️ INCIDENCIAS DE ENTORNO (no del código)
+- El volumen APFS de Documents sufre `EDEADLK` (Resource deadlock avoided) al leer escribir varios archivos. Git (`git add`, `git diff`, `git checkout`) y CMake fallan de forma intermitente.
+- Para compilar se recuperaron archivos dañados desde git objects (zlib) y fuentes LAME 3.99.5. Quedaron 6 archivos "M" con contenido funcionalmente correcto pero no idéntico al blob original: `src/services/MixxxPresetCatalog.h` (reconstruido), `src/ui/MidiModalComponent.cpp` (versión 8198B de worktree), y 4 vendor LAME (config/win/config.h, presets.c, psymodel.c, util.h).
+- **NO SE PUDO COMMITEAR**: `git add` falla con EDEADLK. Los 5 cambios de código están en el working tree, sin commitear.
+- **Acción requerida**: cuando el filesystem se recupere (reinicio?), verificar esos 6 archivos con `git checkout --` y hacer commit de los 5 archivos de código.

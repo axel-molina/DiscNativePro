@@ -151,6 +151,8 @@ void MidiMappingManager::initialiseDefaultDefinitions()
     add("mixer_crossfader", "Crossfader", "Crossfader", MidiActionCategory::Mixer, -1, MidiMessageType::CC, 7, 31);
     add("mixer_master_vol", "Volumen Master", "Master Volume", MidiActionCategory::Mixer, -1, MidiMessageType::CC, 0, 14);
     add("mixer_phones_vol", "Volumen Auriculares", "Headphones Volume", MidiActionCategory::Mixer, -1, MidiMessageType::CC, 7, 5);
+    // P68: CC 37 del DDJ-SB2 controla el MIX CUE/MASTER de auriculares.
+    add("mixer_phones_mix", "Mezcla Cue/Master Auriculares", "Headphones Cue/Master Mix", MidiActionCategory::Mixer, -1, MidiMessageType::CC, 7, 37);
     add("mixer_cue_d1", "Preescucha Auriculares (PFL 1)", "Headphone Cue (PFL 1)", MidiActionCategory::Mixer, 0, MidiMessageType::NoteOn, 1, 84);
     add("mixer_cue_d2", "Preescucha Auriculares (PFL 2)", "Headphone Cue (PFL 2)", MidiActionCategory::Mixer, 1, MidiMessageType::NoteOn, 2, 84);
 

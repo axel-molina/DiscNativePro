@@ -71,6 +71,13 @@ private:
     bool jogBendActive[2] { false, false };
     int jogBendTicks[2] { 0, 0 };
 
+    // P68: estado por deck para el scratch MIDI (touch + velocidad) y flanco
+    // de los CC aprendidos a SYNC (evita re-disparar en cada valor).
+    bool jogTouch[2] { false, false };
+    double jogScratchVel[2] { 0.0, 0.0 };
+    juce::uint32 jogLastTickMs[2] { 0, 0 };
+    int lastSyncCc[2] { -1, -1 };
+
     // P27: follower de LED — envía solo transiciones de estado.
     void updateLeds();
     std::function<bool(const juce::String& actionId)> ledStateProvider;

@@ -151,6 +151,25 @@ void MidiManager::timerCallback()
                 jogBendActive[d] = false;
             }
         }
+        // P68: si el plato se tocó pero dejó de mandar CC, frenar la velocidad
+        // de scratch para que la aguja no siga "sonando" sin movimiento.
+        if (jogTouch[d] && jogLastTickMs[d] > 0)
+        {
+            auto elapsed = juce::Time::getMillisecondCounter() - jogLastTickMs[d];
+            if (elapsed > 60)
+            {
+                jogScratchVel[d] *= 0.6;
+                if (std::abs(jogScratchVel[d]) < 0.02)
+                {
+                    jogScratchVel[d] = 0.0;
+                    engine.getDeck(d).setScratchVelocity(0.0f);
+                }
+                else
+                {
+                    engine.getDeck(d).setScratchVelocity(static_cast<float>(jogScratchVel[d]));
+                }
+            }
+        }
     }
 
     updateLeds(); // P27: feedback LED por diff (25 Hz efectivos con los envíos reales)
@@ -265,6 +284,27 @@ void MidiManager::handleJogWheel(int deckIndex, int cc, int val)
         return;
     }
 
+    // P68: si el plato está tocado (note 54/53/103)生根 en el motor de scratch
+    // real (mismo que usa el ratón): suena el avance/retroceso tipo vinilo,
+    // incluido el retroceso desde el anillo de historial y el silencio al
+    // estar quieto. Antes solo había seeks discretos (stutter/clicks).
+    if (jogTouch[deckIndex] && deck.isScratching() && (cc == 34 || cc == 35))
+    {
+        juce::uint32 now = juce::Time::getMillisecondCounter();
+        double dt = jogLastTickMs[deckIndex] > 0
+            ? (now - jogLastTickMs[deckIndex]) / 1000.0
+            : 0.0;
+        jogLastTickMs[deckIndex] = now;
+        if (dt > 0.0)
+        {
+            // ~600 ticks/rev. Velocidad en rev/s con signo, suavizada como JogWheel.
+            const float inst = static_cast<float>((delta / 600.0) / dt);
+            jogScratchVel[deckIndex] = jogScratchVel[deckIndex] * 0.65 + inst * 0.35;
+            deck.setScratchVelocity(juce::jlimit(-10.0f, 10.0f, static_cast<float>(jogScratchVel[deckIndex])));
+        }
+        return;
+    }
+
     if (!deck.isPlaying())
     {
         // When PAUSED: Jog wheel performs high-precision audio scrubbing / cue placement
@@ -281,7 +321,7 @@ void MidiManager::handleJogWheel(int deckIndex, int cc, int val)
             jogBendActive[deckIndex] = true;
             jogBendTicks[deckIndex] = 4; // ~100 ms hold at 40Hz before smoothly resetting
         }
-        else // cc == 34 (Top platter)
+        else // cc == 34/35 (Top platter)
         {
             // Scratch / seek
             deck.seekRelative(static_cast<double>(delta) * kSecPerTick);
@@ -330,11 +370,23 @@ bool MidiManager::dispatchMappedAction(const MidiActionDefinition& def, const ju
             return true;
         }
     }
-    else if (id == "deck1_sync")
+    else if (id == "deck1_sync" || id == "deck2_sync")
     {
-        if (message.isNoteOn())
+        // P68: el learn puede capturar NoteOn o CC. El matcher acepta ambos,
+        // pero antes el dispatch exigía isNoteOn() y el CC "matcheaba" sin
+        // ejecutar nada. Aceptamos CC con flanco ascendente (valor > 0 y
+        // distinto del último) para no re-disparar en cada mensaje.
+        const int deck = def.deckIndex == 1 ? 1 : 0;
+        bool pressed = message.isNoteOn();
+        if (message.isController())
         {
-            engine.syncDeckTo(0);
+            int v = message.getControllerValue();
+            if (v > 0 && v != lastSyncCc[deck]) pressed = true;
+            lastSyncCc[deck] = v;
+        }
+        if (pressed)
+        {
+            engine.syncDeckTo(deck);
             return true;
         }
     }
@@ -406,14 +458,6 @@ bool MidiManager::dispatchMappedAction(const MidiActionDefinition& def, const ju
         {
             if (onCue) juce::MessageManager::callAsync([this]() { if (onCue) onCue(1); });
             else engine.getDeck(1).triggerCue();
-            return true;
-        }
-    }
-    else if (id == "deck2_sync")
-    {
-        if (message.isNoteOn())
-        {
-            engine.syncDeckTo(1);
             return true;
         }
     }
@@ -489,6 +533,11 @@ bool MidiManager::dispatchMappedAction(const MidiActionDefinition& def, const ju
     else if (id == "mixer_phones_vol")
     {
         if (message.isController()) { engine.getMixer().setPhonesVolume(norm * 1.5f); return true; }
+    }
+    else if (id == "mixer_phones_mix")
+    {
+        // P68: 0 = solo CUE (PFL), 1 = solo MASTER. Antes el CC 37 caía en LEVEL.
+        if (message.isController()) { engine.getMixer().setCueMix(norm); return true; }
     }
     else if (id == "mixer_cue_d1")
     {
@@ -708,6 +757,38 @@ void MidiManager::handleIncomingMidiMessage(juce::MidiInput* /*source*/, const j
         });
     }
 
+    // P68: touch del plato DDJ-SB2 (notes 54/53/103 en ch 1/2) → scratch.
+    // Se procesa ANTES del learn/mapping para que el gesto de tocar el disco
+    // siempre arranque/termine el scratch, igual que ratón en JogWheel.cpp.
+    if (activeProfile == MidiControllerFamily::PioneerDDJ
+        && (message.isNoteOn() || message.isNoteOff(true)))
+    {
+        const int ch = message.getChannel();
+        const int note = message.getNoteNumber();
+        const bool isTouchNote = (note == 54 || note == 53 || note == 103);
+        if (isTouchNote && (ch == 1 || ch == 3 || ch == 2 || ch == 4))
+        {
+            const int deck = (ch == 1 || ch == 3) ? 0 : 1;
+            auto& d = engine.getDeck(deck);
+            if (message.isNoteOn())
+            {
+                if (!d.isPlaying() && d.isLoaded())
+                    d.play(); // audición en pausa, como JogWheel::mouseDown
+                d.beginScratch();
+                jogTouch[deck] = true;
+                jogLastTickMs[deck] = juce::Time::getMillisecondCounter();
+            }
+            else
+            {
+                d.setScratchVelocity(0.0f);
+                d.endScratch();
+                jogTouch[deck] = false;
+                jogLastTickMs[deck] = 0;
+            }
+            return;
+        }
+    }
+
     // 1. Process MIDI Learn if active
     if (mappingManager.isLearning())
     {
@@ -795,8 +876,10 @@ void MidiManager::handlePioneerMessage(const juce::MidiMessage& message, bool al
         int val = message.getControllerValue();
         float norm = static_cast<float>(val) / 127.0f;
 
-        // 1. Crossfader: DDJ-SB2 sends CC 31 on Ch 7; generic controllers send CC 8 or CC 31
-        if ((ch == 7 && cc == 31) || cc == 8 || cc == 31)
+        // 1. Crossfader: DDJ-SB2 sends CC 31 on Ch 7; generic controllers send CC 8.
+        // P68: se quita el `cc == 31` suelto: interceptaba el "plato + SHIFT" de
+        // ambos decks (CC 31 en ch 1/2) y movía el crossfader.
+        if ((ch == 7 && (cc == 31 || cc == 63)) || cc == 8)
         {
             engine.setCrossfader((norm * 2.0f) - 1.0f);
             return;
@@ -809,6 +892,7 @@ void MidiManager::handlePioneerMessage(const juce::MidiMessage& message, bool al
             {
                 case 33: // Pioneer DDJ-SB2 Jog Ring (0x21)
                 case 34: // Pioneer DDJ-SB2 Jog Platter (0x22)
+                case 35: // P68: plato modo CDJ (0x23) — antes caía al fallback Deck 2
                 case 38: // Shifted Jog Ring (0x26)
                 case 31: // Shifted Jog Platter (0x1F)
                     handleJogWheel(0, cc, val);
@@ -876,6 +960,7 @@ void MidiManager::handlePioneerMessage(const juce::MidiMessage& message, bool al
             {
                 case 33: // Pioneer DDJ-SB2 Jog Ring (0x21)
                 case 34: // Pioneer DDJ-SB2 Jog Platter (0x22)
+                case 35: // P68: plato modo CDJ (0x23) en el deck derecho
                 case 38: // Shifted Jog Ring (0x26)
                 case 31: // Shifted Jog Platter (0x1F)
                     handleJogWheel(1, cc, val);
@@ -941,8 +1026,11 @@ void MidiManager::handlePioneerMessage(const juce::MidiMessage& message, bool al
         {
             switch (cc)
             {
-                case 5:  // DDJ-SB2 Headphones Mix (0.0 to 1.5)
+                case 5:  // DDJ-SB2 Headphones LEVEL (0.0 to 1.5)
                     engine.getMixer().setPhonesVolume(norm * 1.5f);
+                    return;
+                case 37: // P68: DDJ-SB2 Headphones MIX CUE/MASTER (0.0 a 1.0)
+                    engine.getMixer().setCueMix(norm);
                     return;
                 case 23: // Deck 1 Filter Knob (DDJ-SB2 MSB, -1.0 to +1.0)
                     engine.getMixer().getChannel(0).filterKnob.store((norm * 2.0f) - 1.0f);
