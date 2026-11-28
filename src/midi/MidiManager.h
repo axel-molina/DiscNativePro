@@ -65,6 +65,11 @@ private:
     int tempoLsb[4] { 0, 0, 0, 0 };
     void apply14BitTempo(int deckIndex);
 
+    // P71: crossfader del DDJ-SB2 en 14 bits (CC31 MSB + CC63 LSB, ch 7).
+    void applyPioneerCrossfader (int cc, int val);
+    int crossMsb { 64 };
+    int crossLsb { 0 };
+
     // Jog Wheel handling & pitch bend decay
     void handleJogWheel(int deckIndex, int cc, int val);
     void timerCallback() override;

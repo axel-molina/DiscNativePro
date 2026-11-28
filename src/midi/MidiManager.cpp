@@ -138,6 +138,19 @@ void MidiManager::apply14BitTempo(int deckIndex)
     deck.setPitchPercent(targetPercent);
 }
 
+void MidiManager::applyPioneerCrossfader (int cc, int val)
+{
+    // P71: el crossfader del DDJ-SB2 es de 14 bits. Tratar el LSB como valor
+    // absoluto de 7 bits hacía saltar el fader (y pelearse con el mapping).
+    if (cc == 31)      crossMsb = val & 0x7F;
+    else if (cc == 63) crossLsb = val & 0x7F;
+    else               return;
+
+    const int val14 = (crossMsb << 7) | (crossLsb & 0x7F); // 0..16383
+    const float norm = static_cast<float>(val14) / 16383.0f;
+    engine.setCrossfader (juce::jlimit(-1.0f, 1.0f, norm * 2.0f - 1.0f));
+}
+
 void MidiManager::timerCallback()
 {
     for (int d = 0; d < 2; ++d)
@@ -524,7 +537,20 @@ bool MidiManager::dispatchMappedAction(const MidiActionDefinition& def, const ju
     }
     else if (id == "mixer_crossfader")
     {
-        if (message.isController()) { engine.setCrossfader((norm * 2.0f) - 1.0f); return true; }
+        if (message.isController())
+        {
+            // P71: un mismo mensaje no debe setear el fader dos veces con
+            // valores distintos (mapping + fallback). Si es el crossfader del
+            // DDJ-SB2, decodificamos 14 bits aquí y el fallback ya no corre.
+            const int mch = message.getChannel();
+            const int mcc = message.getControllerNumber();
+            if (activeProfile == MidiControllerFamily::PioneerDDJ
+                && mch == 7 && (mcc == 31 || mcc == 63))
+                applyPioneerCrossfader(mcc, message.getControllerValue());
+            else
+                engine.setCrossfader((norm * 2.0f) - 1.0f);
+            return true;
+        }
     }
     else if (id == "mixer_master_vol")
     {
@@ -881,7 +907,11 @@ void MidiManager::handlePioneerMessage(const juce::MidiMessage& message, bool al
         // ambos decks (CC 31 en ch 1/2) y movía el crossfader.
         if ((ch == 7 && (cc == 31 || cc == 63)) || cc == 8)
         {
-            engine.setCrossfader((norm * 2.0f) - 1.0f);
+            // P71: CC31/CC63 en ch 7 son MSB/LSB de un mismo fader de 14 bits.
+            if (ch == 7 && (cc == 31 || cc == 63))
+                applyPioneerCrossfader(cc, val);
+            else // CC8 de controladores genéricos: valor simple de 7 bits
+                engine.setCrossfader((norm * 2.0f) - 1.0f);
             return;
         }
 

@@ -3465,3 +3465,18 @@ Al reanudar el desarrollo, el volumen volvió a fallar: 1155/2264 objetos git y 
 - `cmake --build build` → 0 errores, 0 warnings propios; APP_VERSION local = 1.4.4; app relanzada.
 - NO se publicó nada (sin push, sin tag, sin merge a main).
 - Pendiente: revisión con pistas reales del BeatDetector y del loop recursivo (punto 6).
+
+---
+
+# P71: crossfader DDJ-SB2 en 14 bits (fix "UI se vuelve loco")
+
+> Usuario (2026-11-28): al mover el fader central con la controladora conectada, la UI se vuelve loco. Causa: CC31 (MSB) + CC63 (LSB) se trataban como dos valores absolutos de 7 bits (P68 añadió CC63 sin decodificar) y dos caminos seteaban el fader con valores distintos.
+
+## Cambios
+- `MidiManager.h/.cpp`: `crossMsb/crossLsb` y `applyPioneerCrossfader()` — compone `val14=(msb<<7)|lsb`, normaliza `/16383` y setea `[-1,1]`.
+- Hardware fallback: CC31/CC63 en ch7 usan el helper; CC8 genérico conserva el valor simple.
+- `dispatchMappedAction` (`mixer_crossfader`): si perfil Pioneer y ch7+CC31/63 usa el mismo helper; si no, valor simple. Un solo camino por mensaje.
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app relanzada.
+- **Pendiente**: validar con la DDJ-SB2 que el crossfader sigue al dedo sin saltos y la UI queda estable.
