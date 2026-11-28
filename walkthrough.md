@@ -3522,3 +3522,18 @@ Error de geometría en P73: `removeFromBottom()` extrae primero el bloque más b
 ## Verificación
 - `cmake --build build` → 0 errores, sin warnings propios; app relanzada.
 - **Pendiente**: validar visualmente que el texto se lee en ambos modos.
+
+---
+
+# P75: fila ONDA a 260 px y knobs EQ más chicos
+
+> Usuario (2026-11-28): sobra espacio arriba de PLAY/CUE/SYNC. Decisiones: fila 300→260 px, knobs 44–72→36–56 px, ancho del centro se mantiene en 180 px.
+
+## Cambios
+- `MainComponent.cpp`: `libHeight` y recorte de la fila usan 260 px en ONDA → 40 px más para el browser.
+- `ChannelStripComponent.cpp`: en ONDA `knobH = jlimit(36, 56, ...)` para HIGH/MID/LOW/FILTER.
+- 2 decks y el ancho del centro (180 px) sin cambios.
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app relanzada.
+- **Pendiente**: validar visualmente que el browser ganó altura y que pitch/controles no se solapan.

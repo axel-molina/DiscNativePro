@@ -154,7 +154,7 @@ void ChannelStripComponent::resized()
     int availH = totalArea.getHeight();
     const int knobSpacing = ondaMode ? juce::jlimit(4, 10, availH / 40) : 3;
     const int knobH = ondaMode
-        ? juce::jlimit(44, 72, (availH - knobSpacing * 3 - 8) / 4)
+        ? juce::jlimit(36, 56, (availH - knobSpacing * 3 - 8) / 4) // P75: antes 44–72
         : juce::jlimit(28, 44, (availH - 90 - 16) / 4);
 
     juce::Rectangle<int> faderContent;

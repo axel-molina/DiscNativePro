@@ -480,8 +480,9 @@ void MainComponent::resized()
     {
         const int wavesH = juce::jlimit(105, 150, static_cast<int>(area.getHeight()) * 3 / 10);
         const int bottomExtras = (isFxPanelVisible ? 54 : 0) + (isSamplerPanelVisible ? 76 : 0);
+        // P75: fila a 260 px (antes 300) → 40 px más para el browser.
         libHeight = juce::jmax(190, static_cast<int>(area.getHeight()) - wavesH - 6
-                                       - 300 - bottomExtras - 8); // 8 = area.reduce(6,4)
+                                       - 260 - bottomExtras - 8); // 8 = area.reduce(6,4)
     }
     library.setBounds(area.removeFromBottom(libHeight));
 
@@ -508,9 +509,9 @@ void MainComponent::resized()
         const int wavesHeight = juce::jlimit(105, 150, area.getHeight() * 3 / 10);
         precisionWaves.setBounds(area.removeFromTop(wavesHeight));
         area.removeFromTop(6);
-        // P58: sin discos, la fila decks+mixer no necesita toda la altura;
-        // se recorta a 300 px y el browser se queda con el resto.
-        area = area.removeFromTop(juce::jmin(300, area.getHeight()));
+        // P75: sin discos, la fila decks+mixer se recorta a 260 px (antes 300)
+        // y el browser se queda con el resto.
+        area = area.removeFromTop(juce::jmin(260, area.getHeight()));
     }
 
     // P60: en ONDA el centro se comprime (180 px) y las bandejas crecen.
