@@ -145,7 +145,9 @@ DeckComponent::DeckComponent(int deckNum, DeckPlayer& player, AudioEngine& audio
     addAndMakeVisible(keyShiftLabel);
     updateKeyShiftDisplay();
 
-    // P16: abre el editor de beat grid
+    // P16: abre el editor de beat grid. P74: texto visible para que no sea un
+    // botón mudo hasta que aparece el tooltip; se ajusta por modo en resized().
+    gridButton.setText(LanguageManager::trUtf8("BEAT GRID", "BEAT GRID"));
     gridButton.setFontSize(10.0f);
     gridButton.setCornerRadius(3.0f);
     gridButton.setCustomColours(juce::Colour::fromRGB(24, 27, 36),
@@ -1894,6 +1896,7 @@ void DeckComponent::resized()
         keyShiftLabel.setBounds(ksRow);
         keyRow.removeFromLeft(8);
 
+        gridButton.setText(LanguageManager::trUtf8("BEAT GRID", "BEAT GRID"));
         gridButton.setBounds(keyRow.removeFromLeft(cellW).reduced(2, 0));
         bottomSection.removeFromTop(8); // aire inferior
     }
@@ -1947,6 +1950,8 @@ void DeckComponent::resized()
         keyShiftUpButton.setBounds(ksRow.removeFromRight(20).reduced(2, 0));
         keyShiftLabel.setBounds(ksRow);
         pitchArea.removeFromTop(4);
+        // P74: celda estrecha (58 px) en el modo clásico → texto corto.
+        gridButton.setText(LanguageManager::trUtf8("GRID", "GRID"));
         gridButton.setBounds(pitchArea.removeFromTop(22).reduced(4, 0));
         pitchArea.removeFromTop(4);
     }

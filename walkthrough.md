@@ -3509,3 +3509,16 @@ Al reanudar el desarrollo, el volumen volvió a fallar: 1155/2264 objetos git y 
 
 ## P73b (corrección)
 Error de geometría en P73: `removeFromBottom()` extrae primero el bloque más bajo, así que al sacar `bottomBar` antes que `keyRow`, la fila KEY quedó ENCIMA de PLAY|CUE|SYNC. Corrección: se extrae un único bloque inferior y se reparte con `removeFromTop()`: transporte (36) → separación (8) → KEY (28) → aire (8). Ahora KEY LOCK | ▼0▲ | GRID está debajo de PLAY|CUE|SYNC. Build 0/0, app relanzada.
+
+---
+
+# P74: texto visible en el botón del editor de beat grid
+
+> Usuario (2026-11-28): el botón era blanco/mudo, no se sabía qué hacía hasta el tooltip. Pidió texto tipo "beat editor" o "BEG".
+
+## Cambios
+- `DeckComponent.cpp`: `gridButton` ahora muestra texto vía `trUtf8` — "BEAT GRID" en modo ONDA (celda ancha de la nueva fila KEY) y "GRID" en 2 decks (celda estrecha de 58 px). El tooltip sigue siendo "Editor de beat grid / Beat grid editor".
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app relanzada.
+- **Pendiente**: validar visualmente que el texto se lee en ambos modos.
