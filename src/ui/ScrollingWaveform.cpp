@@ -8,6 +8,8 @@ ScrollingWaveform::ScrollingWaveform(DeckPlayer& d1, DeckPlayer& d2)
     : deck1(d1), deck2(d2)
 {
     setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+    // P72: arrancar siempre (mismo criterio que VerticalWaveform).
+    startTimerHz(60);
 }
 
 ScrollingWaveform::~ScrollingWaveform()
@@ -19,7 +21,7 @@ void ScrollingWaveform::visibilityChanged()
 {
     // El timer de 60 Hz solo corre con la vista visible: en la vista clasica
     // este componente no gasta CPU.
-    if (isShowing())
+    if (isVisible())
     {
         lastPos1 = -1.0;
         lastPos2 = -1.0;

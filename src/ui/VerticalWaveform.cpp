@@ -7,13 +7,18 @@ VerticalWaveform::VerticalWaveform(DeckPlayer& p1, DeckPlayer& p2)
     : deck1(p1), deck2(p2)
 {
     setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+    // P72: arrancar siempre. visibilityChanged() con isShowing() podía dejar
+    // el timer detenido si la ventana aún no era visible al construir el
+    // componente (wave congelado aunque la pista sonara).
+    startTimerHz(60);
 }
 
 void VerticalWaveform::visibilityChanged()
 {
-    // El timer de 60 Hz solo corre mientras la onda es visible (en modo ONDA
-    // se oculta desde el mixer y no debe gastar CPU).
-    if (isShowing())
+    // P72: usar isVisible() (estado propio) en vez de isShowing() (depende de
+    // toda la jerarquía/peer). En modo ONDA el mixer nos oculta y paramos; al
+    // volver a 2 decks, arrancamos otra vez.
+    if (isVisible())
     {
         lastPos1 = -1.0;
         lastPos2 = -1.0;

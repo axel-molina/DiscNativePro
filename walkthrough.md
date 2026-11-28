@@ -3480,3 +3480,16 @@ Al reanudar el desarrollo, el volumen volvió a fallar: 1155/2264 objetos git y 
 ## Verificación
 - `cmake --build build` → 0 errores, sin warnings propios; app relanzada.
 - **Pendiente**: validar con la DDJ-SB2 que el crossfader sigue al dedo sin saltos y la UI queda estable.
+
+---
+
+# P72: waves centrales congelados — timer robusto
+
+> Usuario (2026-11-28): pista sonando en bandeja 2 con el wave central paralizado; al reproducir bandeja 1, también. Causa probable: el timer solo arrancaba desde `visibilityChanged()` con `isShowing()` (P52/P48), que puede no dispararse al construir la ventana (o tras kiosco/escalado del PR#5).
+
+## Cambios
+- `VerticalWaveform.cpp` y `ScrollingWaveform.cpp`: `startTimerHz(60)` en el constructor; `visibilityChanged()` usa `isVisible()` en vez de `isShowing()`. El timer sigue parándose en modo ONDA (onda central oculta) y arrancando al volver a 2 decks.
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app relanzada.
+- **Pendiente**: confirmar con pista sonando que el wave central avanza y que alternar ONDA no lo congela.
