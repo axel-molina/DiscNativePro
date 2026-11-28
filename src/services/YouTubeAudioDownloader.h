@@ -25,7 +25,9 @@ public:
     bool isDownloading(const juce::String& videoId) const;
 
     // Locates the yt-dlp binary (App Support, Bundle Resources, Homebrew, PATH)
-    juce::String getBinaryPath() const;
+    // P70: onlyOwn=true ignora Homebrew/PATH y solo busca los binarios que
+    // instala la app (para no reintentar un ejecutable externo roto).
+    juce::String getBinaryPath (bool onlyOwn = false) const;
 
     // Ensures binary is installed; if missing, downloads the standalone binary async
     void ensureBinaryInstalledAsync(std::function<void(bool success)> onDone = nullptr);

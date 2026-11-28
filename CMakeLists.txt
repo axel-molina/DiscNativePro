@@ -32,8 +32,15 @@ if(NOT DEFINED APP_VERSION OR "${APP_VERSION}" STREQUAL "")
                     ERROR_QUIET)
     if(GIT_DESCRIBE STREQUAL "")
         set(APP_VERSION "${PROJECT_VERSION}")
-    else()
+    elseif(GIT_DESCRIBE MATCHES "^v[0-9]+(\\.[0-9]+){0,2}$")
+        # Exactamente en un tag de release: el tag manda (CI también pasa
+        # -DAPP_VERSION desde el tag v*).
         string(REGEX REPLACE "^v" "" APP_VERSION "${GIT_DESCRIBE}")
+    else()
+        # P70: entre tags (p. ej. v1.4.3-50-g...) o dirty, el describe sigue
+        # reportando el tag anterior. Usar la versión del proyecto (1.4.4)
+        # para que los builds locales anuncien el release en preparación.
+        set(APP_VERSION "${PROJECT_VERSION}")
     endif()
 endif()
 

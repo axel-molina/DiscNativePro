@@ -3447,3 +3447,21 @@ Al reanudar el desarrollo, el volumen volvió a fallar: 1155/2264 objetos git y 
 - **Pushear la rama** `axel-molina/p48-precision-waves` a origin (sigue siendo el único lugar donde vive esta historia; tras dos incidentes, el push es la protección real).
 - El backup `DiscNativePro-corrupto-20261124` es 100% redundante; puede eliminarse para liberar disco (el volumen sigue al 97%, presión que dispara la evicción dataless).
 - Si reaparecen EDEADLK/dataless: la causa es iCloud + disco lleno; la solución estructural es mover el repo fuera de Documentos o liberar espacio.
+
+---
+
+# P70: correcciones post-auditoría del PR #5 (puntos 1-5)
+
+> Usuario (2026-11-28): aplicar puntos 1-5 del reporte; BeatDetector y loop recursivo quedan para revisión con pistas reales.
+
+## Cambios
+1. `YouTubeService.cpp`: default VIDEO (`return false`) — incluido en este commit (estaba sin commitear desde P69).
+2. `YouTubeAudioDownloader.cpp`: `setExecutePermission` bajo `#if JUCE_POSIX` (en Windows siempre devuelve false y borraba el .exe recién bajado); `getBinaryPath(bool onlyOwn)` para ignorar binarios externos (Homebrew/PATH/bundle) que no arrancan, sin borrarlos.
+3. `Main.cpp`: title bar nativa solo en Windows; en macOS barra interna para que kiosco/F11/ESC salga del fullscreen.
+4. `Main.cpp`: margen de 40 px para la title bar en el tamaño inicial de Windows.
+5. `CMakeLists.txt`: builds locales entre tags reportan `PROJECT_VERSION` (1.4.4) en vez del último tag (1.4.3); CI con `-DAPP_VERSION` del tag intacto.
+
+## Verificación
+- `cmake --build build` → 0 errores, 0 warnings propios; APP_VERSION local = 1.4.4; app relanzada.
+- NO se publicó nada (sin push, sin tag, sin merge a main).
+- Pendiente: revisión con pistas reales del BeatDetector y del loop recursivo (punto 6).

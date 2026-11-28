@@ -181,7 +181,14 @@ public:
                              juce::Colour::fromRGB(12, 13, 16),
                              DocumentWindow::allButtons)
         {
+           #if JUCE_WINDOWS
             setUsingNativeTitleBar(true);
+           #else
+            // P70: en macOS el kiosco (F11/ESC/--fullscreen) no sale del
+            // fullscreen nativo si la title bar es nativa (JUCE vuelve a
+            // setFullScreen(true) al salir). Con barra interna funciona.
+            setUsingNativeTitleBar(false);
+           #endif
             setContentOwned(new MainComponent(), true);
 
            #if JUCE_IOS || JUCE_ANDROID
@@ -200,7 +207,13 @@ public:
             // 1360x860 y en pantallas grandes quedaba una ventana pequena con
             // franjas negras alrededor). F11 sigue dando pantalla completa real.
             const int w = juce::jlimit(900, 3840, workArea.getWidth());
-            const int h = juce::jlimit(600, 2160, workArea.getHeight());
+            int h = juce::jlimit(600, 2160, workArea.getHeight());
+           #if JUCE_WINDOWS
+            // P70: la title bar nativa se dibuja FUERA del content view; sin
+            // este margen el borde inferior (biblioteca) queda bajo la barra
+            // de tareas de Windows.
+            h = juce::jmax(600, h - 40);
+           #endif
             centreWithSize(w, h);
            #endif
 

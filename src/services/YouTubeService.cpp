@@ -152,7 +152,7 @@ bool YouTubeService::isAudioPlaybackMode()
         if (json.isObject() && json.hasProperty("youtubePlaybackMode"))
             return json["youtubePlaybackMode"].toString().equalsIgnoreCase("audio");
     }
-    return true; // default ON: modo Audio nativo con descargas y control total
+    return false; // P69: default VIDEO (WebKit) en todas las plataformas
 }
 
 void YouTubeService::setAudioPlaybackMode(bool audioMode)

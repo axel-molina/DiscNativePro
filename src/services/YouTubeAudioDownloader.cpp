@@ -112,7 +112,7 @@ bool YouTubeAudioDownloader::isDownloading(const juce::String& videoId) const
     return activeDownloads.find(videoId.toStdString()) != activeDownloads.end();
 }
 
-juce::String YouTubeAudioDownloader::getBinaryPath() const
+juce::String YouTubeAudioDownloader::getBinaryPath (bool onlyOwn) const
 {
     const juce::String localName (ytDlpLocalName());
 
@@ -142,13 +142,16 @@ juce::String YouTubeAudioDownloader::getBinaryPath() const
 
    #if JUCE_MAC
     // 3. Homebrew Apple Silicon y 4. Homebrew Intel
-    for (const auto& f : { juce::File ("/opt/homebrew/bin/yt-dlp"), juce::File ("/usr/local/bin/yt-dlp") })
-        if (f.existsAsFile())
-            return f.getFullPathName();
+    if (! onlyOwn)
+        for (const auto& f : { juce::File ("/opt/homebrew/bin/yt-dlp"), juce::File ("/usr/local/bin/yt-dlp") })
+            if (f.existsAsFile())
+                return f.getFullPathName();
    #endif
 
     // 5. PATH: "where" en Windows, "which" en POSIX (siempre con argumentos
     //    sueltos, sin pasar por un shell).
+    if (onlyOwn)
+        return {};
    #if JUCE_WINDOWS
     juce::ChildProcess finder;
     if (finder.start (juce::StringArray { "where", "yt-dlp" }))
@@ -200,8 +203,12 @@ void YouTubeAudioDownloader::ensureBinaryInstalledAsync(std::function<void(bool 
                   && proc.waitForProcessToFinish (120000)
                   && proc.getExitCode() == 0;
 
+       #if JUCE_POSIX
+        // P70: en Windows File::setExecutePermission() devuelve false siempre
+        // (JUCE juce_Files_windows.cpp), lo que borraba el .exe recién bajado.
         if (ok)
             ok = targetFile.setExecutePermission (true);
+       #endif
 
         ok = ok && ytDlpBinaryRuns (targetFile);
         if (! ok)
@@ -300,11 +307,13 @@ void YouTubeAudioDownloader::downloadAudioAsync(const juce::String& videoId,
         // Un binario presente pero inservible (p. ej. el yt-dlp_macos que
         // instalaban versiones anteriores en Windows/Linux) se borra y se
         // reinstala, en vez de fallar para siempre (issue #4).
+        // P70: un binario externo (Homebrew/PATH/bundle) que no arranca NO se
+        // borra: no es nuestro y borrarlo puede romper otra instalación. Se
+        // ignora y se fuerza la búsqueda/bajada en el directorio de la app.
         if (binPath.isNotEmpty() && ! ytDlpBinaryRuns (juce::File (binPath)))
-        {
-            juce::File (binPath).deleteFile();
             binPath.clear();
-        }
+        if (binPath.isEmpty())
+            binPath = getBinaryPath (true); // solo binarios instalados por la app
 
         if (binPath.isEmpty())
         {
@@ -335,8 +344,11 @@ void YouTubeAudioDownloader::downloadAudioAsync(const juce::String& videoId,
                              && curlProc.getExitCode() == 0
                              && targetFile.existsAsFile()
                              && targetFile.getSize() > 0;
+           #if JUCE_POSIX
+            // P70: ver comentario en ensureBinaryInstalledAsync().
             if (installed)
                 installed = targetFile.setExecutePermission(true);
+           #endif
 
             // El binario debe arrancar en esta maquina; si no, se borra. Dejarlo
             // hacia que getBinaryPath() lo devolviese para siempre (issue #4).
@@ -345,7 +357,7 @@ void YouTubeAudioDownloader::downloadAudioAsync(const juce::String& videoId,
             if (! installed)
                 targetFile.deleteFile();
 
-            binPath = getBinaryPath(); // re-evalúa tras la instalación
+            binPath = getBinaryPath (true); // P70: solo los nuestros, tras instalar
         }
 
         if (binPath.isEmpty())
