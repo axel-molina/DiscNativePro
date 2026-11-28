@@ -1850,8 +1850,12 @@ void DeckComponent::resized()
     rollPadButton.setBounds(perfRow.reduced(1, 0));
     area.removeFromBottom(6); // aire entre la fila de performance y PLAY/CUE/Loop
 
-    // 3. Bottom Transport Controls Bar (36px)
-    auto bottomBar = area.removeFromBottom(36);
+    // 3. Zona inferior: barra de transporte (36 px) y, en ONDA, una fila KEY
+    // (28 px) DEBAJO de PLAY|CUE|SYNC. Se saca un solo bloque y se reparte de
+    // arriba abajo para que el orden visual sea correcto (P73b).
+    const int bottomHeight = ondaMode ? 36 + 8 + 28 + 8 : 36;
+    auto bottomSection = area.removeFromBottom(bottomHeight);
+    auto bottomBar = bottomSection.removeFromTop(36);
     int thirdW = (bottomBar.getWidth() - 16) / 3;
 
     playButton.setBounds(bottomBar.removeFromLeft(thirdW).reduced(2, 0));
@@ -1874,7 +1878,25 @@ void DeckComponent::resized()
         loopBeatsButton.setBounds(loopArea);
     }
 
-    area.removeFromBottom(8);
+    if (ondaMode)
+    {
+        bottomSection.removeFromTop(8); // separación entre transporte y KEY
+        // P73b: esta fila se reparte DESPUÉS del transporte, así que queda
+        // debajo de PLAY|CUE|SYNC (no encima como en el intento anterior).
+        auto keyRow = bottomSection.removeFromTop(28);
+        const int cellW = (keyRow.getWidth() - 16) / 3;
+        keyLockButton.setBounds(keyRow.removeFromLeft(cellW).reduced(2, 0));
+        keyRow.removeFromLeft(8);
+
+        auto ksRow = keyRow.removeFromLeft(cellW);
+        keyShiftDownButton.setBounds(ksRow.removeFromLeft(20).reduced(2, 0));
+        keyShiftUpButton.setBounds(ksRow.removeFromRight(20).reduced(2, 0));
+        keyShiftLabel.setBounds(ksRow);
+        keyRow.removeFromLeft(8);
+
+        gridButton.setBounds(keyRow.removeFromLeft(cellW).reduced(2, 0));
+        bottomSection.removeFromTop(8); // aire inferior
+    }
 
     // 4. Center Workspace: Jog Wheel + Pitch Section
     juce::Rectangle<int> pitchArea;
@@ -1913,16 +1935,21 @@ void DeckComponent::resized()
         syncButton.setBounds(pitchArea.removeFromTop(22).reduced(4, 0));
         pitchArea.removeFromTop(4);
     }
-    keyLockButton.setBounds(pitchArea.removeFromTop(22).reduced(4, 0));
-    pitchArea.removeFromTop(4);
-    // P20: Key Shift — [▼][valor][▲] bajo el KEY
-    auto ksRow = pitchArea.removeFromTop(22);
-    keyShiftDownButton.setBounds(ksRow.removeFromLeft(20).reduced(2, 0));
-    keyShiftUpButton.setBounds(ksRow.removeFromRight(20).reduced(2, 0));
-    keyShiftLabel.setBounds(ksRow);
-    pitchArea.removeFromTop(4);
-    gridButton.setBounds(pitchArea.removeFromTop(22).reduced(4, 0));
-    pitchArea.removeFromTop(4);
+    // P73: en ONDA estos tres controles bajan a su propia fila bajo la barra
+    // de transporte; en 2 decks siguen apilados aquí en la columna lateral.
+    if (!ondaMode)
+    {
+        keyLockButton.setBounds(pitchArea.removeFromTop(22).reduced(4, 0));
+        pitchArea.removeFromTop(4);
+        // P20: Key Shift — [▼][valor][▲] bajo el KEY
+        auto ksRow = pitchArea.removeFromTop(22);
+        keyShiftDownButton.setBounds(ksRow.removeFromLeft(20).reduced(2, 0));
+        keyShiftUpButton.setBounds(ksRow.removeFromRight(20).reduced(2, 0));
+        keyShiftLabel.setBounds(ksRow);
+        pitchArea.removeFromTop(4);
+        gridButton.setBounds(pitchArea.removeFromTop(22).reduced(4, 0));
+        pitchArea.removeFromTop(4);
+    }
 
     // P57: todo el grupo del fader viaja junto en modo ONDA: indicador de
     // BPM/Δ%, botones de pitch bend y el slider. En 2 decks sigue en pitchArea.

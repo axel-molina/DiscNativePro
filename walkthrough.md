@@ -3493,3 +3493,19 @@ Al reanudar el desarrollo, el volumen volvió a fallar: 1155/2264 objetos git y 
 ## Verificación
 - `cmake --build build` → 0 errores, sin warnings propios; app relanzada.
 - **Pendiente**: confirmar con pista sonando que el wave central avanza y que alternar ONDA no lo congela.
+
+---
+
+# P73: fila KEY LOCK + Key Shift + GRID bajo PLAY/CUE/SYNC (ONDA)
+
+> Usuario (2026-11-28): última edición del modo ONDA — key y editor de beat en una fila horizontal alineada con PLAY/CUE/SYNC, debajo de ellos. Decisión: KEY LOCK + Key Shift (▼ 0 ▲) + GRID.
+
+## Cambios
+- `DeckComponent::resized()`: en ONDA se crea una fila de 28 px justo bajo la barra de transporte, repartida en tres celdas (KEY LOCK | ▼ valor ▲ | GRID). Esos tres controles se omiten en la columna lateral para no duplicarse. En 2 decks el apilado original no cambia.
+
+## Verificación
+- `cmake --build build` → 0 errores, sin warnings propios; app relanzada.
+- **Pendiente**: validar visualmente la nueva fila en modo ONDA y que 2 decks quede igual.
+
+## P73b (corrección)
+Error de geometría en P73: `removeFromBottom()` extrae primero el bloque más bajo, así que al sacar `bottomBar` antes que `keyRow`, la fila KEY quedó ENCIMA de PLAY|CUE|SYNC. Corrección: se extrae un único bloque inferior y se reparte con `removeFromTop()`: transporte (36) → separación (8) → KEY (28) → aire (8). Ahora KEY LOCK | ▼0▲ | GRID está debajo de PLAY|CUE|SYNC. Build 0/0, app relanzada.
