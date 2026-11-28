@@ -3418,3 +3418,32 @@ prepare() lo activa. Verificado: 5/5 arranques estables.
 Version: pasa a 1.4.4. El bump por project(VERSION) no bastaba porque APP_VERSION se
 deriva de git describe (v1.4.3-2-g...) y el regex lo recortaba a 1.4.3; ahora se pasa
 -DAPP_VERSION=1.4.4 al configurar.
+
+---
+
+# Walkthrough — Recuperación del repositorio tras corrupción EDEADLK/dataless (2026-11-24)
+
+## Situación
+Al reanudar el desarrollo, el volumen volvió a fallar: 1155/2264 objetos git y 160/405 archivos del worktree ilegibles con `EDEADLK` (Resource deadlock avoided). Diagnóstico definitivo (a diferencia del 22-nov): los archivos llevaban el flag `dataless` de iCloud File Provider (`ls -laO` muestra `compressed,dataless`) — macOS expulsa el contenido de los archivos sincronizados en Documentos bajo presión de disco (97% usado), y la lectura dispara una materialización que falla con EDEADLK. La rama `axel-molina/p48-precision-waves` (P48→P68) **nunca se había pusheado a GitHub** (404 en el remoto): el trabajo existía solo en este repo.
+
+## Acción del usuario que curó el volumen
+"Conservar descarga" + descarga forzada del proyecto desde iCloud → 0 archivos dataless y 0 objetos ilegibles en minutos.
+
+## Recuperación ejecutada
+1. Backup de todo lo legible a `/private/var/folders/p7/9tvygqrs42l6x4z26d14q_g80000gn/T/dnp-backup-20261124` (245 archivos + índice + 1109 objetos).
+2. Clon fresco de `origin` (main = 4f5886f, v1.4.3) en zona fuera de iCloud (`dnp-fresh`).
+3. Diff del índice corrupto vs main → solo 27 archivos cambiados en la rama no pusheada.
+4. Blobs recuperados: 12 desde el repo corrupto/backup; 15+8 desde `dnp-src` con verificación SHA-1 exacta (los edits de P68 eran previos a la copia del 22-nov 02:29).
+5. `git write-tree` con el índice original → `89d1e6f` = tree de 095907f **byte-idéntico** (prueba criptográfica).
+6. Fetch completo desde el repo ya curado → historia íntegra restaurada (30 ramas, 15 tags), rama apuntando al **095907f original** (los commits intermedios P64→P68 preservados).
+7. fsck limpio, status limpio; swap: repo corrupto → `DiscNativePro-corrupto-20261124` (mismo padre, para referencia), reconstruido → `DiscNativePro`. Archivos untracked (implementation_plan.md, security_audit.md, etc.) copiados desde el backup.
+
+## Verificación
+- `git fsck --no-progress` → 0 errores. `git status` → limpio en 095907f.
+- `cmake` configure + build Release → **0 errores**; 1 warning propio preexistente (DeckComponent.cpp:1782, conversión int→float benigna, presente en el tree byte-idéntico ya validado) + warnings de terceros (harfbuzz/JUCE, onnxruntime macOS 14 vs target 13.3, conocidos).
+- App Release relanzada y activa (PID verificado con pgrep).
+
+## Pendiente / recomendaciones
+- **Pushear la rama** `axel-molina/p48-precision-waves` a origin (sigue siendo el único lugar donde vive esta historia; tras dos incidentes, el push es la protección real).
+- El backup `DiscNativePro-corrupto-20261124` es 100% redundante; puede eliminarse para liberar disco (el volumen sigue al 97%, presión que dispara la evicción dataless).
+- Si reaparecen EDEADLK/dataless: la causa es iCloud + disco lleno; la solución estructural es mover el repo fuera de Documentos o liberar espacio.
