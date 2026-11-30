@@ -205,6 +205,41 @@ void LibraryCacheManager::updateHotCues(const juce::File& file, const std::array
     }
 }
 
+int LibraryCacheManager::getRating(const juce::File& file)
+{
+    std::lock_guard<std::mutex> lock(cacheMutex);
+    auto it = cache.find(file.getFullPathName());
+    if (it == cache.end())
+        return 0;
+    // El rating es dato del usuario: no se valida contra modTime/size (D4).
+    return juce::jlimit(0, 5, it->second.rating);
+}
+
+void LibraryCacheManager::updateRating(const juce::File& file, int rating)
+{
+    auto path = file.getFullPathName();
+
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        auto it = cache.find(path);
+        if (it == cache.end())
+        {
+            // Entrada mínima con la misma firma de validez que usa getTrack().
+            CachedTrackMetadata meta;
+            meta.title = file.getFileNameWithoutExtension();
+            meta.lastModifiedTime = file.getLastModificationTime().toMilliseconds();
+            meta.fileSizeBytes = file.getSize();
+            it = cache.emplace(path, std::move(meta)).first;
+        }
+        it->second.rating = juce::jlimit(0, 5, rating);
+        isDirty = true;
+    }
+
+    // Guardado síncrono (D9): acción discreta y de baja frecuencia. Fuera del
+    // lock para evitar el interbloqueo con el snapshot interno de saveCache().
+    saveCache();
+}
+
 void LibraryCacheManager::updateStemsStatus(const juce::File& file, const juce::String& status, const juce::String& dir)
 {
     auto path = file.getFullPathName();
@@ -294,6 +329,7 @@ void LibraryCacheManager::loadCache()
                 meta.duration = static_cast<double>(itemObj->getProperty("duration"));
                 meta.bpm = static_cast<double>(itemObj->getProperty("bpm"));
                 meta.key = itemObj->getProperty("key").toString();
+                meta.rating = juce::jlimit(0, 5, static_cast<int>(itemObj->getProperty("rating")));
                 meta.lastModifiedTime = static_cast<juce::int64>(itemObj->getProperty("modTime"));
                 meta.fileSizeBytes = static_cast<juce::int64>(itemObj->getProperty("size"));
                 meta.gridBpm = static_cast<double>(itemObj->getProperty("gridBpm"));
@@ -335,6 +371,7 @@ void LibraryCacheManager::saveCache()
         itemObj->setProperty("duration", meta.duration);
         itemObj->setProperty("bpm", meta.bpm);
         itemObj->setProperty("key", meta.key);
+        itemObj->setProperty("rating", meta.rating);
         itemObj->setProperty("modTime", meta.lastModifiedTime);
         itemObj->setProperty("size", meta.fileSizeBytes);
         itemObj->setProperty("gridBpm", meta.gridBpm);

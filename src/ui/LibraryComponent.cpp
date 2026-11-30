@@ -15,6 +15,7 @@
 #include "../audio/KeyDetector.h"
 #include "CoverArtGenerator.h"
 #include <cstdio>
+#include <cmath>
 #include "UiPalette.h"
 
 namespace
@@ -66,6 +67,152 @@ namespace
         std::function<void(int)> onDeckLoad;
     };
 }
+
+// Columna 9: valoración con 5 estrellas (0 = sin valorar, 1–5 = estrellas).
+// No guarda el índice de fila: resuelve por ruta para sobrevivir a reordenamientos (D8).
+class LibraryComponent::StarRatingComponent : public juce::Component
+{
+public:
+    StarRatingComponent(juce::String newTrackPath, int currentRating,
+                        std::function<void(const juce::String& path, int newRating)> onRateCallback)
+        : trackPath(std::move(newTrackPath)), onRate(std::move(onRateCallback))
+    {
+        setRating(currentRating);
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    }
+
+    void setRating(int newRating)
+    {
+        const int clamped = juce::jlimit(0, 5, newRating);
+        if (rating == clamped)
+            return;
+        rating = clamped;
+        repaint();
+    }
+
+    // Reasigna la celda reciclada a otra fila sin reemplazar el componente:
+    // JUCE no borra el componente viejo si refreshComponentForCell devuelve otro,
+    // y las estrellas quedaban dibujadas encima tras ordenar/filtrar (CA6/CA1).
+    void setTrack(juce::String newTrackPath, int newRating)
+    {
+        const int clamped = juce::jlimit(0, 5, newRating);
+        if (trackPath == newTrackPath && rating == clamped)
+            return;
+        trackPath = std::move(newTrackPath);
+        rating = clamped;
+        preview = 0;
+        repaint();
+    }
+
+    int getRating() const { return rating; }
+    const juce::String& getTrackPath() const { return trackPath; }
+
+    // Clic derecho: no toca el rating, abre el menú contextual de la fila.
+    std::function<void(const juce::String& path)> onPopupMenu;
+
+private:
+    static constexpr float margin = 4.0f;
+    static constexpr float starSize = 14.0f;
+    static constexpr float step = 16.0f; // 14 px de estrella + 2 px de separación
+
+    int starIndexAt(float x) const
+    {
+        const float local = x - margin;
+        if (local < 0.0f)
+            return 0;
+        return juce::jlimit(1, 5, static_cast<int>(local / step) + 1);
+    }
+
+    static juce::Path makeStarPath(float cx, float cy, float outer, float inner)
+    {
+        juce::Path p;
+        for (int i = 0; i < 10; ++i)
+        {
+            const float r = (i % 2 == 0) ? outer : inner;
+            const float angle = -juce::MathConstants<float>::halfPi
+                                + static_cast<float>(i) * juce::MathConstants<float>::pi / 5.0f;
+            const float px = cx + r * std::cos(angle);
+            const float py = cy + r * std::sin(angle);
+            if (i == 0)
+                p.startNewSubPath(px, py);
+            else
+                p.lineTo(px, py);
+        }
+        p.closeSubPath();
+        return p;
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto gold = juce::Colour::fromRGB(0xF5, 0xC5, 0x18);
+        const auto outline = juce::Colour::fromRGB(0x3A, 0x40, 0x50);
+        const float cy = static_cast<float>(getHeight()) * 0.5f;
+
+        for (int i = 1; i <= 5; ++i)
+        {
+            const float cx = margin + static_cast<float>(i - 1) * step + starSize * 0.5f;
+            const auto star = makeStarPath(cx, cy, starSize * 0.5f, starSize * 0.32f);
+
+            if (i <= rating)
+            {
+                g.setColour(gold);
+                g.fillPath(star);
+            }
+            else if (i <= preview)
+            {
+                g.setColour(gold.withAlpha(0.55f));
+                g.fillPath(star);
+            }
+            else
+            {
+                g.setColour(outline);
+                g.strokePath(star, juce::PathStrokeType(1.1f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+            }
+        }
+    }
+
+    void mouseMove(const juce::MouseEvent& e) override
+    {
+        const int hovered = starIndexAt(e.position.x);
+        if (hovered != preview)
+        {
+            preview = hovered;
+            repaint();
+        }
+    }
+
+    void mouseExit(const juce::MouseEvent&) override
+    {
+        if (preview != 0)
+        {
+            preview = 0;
+            repaint();
+        }
+    }
+
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu())
+        {
+            if (onPopupMenu)
+                onPopupMenu(trackPath);
+            return;
+        }
+
+        if (e.mods.isLeftButtonDown())
+        {
+            const int n = starIndexAt(e.position.x);
+            if (n > 0 && onRate)
+                onRate(trackPath, rating == n ? 0 : n); // toggle D5
+        }
+    }
+
+    juce::String trackPath;
+    int rating { 0 };
+    int preview { 0 };
+    std::function<void(const juce::String&, int)> onRate;
+};
 
 class LibraryComponent::AutomixQueueView : public juce::Component,
                                            public juce::DragAndDropTarget
@@ -907,7 +1054,8 @@ LibraryComponent::LibraryComponent(juce::AudioFormatManager& fm)
     table.getHeader().addColumn(juce::String::fromUTF8("DURACIÓN"), 6, 68, 52, 90);
     table.getHeader().addColumn("BPM", 7, 62, 50, 80);
     table.getHeader().addColumn("KEY", 8, 76, 60, 100);
-    table.getHeader().addColumn("CARGAR", 9, 74, 68, 85, juce::TableHeaderComponent::notSortable);
+    table.getHeader().addColumn(juce::String::fromUTF8("VALORACIÓN"), 9, 104, 84, 130);
+    table.getHeader().addColumn("CARGAR", 10, 74, 68, 85, juce::TableHeaderComponent::notSortable);
     table.getHeader().setColour(juce::TableHeaderComponent::backgroundColourId, juce::Colour::fromRGB(16, 18, 24));
     table.getHeader().setColour(juce::TableHeaderComponent::textColourId, juce::Colour::fromRGB(142, 149, 165));
     table.setRowHeight(34);
@@ -1090,7 +1238,8 @@ void LibraryComponent::refreshLanguage()
     table.getHeader().setColumnName(4, LanguageManager::trUtf8("ARTISTA", "ARTIST"));
     table.getHeader().setColumnName(5, LanguageManager::trUtf8("ÁLBUM", "ALBUM"));
     table.getHeader().setColumnName(6, LanguageManager::trUtf8("DURACIÓN", "DURATION"));
-    table.getHeader().setColumnName(9, LanguageManager::trUtf8("CARGAR", "LOAD"));
+    table.getHeader().setColumnName(9, LanguageManager::trUtf8("VALORACIÓN", "RATING"));
+    table.getHeader().setColumnName(10, LanguageManager::trUtf8("CARGAR", "LOAD"));
 
     addBtn.setText(LanguageManager::trUtf8("Añadir", "Add"));
     searchBox.setTextToShowWhenEmpty(LanguageManager::trUtf8("Explora Mis Archivos...", "Browse My Files..."), juce::Colour::fromRGB(100, 108, 125));
@@ -1224,6 +1373,7 @@ void LibraryComponent::addTrack(const juce::File& file, const juce::String& fold
         item.duration = cachedMeta.duration;
         item.bpm = cachedMeta.bpm;
         item.key = cachedMeta.key;
+        item.rating = cachedMeta.rating;
         allTracks.push_back(item);
 
         if ((item.bpm <= 0.0 || item.key == "--" || item.key.isEmpty() || item.duration <= 0.0) && bpmScanner != nullptr)
@@ -1347,6 +1497,8 @@ void LibraryComponent::addTrack(const juce::File& file, const juce::String& fold
             item.key = "--";
     }
 
+    // B8/CA10: rating independiente de la validez de metadata (D4).
+    item.rating = LibraryCacheManager::getInstance().getRating(file);
     allTracks.push_back(item);
 }
 
@@ -1748,7 +1900,53 @@ void LibraryComponent::paintCell(juce::Graphics& g, int rowNumber, int columnId,
 
 juce::Component* LibraryComponent::refreshComponentForCell(int rowNumber, int columnId, bool /*isRowSelected*/, juce::Component* existingComponentToUpdate)
 {
-    if (columnId == 9) // Column 9: CARGAR
+    if (columnId == 9) // Column 9: VALORACIÓN (5 estrellas)
+    {
+        if (rowNumber < 0 || rowNumber >= (int)filteredTracks.size())
+            return nullptr;
+
+        const auto& track = filteredTracks[static_cast<size_t>(rowNumber)];
+        auto* comp = static_cast<StarRatingComponent*>(existingComponentToUpdate);
+        if (comp == nullptr)
+        {
+            comp = new StarRatingComponent(track.file.getFullPathName(), track.rating,
+                [this](const juce::String& path, int newRating)
+                {
+                    // Resolución por ruta, nunca por índice (D8).
+                    for (auto& t : allTracks)
+                        if (t.file.getFullPathName() == path)
+                            t.rating = newRating;
+                    for (auto& t : filteredTracks)
+                        if (t.file.getFullPathName() == path)
+                            t.rating = newRating;
+
+                    LibraryCacheManager::getInstance().updateRating(juce::File(path), newRating);
+
+                    table.updateContent();
+                    table.repaint();
+                });
+
+            comp->onPopupMenu = [this](const juce::String& path)
+            {
+                for (int i = 0; i < (int)filteredTracks.size(); ++i)
+                {
+                    if (filteredTracks[static_cast<size_t>(i)].file.getFullPathName() == path)
+                    {
+                        showTrackContextMenu(i);
+                        return;
+                    }
+                }
+            };
+        }
+        else
+        {
+            // La celda se recicla al ordenar/filtrar: actualizar ruta y rating juntos (D8/CA6).
+            comp->setTrack(track.file.getFullPathName(), track.rating);
+        }
+        return comp;
+    }
+
+    if (columnId == 10) // Column 10: CARGAR
     {
         auto* comp = static_cast<LoadButtonsComponent*>(existingComponentToUpdate);
         if (comp == nullptr)
@@ -2000,6 +2198,10 @@ void LibraryComponent::applySorting()
                 else res = a.key.compareNatural(b.key);
                 break;
             }
+            case 9: // VALORACIÓN
+                if (a.rating < b.rating) res = -1;
+                else if (a.rating > b.rating) res = 1;
+                break;
             default:
                 break;
         }

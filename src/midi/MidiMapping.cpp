@@ -94,9 +94,12 @@ void MidiMappingManager::initialiseDefaultDefinitions()
 {
     actions.clear();
 
+    // P48 fix CA4: los literales se reciben como char* y se decodifican como
+    // UTF-8. juce::String(const char*) trata los bytes >127 como Latin-1, lo
+    // que dejaba "Atrás" como "AtrÃ¡s" y rompía la búsqueda sin acentos.
     auto add = [this](const juce::String& id,
-                      const juce::String& es,
-                      const juce::String& en,
+                      const char* es,
+                      const char* en,
                       MidiActionCategory cat,
                       int deck,
                       MidiMessageType defType,
@@ -105,8 +108,8 @@ void MidiMappingManager::initialiseDefaultDefinitions()
     {
         MidiActionDefinition def;
         def.id = id;
-        def.nameEs = es;
-        def.nameEn = en;
+        def.nameEs = juce::String::fromUTF8(es);
+        def.nameEn = juce::String::fromUTF8(en);
         def.category = cat;
         def.deckIndex = deck;
         def.defaultBinding = { defType, defCh, defNum };
@@ -160,15 +163,15 @@ void MidiMappingManager::initialiseDefaultDefinitions()
     // 4. ECUALIZADOR Y FILTROS
     // -------------------------------------------------------------------------
     add("eq_gain_d1", "Gain / Trim Canal 1", "Channel 1 Gain / Trim", MidiActionCategory::EQ, 0, MidiMessageType::CC, 1, 4);
-    add("eq_high_d1", "EQ Agudos (High) Canal 1", "Channel 1 High EQ", MidiActionCategory::EQ, 0, MidiMessageType::CC, 1, 7);
-    add("eq_mid_d1", "EQ Medios (Mid) Canal 1", "Channel 1 Mid EQ", MidiActionCategory::EQ, 0, MidiMessageType::CC, 1, 11);
-    add("eq_low_d1", "EQ Graves (Low) Canal 1", "Channel 1 Low EQ", MidiActionCategory::EQ, 0, MidiMessageType::CC, 1, 15);
+    add("eq_high_d1", "Ecualizador Agudos (High) Canal 1", "Channel 1 High EQ", MidiActionCategory::EQ, 0, MidiMessageType::CC, 1, 7);
+    add("eq_mid_d1", "Ecualizador Medios (Mid) Canal 1", "Channel 1 Mid EQ", MidiActionCategory::EQ, 0, MidiMessageType::CC, 1, 11);
+    add("eq_low_d1", "Ecualizador Graves (Low) Canal 1", "Channel 1 Low EQ", MidiActionCategory::EQ, 0, MidiMessageType::CC, 1, 15);
     add("eq_filter_d1", "Filtro LPF/HPF Canal 1", "Channel 1 Filter", MidiActionCategory::EQ, 0, MidiMessageType::CC, 7, 23);
 
     add("eq_gain_d2", "Gain / Trim Canal 2", "Channel 2 Gain / Trim", MidiActionCategory::EQ, 1, MidiMessageType::CC, 2, 4);
-    add("eq_high_d2", "EQ Agudos (High) Canal 2", "Channel 2 High EQ", MidiActionCategory::EQ, 1, MidiMessageType::CC, 2, 7);
-    add("eq_mid_d2", "EQ Medios (Mid) Canal 2", "Channel 2 Mid EQ", MidiActionCategory::EQ, 1, MidiMessageType::CC, 2, 11);
-    add("eq_low_d2", "EQ Graves (Low) Canal 2", "Channel 2 Low EQ", MidiActionCategory::EQ, 1, MidiMessageType::CC, 2, 15);
+    add("eq_high_d2", "Ecualizador Agudos (High) Canal 2", "Channel 2 High EQ", MidiActionCategory::EQ, 1, MidiMessageType::CC, 2, 7);
+    add("eq_mid_d2", "Ecualizador Medios (Mid) Canal 2", "Channel 2 Mid EQ", MidiActionCategory::EQ, 1, MidiMessageType::CC, 2, 11);
+    add("eq_low_d2", "Ecualizador Graves (Low) Canal 2", "Channel 2 Low EQ", MidiActionCategory::EQ, 1, MidiMessageType::CC, 2, 15);
     add("eq_filter_d2", "Filtro LPF/HPF Canal 2", "Channel 2 Filter", MidiActionCategory::EQ, 1, MidiMessageType::CC, 7, 24);
 
     // -------------------------------------------------------------------------

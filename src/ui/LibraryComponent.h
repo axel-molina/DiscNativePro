@@ -23,6 +23,8 @@ struct TrackItem
     juce::String folder { "Todas las Pistas" };
     juce::String rootFolderPath;
     bool isDemo { false };
+    // Valoración personal (0 = sin valorar; 1–5 estrellas).
+    int rating { 0 };
 };
 
 class LibraryComponent : public juce::Component,
@@ -119,6 +121,8 @@ public:
 
 private:
     juce::AudioFormatManager& formatManager;
+
+    class StarRatingComponent;
 
     LibraryMode currentMode { LibraryMode::Local };
     std::unique_ptr<class YouTubeLibraryView> youtubeView;

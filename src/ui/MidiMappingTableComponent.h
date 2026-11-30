@@ -45,6 +45,14 @@ private:
     int selectedCategoryIndex { 0 };
 
     juce::ComboBox categoryFilterCombo;
+
+    // Buscador de funciones (toolbar)
+    juce::TextEditor searchEditor;
+    DjButton clearSearchBtn;
+    juce::Label resultsLabel;
+    juce::Label emptyStateLabel;
+    juce::String searchText;
+
     DjButton resetDefaultsBtn;
     DjButton exportBtn;
     DjButton importBtn;

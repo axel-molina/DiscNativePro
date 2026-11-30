@@ -3519,7 +3519,7 @@ void SettingsModalComponent::resized()
         midiMappingHeader.setBounds(mArea.removeFromTop(20));
         mArea.removeFromTop(8);
         if (midiMappingTable != nullptr)
-            midiMappingTable->setBounds(mArea.removeFromTop(380));
+            midiMappingTable->setBounds(mArea.removeFromTop(416));
     }
 
     // --- Tab 5: Streaming Layout (Unconditionally set bounds) ---

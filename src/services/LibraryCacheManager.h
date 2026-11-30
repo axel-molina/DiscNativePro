@@ -14,6 +14,8 @@ struct CachedTrackMetadata
     double duration { 0.0 };
     double bpm { 0.0 };
     juce::String key;
+    // Valoración personal por pista (0 = sin valorar; 1–5 estrellas).
+    int rating { 0 };
     // P16: beat grid corregido a mano. gridBpm <= 0 = sin corrección.
     double gridBpm { 0.0 };
     double gridFirstBeatOffset { 0.0 };
@@ -36,6 +38,9 @@ public:
     void updateBpmAndKey(const juce::File& file, double bpm, const juce::String& key, double duration = 0.0);
     void updateGrid(const juce::File& file, double gridBpm, double gridFirstBeatOffset);
     void updateHotCues(const juce::File& file, const std::array<double, 4>& hotCues);
+    // Valoración por canción: 0–5, persistida de inmediato (no se invalida por modTime/size).
+    int getRating(const juce::File& file);
+    void updateRating(const juce::File& file, int rating);
     void updateStemsStatus(const juce::File& file, const juce::String& status, const juce::String& dir);
     juce::String getStemsStatus(const juce::File& file); // "none"/"processing"/"ready" ("" = sin entrada)
     bool hasStemsJobInProgress(); // algún track con separación en curso

@@ -65,6 +65,20 @@ private:
     std::function<void()> learnCallback;
     std::function<void()> clearCallback;
 };
+
+// Normaliza para búsqueda: minúsculas + diacríticos ASCII (spec §3, tabla literal).
+juce::String normalizeForSearch(juce::String text)
+{
+    text = text.toLowerCase();
+    text = text.replace(juce::String::fromUTF8("á"), "a");
+    text = text.replace(juce::String::fromUTF8("é"), "e");
+    text = text.replace(juce::String::fromUTF8("í"), "i");
+    text = text.replace(juce::String::fromUTF8("ó"), "o");
+    text = text.replace(juce::String::fromUTF8("ú"), "u");
+    text = text.replace(juce::String::fromUTF8("ñ"), "n");
+    text = text.replace(juce::String::fromUTF8("ü"), "u");
+    return text;
+}
 } // namespace
 
 MidiMappingTableComponent::MidiMappingTableComponent(MidiManager& midiMgr)
@@ -136,6 +150,46 @@ MidiMappingTableComponent::MidiMappingTableComponent(MidiManager& midiMgr)
     conflictBtn.onClick = [this]() { showConflictDetails(); };
     addAndMakeVisible(conflictBtn);
 
+    // 5b. Buscador de funciones
+    searchEditor.setMultiLine(false);
+    searchEditor.setScrollbarsShown(false);
+    searchEditor.setIndents(6, 0);
+    searchEditor.setFont(juce::Font(juce::FontOptions(UiType::caption)));
+    searchEditor.setColour(juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
+    searchEditor.setColour(juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
+    searchEditor.setColour(juce::TextEditor::focusedOutlineColourId, juce::Colours::transparentBlack);
+    searchEditor.setColour(juce::TextEditor::textColourId, juce::Colours::white);
+    searchEditor.setColour(juce::TextEditor::highlightColourId, UiPalette::accent.withAlpha(0.35f));
+    searchEditor.setColour(juce::TextEditor::highlightedTextColourId, juce::Colours::white);
+    searchEditor.setTextToShowWhenEmpty(LanguageManager::trUtf8("Buscar función…", "Search function…"),
+                                        juce::Colour::fromRGB(100, 108, 125));
+    searchEditor.onTextChange = [this]() {
+        searchText = searchEditor.getText().trim();
+        clearSearchBtn.setVisible(searchText.isNotEmpty());
+        updateFilteredActions();
+    };
+    addAndMakeVisible(searchEditor);
+
+    clearSearchBtn.setText(juce::String::fromUTF8("✕"));
+    clearSearchBtn.setFontSize(UiType::micro);
+    clearSearchBtn.setCornerRadius(3.0f);
+    clearSearchBtn.setCustomColours(juce::Colours::transparentBlack,
+                                    juce::Colour::fromRGB(148, 163, 184),
+                                    juce::Colour::fromRGB(148, 163, 184));
+    clearSearchBtn.setTooltip(LanguageManager::trUtf8("Limpiar búsqueda", "Clear search"));
+    clearSearchBtn.onClick = [this]() { searchEditor.setText(""); };
+    // setVisible(false) va después de addAndMakeVisible: al revés, el botón
+    // quedaba visible antes de la primera pulsación (QA intento 2).
+    addAndMakeVisible(clearSearchBtn);
+    clearSearchBtn.setVisible(false);
+
+    resultsLabel.setFont(juce::Font(juce::FontOptions(UiType::micro)));
+    resultsLabel.setColour(juce::Label::textColourId, juce::Colour::fromRGB(100, 108, 125));
+    resultsLabel.setJustificationType(juce::Justification::centredRight);
+    resultsLabel.setInterceptsMouseClicks(false, false);
+    resultsLabel.setVisible(false);
+    addAndMakeVisible(resultsLabel);
+
     // 6. Configurar TableListBox
     table.setModel(this);
     table.setColour(juce::TableListBox::backgroundColourId, juce::Colour::fromRGB(14, 16, 22));
@@ -151,6 +205,14 @@ MidiMappingTableComponent::MidiMappingTableComponent(MidiManager& midiMgr)
 
     table.setRowHeight(32);
     addAndMakeVisible(table);
+
+    // Estado vacío del buscador (encima de la tabla)
+    emptyStateLabel.setFont(juce::Font(juce::FontOptions(UiType::caption)));
+    emptyStateLabel.setColour(juce::Label::textColourId, juce::Colour::fromRGB(100, 108, 125));
+    emptyStateLabel.setJustificationType(juce::Justification::centred);
+    emptyStateLabel.setInterceptsMouseClicks(false, false);
+    emptyStateLabel.setVisible(false);
+    addAndMakeVisible(emptyStateLabel);
 
     // Listeners del MappingManager. El aprendizaje se dispara desde el hilo
     // MIDI, así que las actualizaciones de UI se postergan al hilo de mensajes.
@@ -203,6 +265,9 @@ void MidiMappingTableComponent::refreshLanguage()
     exportBtn.setText(LanguageManager::trUtf8("Exportar...", "Export..."));
     importBtn.setText(LanguageManager::trUtf8("Importar...", "Import..."));
 
+    searchEditor.setTextToShowWhenEmpty(LanguageManager::trUtf8("Buscar función…", "Search function…"),
+                                        juce::Colour::fromRGB(100, 108, 125));
+
     table.getHeader().setColumnName(1, LanguageManager::trUtf8("GRUPO", "GROUP"));
     table.getHeader().setColumnName(2, LanguageManager::trUtf8("FUNCIÓN", "FUNCTION"));
     table.getHeader().setColumnName(3, LanguageManager::trUtf8("CONTROL ASIGNADO", "MAPPED CONTROL"));
@@ -216,32 +281,28 @@ void MidiMappingTableComponent::updateFilteredActions()
     filteredActions.clear();
     const auto& all = mappingMgr.getActions();
 
+    const auto categoryMatches = [this](const MidiActionDefinition& a) {
+        if (selectedCategoryIndex == 0) return true;
+        if (selectedCategoryIndex == 1) return a.category == MidiActionCategory::Transport;
+        if (selectedCategoryIndex == 2) return a.category == MidiActionCategory::Mixer;
+        if (selectedCategoryIndex == 3) return a.category == MidiActionCategory::EQ;
+        if (selectedCategoryIndex == 4) return a.category == MidiActionCategory::Pads;
+        if (selectedCategoryIndex == 5) return a.category == MidiActionCategory::Browser;
+        return false;
+    };
+
+    const juce::String normalizedSearch = normalizeForSearch(searchText);
+
     for (const auto& a : all)
     {
-        if (selectedCategoryIndex == 0)
-        {
+        const bool passesCategory = categoryMatches(a);
+        const bool passesText = searchText.isEmpty()
+                                || normalizeForSearch(a.nameEs).contains(normalizedSearch)
+                                || normalizeForSearch(a.nameEn).contains(normalizedSearch)
+                                || normalizeForSearch(a.id).contains(normalizedSearch);
+
+        if (passesCategory && passesText)
             filteredActions.push_back(a);
-        }
-        else if (selectedCategoryIndex == 1 && a.category == MidiActionCategory::Transport)
-        {
-            filteredActions.push_back(a);
-        }
-        else if (selectedCategoryIndex == 2 && a.category == MidiActionCategory::Mixer)
-        {
-            filteredActions.push_back(a);
-        }
-        else if (selectedCategoryIndex == 3 && a.category == MidiActionCategory::EQ)
-        {
-            filteredActions.push_back(a);
-        }
-        else if (selectedCategoryIndex == 4 && a.category == MidiActionCategory::Pads)
-        {
-            filteredActions.push_back(a);
-        }
-        else if (selectedCategoryIndex == 5 && a.category == MidiActionCategory::Browser)
-        {
-            filteredActions.push_back(a);
-        }
     }
 
     conflictCounts.clear();
@@ -252,8 +313,26 @@ void MidiMappingTableComponent::updateFilteredActions()
     }
     updateConflictButton();
 
+    const bool hasSearch = searchText.isNotEmpty();
+
+    resultsLabel.setText(juce::String(static_cast<int>(filteredActions.size())) + " / "
+                             + juce::String(static_cast<int>(all.size())) + " "
+                             + LanguageManager::trUtf8("funciones", "functions"),
+                         juce::dontSendNotification);
+    resultsLabel.setVisible(hasSearch);
+
+    const bool noResults = hasSearch && filteredActions.empty();
+    if (noResults)
+    {
+        emptyStateLabel.setText(LanguageManager::trUtf8("Sin funciones que coincidan con \"", "No functions match \"")
+                                    + searchText + "\"",
+                                juce::dontSendNotification);
+    }
+    emptyStateLabel.setVisible(noResults);
+
     table.updateContent();
     table.repaint();
+    resized();
 }
 
 void MidiMappingTableComponent::refreshData()
@@ -591,13 +670,23 @@ void MidiMappingTableComponent::paint(juce::Graphics& g)
     g.fillRoundedRectangle(bounds, 3.0f);
     g.setColour(juce::Colour::fromRGB(36, 40, 56));
     g.drawRoundedRectangle(bounds, 3.0f, 1.0f);
+
+    // Fondo y borde del campo de búsqueda (radio 3px, spec §6)
+    if (searchEditor.isVisible())
+    {
+        const auto field = searchEditor.getBounds().toFloat();
+        g.setColour(juce::Colour::fromRGB(18, 20, 28));
+        g.fillRoundedRectangle(field, 3.0f);
+        g.setColour(juce::Colour::fromRGB(38, 43, 58));
+        g.drawRoundedRectangle(field, 3.0f, 1.0f);
+    }
 }
 
 void MidiMappingTableComponent::resized()
 {
     auto area = getLocalBounds().reduced(8);
 
-    // Toolbar superior (30px)
+    // Fila 1: categoría + botones de acción (30px)
     auto topBar = area.removeFromTop(30);
     categoryFilterCombo.setBounds(topBar.removeFromLeft(180));
     topBar.removeFromLeft(8);
@@ -614,8 +703,38 @@ void MidiMappingTableComponent::resized()
     topBar.removeFromRight(6);
     importBtn.setBounds(topBar.removeFromRight(100));
 
+    area.removeFromTop(6);
+
+    // Fila 2: campo de búsqueda + contador (28px)
+    auto searchRow = area.removeFromTop(28);
+
+    // Contador a la derecha (solo si hay búsqueda activa)
+    constexpr int counterWidth = 118;
+    constexpr int counterGap = 8;
+    const bool showCounter = searchText.isNotEmpty();
+    resultsLabel.setVisible(showCounter);
+    if (showCounter)
+    {
+        resultsLabel.setBounds(searchRow.removeFromRight(counterWidth));
+        searchRow.removeFromRight(counterGap);
+    }
+
+    searchEditor.setBounds(searchRow);
+
+    // Botón ✕ dentro del campo, alineado a la derecha interna
+    if (clearSearchBtn.isVisible())
+    {
+        clearSearchBtn.setBounds(searchEditor.getRight() - 22,
+                                 searchEditor.getY() + (searchEditor.getHeight() - 18) / 2,
+                                 18, 18);
+    }
+
     area.removeFromTop(8);
 
     // Tabla principal
     table.setBounds(area);
+    // B3: anclar el mensaje arriba, bajo el header. Centrado sobre el alto total
+    // de la tabla quedaba fuera del área visible del modal sin scroll.
+    auto emptyArea = area.withTrimmedTop(table.getHeader().getHeight());
+    emptyStateLabel.setBounds(emptyArea.withHeight(juce::jmin(40, emptyArea.getHeight())));
 }
