@@ -250,6 +250,24 @@ private:
     bool smartBusy { false };
     int automixPlayingIndex { -1 };
 
+    // P91: el panel Automix se muestra en Local y USB.
+    bool automixPanelVisible() const
+    { return currentMode == LibraryMode::Local || currentMode == LibraryMode::USB; }
+    void layoutAutomixPanel(juce::Rectangle<int> panelArea);
+
+    // P92: grip + pestaña en el borde izquierdo del panel Automix
+    // (ocultar/mostrar y ancho arrastrable persistente).
+    TreeEdgeGrip automixEdgeGrip;
+    DjButton automixToggleBtn;
+    int automixPanelWidth { 250 };
+    bool automixPanelHidden { false };
+    int automixDragStartWidth { 0 };
+    int automixDragStartX { 0 };
+    void updateAutomixPanelWidgets();
+    void toggleAutomixPanel();
+    void saveAutomixPanelSetting();
+    void placeAutomixEdge(const juce::Rectangle<int>& contentArea);
+
     class AutomixQueueView;
     std::unique_ptr<AutomixQueueView> automixQueueView;
 

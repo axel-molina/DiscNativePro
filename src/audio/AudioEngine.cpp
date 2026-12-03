@@ -437,12 +437,41 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChan
     //    Escribe pitchBend (aditivo) o publica un seek; los decks ya lo consumen abajo.
     processPhaseAlign();
 
+    const auto samplerTiming = [](const DeckPlayer& deck) {
+        SamplerBank::DeckTiming timing;
+        const double gridBpm = deck.isLoaded() ? deck.getOriginalBpm() : 0.0;
+        const double speed = (double)juce::jlimit(0.2f, 2.0f,
+            1.0f + deck.getPitchPercent() / 100.0f + deck.getPitchBend());
+        const double keyRate = deck.isKeylock() ? 1.0
+            : std::pow(2.0, (double)deck.getKeyShiftSemitones() / 12.0);
+        timing.bpm = gridBpm * speed * keyRate;
+        timing.beatPosition = (deck.getPosition() - deck.getFirstBeatOffset()) * gridBpm / 60.0;
+        timing.playing = deck.isPlaying() && !deck.isScratching();
+        timing.seekSerial = deck.getUserSeekSerial();
+        timing.loopLengthBeats = deck.isLooping() ? deck.getLoopLength() * gridBpm / 60.0 : 0.0;
+        return timing;
+    };
+    std::array<SamplerBank::DeckTiming, 2> samplerDecks { samplerTiming(deck1), samplerTiming(deck2) };
+
     // 1. Fetch audio from streaming deck sources
     juce::AudioSourceChannelInfo d1Info(&deck1Buffer, 0, numSamples);
     deck1.getNextAudioBlock(d1Info);
 
     juce::AudioSourceChannelInfo d2Info(&deck2Buffer, 0, numSamples);
     deck2.getNextAudioBlock(d2Info);
+
+    for (size_t d = 0; d < samplerDecks.size(); ++d)
+    {
+        auto& timing = samplerDecks[d];
+        const auto end = samplerTiming(d == 0 ? deck1 : deck2);
+        const double advance = (double)numSamples * timing.bpm / (60.0 * currentSampleRate);
+        const bool sought = timing.seekSerial != samplerSeekSerial[d];
+        // Pending seeks are consumed by the deck during rendering, not when requested.
+        if (timing.playing && end.playing
+            && (sought || std::abs(end.beatPosition - timing.beatPosition - advance) > 0.25))
+            timing.beatPosition = end.beatPosition - advance;
+        samplerSeekSerial[d] = timing.seekSerial;
+    }
 
     // 2. Process DSP: Channel EQ, Color Filters, Deck FX Chains, Channel Faders, Crossfader, Master Gain, Cue Preescucha & Meters
     djMixer.setDeckBpm(0, static_cast<float>(deck1.getBpm()));
@@ -451,8 +480,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChan
     djMixer.setDeckBeatPhase(1, deck2.getBeatPhase());
     djMixer.process(deck1Buffer, deck2Buffer, masterBuffer, cueBuffer, numSamples);
 
-    // 2b. Sampler one-shots al master post-crossfader (entran a la grabación)
-    samplerBank.process(masterBuffer, numSamples);
+    // 2b. Sampler al master post-crossfader (entra a la grabación)
+    samplerBank.process(masterBuffer, numSamples, currentSampleRate, samplerDecks);
 
     // 2c. Micrófono (talkover): duck de la música (auto) y suma de la voz al
     //     master post-mezcla, antes de recorder/broadcast para heredar ambos.
@@ -812,7 +841,12 @@ void AudioEngine::processPhaseAlign()
     if (phaseAlignState == PhaseAlignState::Idle && phaseAlignArmedFlag == false
         && !phaseUserOverride.load())
     {
-        if (errorAbs > phaseDriftRearmSec)
+        // P85: si el pitch quedó clampeado (diferencia de BPM fuera del rango),
+        // la fase nunca converge y el re-armado en bucle seekearía la bandeja
+        // muda eternamente (su onda salta sin parar). Sin pitch alcanzable no
+        // hay alineación posible: no re-armar.
+        if (errorAbs > phaseDriftRearmSec
+            && !masterDeck.isPitchClamped() && !slaveDeck.isPitchClamped())
         {
             phaseAlignArmedFlag = true;
             phaseAlignState = PhaseAlignState::Settle;
@@ -858,7 +892,10 @@ void AudioEngine::processPhaseAlign()
 
         // Desfase grande (>15 ms): UN seek por iteracion, SOLO si la bandeja
         // esta muteada (inaudible). Si suena, cae al nudge de abajo.
-        if (errorAbs > phaseReanchorSec && slaveInaudible)
+        // P85: con pitch clampeado el re-anclaje no converge; decae a nudge
+        // en vez de saltar la bandeja muda en bucle.
+        if (errorAbs > phaseReanchorSec && slaveInaudible
+            && !masterDeck.isPitchClamped() && !slaveDeck.isPitchClamped())
         {
             if (phaseAlignSeekCount >= phaseAlignMaxSeeks)
             {

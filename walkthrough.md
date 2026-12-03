@@ -4248,3 +4248,220 @@ rama 'playing' (setScratchVelocity) y el motor avanzaba, sintiéndose raro el re
   en tiempo real (LibraryComponent.cpp:2512).
 - **Verificación:** build Release 0 errores (solo warning preexistente de onnxruntime);
   app relanzada (PID 29857). QA: arrastrar el borde → la divisoria acompaña al grip.
+
+## P85 — Fix: onda de la bandeja muda saltando en bucle (TEMPO BLEND) (2026-12-02)
+- **Qué estaba mal:** con TEMPO BLEND activo y ambas bandejas reproduciendo, el
+  controlador de fase re-anclaba con seeks SOLO la bandeja inaudible (por diseño).
+  Si la diferencia de BPM superaba el rango de pitch (pitchClamped), la fase nunca
+  convergía: deriva >25 ms → auto re-armado que resetea el contador de seeks →
+  bucle infinito de seeks → la onda de la bandeja muda saltaba constantemente.
+- **Fix:** dos guardas en `AudioEngine::processPhaseAlign()` — no re-armar ni
+  seekgear si `isPitchClamped()` en cualquiera de las dos bandejas; decae a nudge
+  (≤1 %). Con BPM alcanzables la alineación de fase funciona igual.
+- **Verificación:** build Release 0 errores (solo warning preexistente de
+  onnxruntime); app relanzada (PID 37819). QA: dos pistas con BPM fuera de rango,
+  TEMPO BLEND ON, ambas reproduciendo con fader de un lado → onda de la muda fluida.
+
+## P86 — Loop por pad en el banco de sampler (2026-12-02)
+- **Qué se construyó:** cada pad del sampler (8 slots) ahora puede reproducirse en
+  bucle continuo. Clic derecho sobre el pad → "Reproducir en bucle" (checkmark).
+  Pad en bucle se pinta en esmeralda con tooltip "- EN BUCLE". El fade-out de 8 ms
+  ya no se hornea en el buffer: se aplica al vuelo solo en one-shots, así que un
+  kick en loop no "bombea" en cada vuelta. Re-disparo reinicia desde 0; STOP y
+  stopAll detienen sin perder el modo loop; descargar el sample resetea.
+- **Extra:** warning de conversión int→float en DeckComponent.cpp:2024 corregido.
+- **Verificación:** build Release 0 errores / 0 warnings de código (solo queda el
+  ld warning preexistente de onnxruntime); app relanzada (PID 41378).
+  QA: kick en loop continuo sin degradación; one-shot conserva fade final sin clics.
+
+---
+
+# P87 — Fix MIDI Learn: "Aprender" aprendía la acción equivocada
+
+## Síntoma
+El botón "Aprender" de la fila "Stems ON/OFF (Deck 1)" (Ajustes → MIDI) no entraba
+en modo aprender; el monitor de actividad MIDI sí mostraba la tecla del controlador.
+
+## Causa
+`MidiMappingTableComponent::refreshComponentForCell` (columna ACCIONES) capturaba el
+`actId` de la fila solo al CREAR la celda. JUCE `TableListBox` recicla componentes de
+celda en scroll y al cambiar filtro/idioma, así que la celda visible en la fila de
+stems conservaba los callbacks de la acción que antes ocupaba esa posición: el learn
+arrancaba para otra acción y la fila visible nunca mostraba "Cancelar".
+Afectaba a todas las filas que entraban por scroll, no solo a stems.
+
+## Cambios
+- `ActionButtonsCell::setCallbacks(onLearn, onClear)`: reasigna los callbacks.
+- `refreshComponentForCell`: al reutilizar una celda existente llama SIEMPRE
+  `setCallbacks` con lambdas frescas del `actId` de la fila actual.
+
+## Verificación
+- Build Release 0 errores / 0 warnings (-j 2); auto-relaunch OK (pgrep activo).
+- QA pendiente del usuario: aprender "Stems ON/OFF (Deck 1)" con categoría "Stems"
+  y también tras scroll en "Todas las Categorías"; la tecla debe alternar stems.
+
+---
+
+# P88 — Cinco fixes del modo USB (biblioteca USB)
+
+## Diagnóstico
+1. Sidebar con ancho 210 px clavado en código (nunca se portó el arrastre de P83).
+2. Tabla sin `sortOrderChanged`: los headers clickeables no ordenaban nada.
+3. Al cambiar carpeta/drive no se reposicionaba el viewport (el scroll quedaba
+   donde estaba).
+4. `navigateBrowser/handleBrowseClick/loadSelectedTrack` solo ruteaban Local y
+   YouTube; en modo USB la controladora navegaba la tabla local oculta.
+5. Botones Cargar con `rowNumber` capturado al crear la celda (defecto P87):
+   tras scroll disparaban con índice viejo (nada o pista equivocada). Mismo
+   patrón en la columna CARGAR local. La protección Load Lock (P7) se conserva.
+
+## Cambios
+- UsbLibraryView: grip arrastrable en el borde del sidebar (140–420 px,
+  persistido como `library.usbSidebarWidth`); `sortOrderChanged` + `applySorting`
+  (Título/Artista compareNatural, BPM/Duración numéricos, Key Camelot);
+  reset de scroll al inicio en `selectFolder`/`selectDrive`; navegación MIDI
+  (`browseNavigate/browsePush/browseLoad`) con resaltado de carpeta apuntada;
+  callbacks reasignados por refresh en los botones Cargar.
+- LibraryComponent: ruteo de perilla/push/load d1/d2 a la vista USB cuando
+  `currentMode == USB`; fix de callbacks reasignados en la columna CARGAR local.
+
+## Verificación
+- Build Release 0 errores / 0 warnings (-j 2); auto-relaunch OK (pgrep activo).
+- QA pendiente del usuario: arrastrar borde del sidebar (persiste al reiniciar),
+  clic en headers para ordenar, cambio de carpeta deja la tabla arriba, perilla
+  navega filas/carpetas en USB, load d1/d2 carga la seleccionada, botones 1/2
+  cargan la pista correcta tras scroll (con y sin bandejas reproduciendo).
+
+---
+
+# P89 — Nombres truncados en el sidebar USB al expandirlo
+
+## Diagnóstico
+Los botones del árbol USB tenían ancho fijo (unidades 196 px, carpetas 182 px) sin
+importar `usbSidebarWidth`: al agrandar el sidebar (P88) el espacio nuevo quedaba
+vacío y los nombres largos seguían con elipsis.
+
+## Cambios
+- `layoutSidebarButtons()`: recalcula posiciones/anchos según el ancho actual del
+  sidebar (unidades: ancho-14, carpetas: ancho-28); llamado desde `resized()`
+  (reacomoda en vivo al arrastrar el grip) y al final de `refreshDrives()`.
+- Tooltips con el nombre/ruta completa en unidades y carpetas.
+
+## Verificación
+- Build Release 0 errores / 0 warnings (-j 2); auto-relaunch OK (pgrep activo).
+- QA pendiente del usuario: expandir el sidebar → los nombres ocupan el ancho
+  nuevo; hover muestra la ruta completa; achicar también reacomoda.
+
+---
+
+# P90 — Sidebar USB: etiquetas sin prefijo del disco + árbol jerárquico (estilo Finder lista)
+
+## Diagnóstico
+- El prefijo "Axel ssd / ..." en cada carpeta lo agrega `AsyncFolderScanner::processAudioFile`
+  (`folder = baseFolderTag + " / " + subrutaRelativa`); el disco ya se muestra en su botón del
+  sidebar, por lo que era redundante.
+- `availableFolders` era una lista plana: todas las carpetas al mismo nivel, sin expandir/contraer.
+
+## Cambios (`src/ui/UsbLibraryView.h/.cpp`)
+- Nuevo modelo de árbol `UsbFolderNode` + `rebuildFolderTree()`: parte cada ruta en componentes
+  (sin el prefijo del disco), crea nodos intermedios aunque no tengan pistas directas y produce
+  la lista de filas VISIBLES (DFS) para render. `expandedPaths` conserva el estado de expansión
+  entre refreshes del escáner; se limpia al cambiar de unidad.
+- Render: filas indentadas por profundidad (16 px por nivel), chevron ▸/▾ (clic alterna
+  expandir/contraer) y etiqueta con solo el último componente del path; el tooltip conserva la
+  ruta completa. Carpetas de la raíz (nombre = disco) ya no se duplican: las cubre "Todas las
+  pistas".
+- Selección acumulativa (decisión del usuario): la tabla muestra las pistas de la carpeta
+  seleccionada Y de todas sus subcarpetas (`t.folder == seleccionada || startsWith(seleccionada + " / ")`).
+  El header muestra la ruta relativa sin repetir el disco.
+- MIDI (P88): la perilla navega por las filas visibles del árbol (subcarpetas expandidas
+  incluidas), push confirma la carpeta apuntada; se eliminó el conteo sobre `availableFolders`.
+- `layoutSidebarButtons()` reescrito para filas de árbol; anchos siguen el grip (P88/P89).
+
+## Verificación
+- Build Release 0 errores / 0 warnings (warning de linker onnxruntime preexistente).
+- App relanzada (`pgrep` confirma proceso activo). QA pendiente del usuario: árbol expandible,
+  etiquetas sin prefijo, filtro acumulativo, búsqueda/orden intactos, navegación MIDI.
+
+### P90 — Follow-up: filas del sidebar no ocupaban el ancho (captura del usuario)
+- **Causa**: en `refreshDrives` el botón "Todas las pistas" se empujaba también a
+  `folderButtons`, con lo que `folderButtons.size()` era siempre `folderNodes.size()+1`
+  y el guard de `layoutSidebarButtons` saltaba el reacomodo — todos los botones
+  quedaban con el ancho fijo de creación (168 px) aunque el sidebar estuviera a 420 px
+  (settings.json confirmó `library.usbSidebarWidth = 420`).
+- **Fix**: "Todas las pistas" ahora vive en su propio miembro `allTracksButton` y
+  `folderButtons` queda 1:1 con `folderNodes`; anchos recalculados con margen derecho
+  de 20 px para no quedar bajo el scrollbar.
+- **DjButton**: nueva opción `setAlignLeft(bool)` — icono+texto a la izquierda con
+  elipsis "…" al cortar (usada en las filas del sidebar USB: unidad, "Todas las
+  pistas" y carpetas). El resto de los botones conserva el centrado por defecto.
+- Build Release 0 errores / 0 warnings; app relanzada (PID 72957).
+
+---
+
+# P91 — Panel de Automix disponible en modo USB
+
+## Diagnóstico
+- `setLibraryMode` ocultaba el panel Automix fuera de Local (`setVisible(isLocal)`) y
+  `resized()` en modo USB entregaba todo el ancho a `usbView` con return temprano.
+- El drag de la tabla USB ya generaba el mismo formato (rutas "\\n") y
+  `handleAutomixDropTracks` tiene fallback para archivos locales con metadata real.
+
+## Cambios
+### [MODIFY] src/ui/LibraryComponent.h/.cpp
+- Helper `automixPanelVisible()` (Local o USB); visibilidad de los 6 widgets del
+  panel con ese helper en `setLibraryMode`.
+- `resized()`: layout del panel extraído a `layoutAutomixPanel(juce::Rectangle<int>)`;
+  en USB se reservan los mismos 250 px derechos antes de dar el resto a `usbView`.
+- `handleAutomixDropTracks`: paso previo al fallback que busca el path en
+  `usbView->getAllTracks()` para conservar BPM/Key/duración escaneados.
+- `clearQueueBtn.setVisible(...)`: gated con `automixPanelVisible()` para que nunca
+  flote sobre YT/AI/SoundCloud.
+
+## Verificación
+- Build Release 0 errores / 0 warnings (warning linker onnxruntime preexistente).
+- App relanzada (PID 76288). QA pendiente del usuario: panel visible en USB, drag
+  de pistas USB a la cola con metadata, Comenzar/Inteligente/vaciar, modo Local
+  intacto y YT/AI/SC sin panel.
+
+---
+
+## P92 — Panel Automix: borde izquierdo arrastrable + pestaña ocultar/mostrar (2026-12-03)
+
+**Objetivo:** el panel Automix (Local y USB) gana un borde izquierdo que permite ocultarlo, mostrarlo y redimensionar su ancho, con persistencia en `settings.json`.
+
+**Cambios** (`src/ui/LibraryComponent.h`, `src/ui/LibraryComponent.cpp`):
+
+- **Pestaña toggle** (`automixToggleBtn`, `DjButton`): pestaña vertical de 16×48 px centrada en el borde izquierdo del panel. Icono chevron ">" cuando visible (clic oculta), "<" cuando oculto (clic muestra). Permanece visible con el panel oculto (anclado al borde derecho de la ventana) para poder reabrirlo.
+- **Grip arrastrable** (`automixEdgeGrip`, reutiliza el patrón `TreeEdgeGrip` de P83): franja de 5 px con cursor de redimensionado y resaltado azul al hover. Arrastrar hacia la izquierda ensancha el panel (rango 180–420 px); arrastrar más allá de 150 px de ancho lo oculta en vivo; arrastrar desde el estado oculto lo reabre. El ancho y el estado oculto se persisten al soltar.
+- **Persistencia**: nuevas claves `library.automixPanelWidth` (default 250, clamp 180–420) y `library.automixPanelHidden` (default false) en `settings.json` (`~/Library/DiscNativePro/settings.json`), helpers `readAutomixPanelWidthSetting` / `readAutomixPanelHiddenSetting` / `writeAutomixPanelSetting`.
+- **Visibilidad centralizada**: nuevo `updateAutomixPanelWidgets()` reemplaza todos los `clearQueueBtn.setVisible` dispersos (setLibraryMode, addToAutomixQueue, clearAutomixQueue, setAutomixQueue, deleteTrackFromAutomixQueue, setAutomixRunning). Regla: widgets del panel visibles = modo Local/USB y no oculto; clearQueue visible además solo con cola no vacía y Automix no corriendo.
+- **Layout**: `resized()` (ramas Local y USB) usa `automixPanelHidden ? 0 : automixPanelWidth` en vez del 250 fijo; nuevo `placeAutomixEdge()` posiciona grip y pestaña en el borde real del panel. `paint()` dibuja la divisoria vertical en `getWidth() - automixPanelWidth` y la omite con el panel oculto. `itemDropped` solo acepta drops en la zona Automix si el panel está visible y usa el ancho real.
+- La pestaña y el grip se ocultan en los modos YouTube/AI Match/SoundCloud (sin panel Automix).
+
+**Verificación**: `cmake --build build --config Release -j 2` → 0 errores, 0 warnings nuevos (persiste el warning preexistente del dylib onnxruntime). App relanzada automáticamente y confirmada corriendo (pgrep OK).
+
+**QA pendiente del usuario**: pestaña oculta/muestra en Local y USB, arrastre del borde (ensanchar, estrechar, ocultar por arrastre, reabrir), persistencia tras reiniciar la app, drag&drop a la cola con el panel a otro ancho, y ausencia de la pestaña en los otros modos.
+
+---
+
+## P93 — Golpes del sampler sincronizados por bandeja (2026-12-03)
+
+**Autorización:** requisitos confirmados en entrevista y ejecución aprobada con «procede».
+
+**Comportamiento:** pads 1–4 siguen la bandeja 1; pads 5–8, la bandeja 2. Clic derecho → Loop sincronizado; Repetir cada → 1/2, 1, 2 o 4 beats (default 1). El primer golpe espera al siguiente beat. Se conserva el tono del sample, sin time-stretch; al pausar la canción, la base continúa al último BPM conocido. Sin BPM previo, espera sin inventar tempo. La asociación es de reloj, no de enrutamiento: sigue mezclando al master post-crossfader.
+
+**Implementación:**
+- `SamplerBank.h/.cpp`: reloj por deck, programación fraccional dentro del bloque, comandos atómicos de trigger/STOP, cursores propiedad del hilo de audio y cola anticlic acotada de 4 ms para retriggers. El archivo no se repite al terminar: queda silencio hasta el siguiente golpe. Fade final descendente de 8 ms; el anterior multiplicaba por una rampa ascendente. La carga usa publicación/lectura atómica en vez de esperar 120 ms a ciegas, sin espera ni asignaciones en el callback. Se conserva la tasa del buffer por pad para no desafinar si cambia la tasa del dispositivo.
+- `AudioEngine.h/.cpp`: captura de tempo y posición musical de inicio de bloque, incluyendo pitch bend y transposición cuando Key Lock está desactivado. Serial de seek consumido para corregir también saltos pequeños aplicados durante el render. El reloj del sampler desenvuelve los loops de bandeja usando su longitud musical: un pad de 4 beats conserva ese intervalo aunque la bandeja repita 1/2, 1 o 2 beats. Sin modificar mezcla, grabación o faders.
+- `SamplerPanelComponent.h/.cpp`: menú de intervalo ES/EN, tooltip con bandeja e intervalo y aviso de espera de BPM, refresco de disponibilidad de tempo y callback de menú protegido con SafePointer. MIDI sigue usando el mismo trigger.
+
+**Verificación realizada:**
+- `cmake --build build -j 2`: build Release correcto, 0 errores y 0 warnings del compilador. Permanece el warning preexistente del linker: ONNX Runtime requiere macOS 14.0 frente al target 13.3. Bundle Release actualizado, relanzado automáticamente y proceso confirmado con `pgrep` (PID 362).
+- Harness temporal `/tmp/dnp-p93-tests/sampler_tests.cpp`, ejecutable mediante `python3 /tmp/dnp-p93-tests/build.py --run`, enlazado con `SamplerBank.cpp` real y los objetos JUCE locales: **74 pruebas aprobadas, 0 fallos**. Informe `/tmp/dnp-p93-tests/results-final.log`.
+- Cadencias de 1/2, 1, 2 y 4 beats con relojes independientes a 120/90 BPM; arranque cuantizado; 24 combinaciones de deriva a 123,45 BPM durante 180 s (44,1/48 kHz, bloques fijos y variables), tolerancia máxima de ±1 muestra frente a transporte ideal. También pausa, reanudación, seek, tempo desconocido, mute, STOP, toggle off, recarga, samples largos, cambio de tasa del dispositivo, cambio de tempo e intervalo y loops cortos de bandeja.
+- Prueba concurrente de 200 cargas/descargas mientras se renderiza: aprobada también con ThreadSanitizer en el harness y el sampler, sin reportes de carreras (`/tmp/dnp-p93-tests/tsan-result.log`). Los objetos JUCE reutilizados no se instrumentaron.
+- La revisión detectó y se corrigieron dos casos: fase obsoleta tras seeks menores a 1/4 beat y pérdida de cadencia del pad al envolver un loop corto de bandeja. Se añadieron casos de regresión al harness. `git diff --check` correcto.
+- Estas mediciones validan el sampler con entradas de transporte sintéticas; no equivalen a escuchar la mezcla real ni a probar la interacción nativa.
+
+**Limitación de QA nativa:** Orca no está instalado (`command not found: orca`); System Events informa accesibilidad deshabilitada y deniega la inspección (`osascript no tiene permitido el acceso de ayuda`, -1728). No se modificaron permisos. No se afirma comprobación visual ni escucha real: queda probar en la app un kick en pad 1 a 120 BPM, un pad 5 con otro tempo, cambios de pitch/intervalo, pausa/reanudación y STOP.

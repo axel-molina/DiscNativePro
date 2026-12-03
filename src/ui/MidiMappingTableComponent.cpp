@@ -26,6 +26,12 @@ public:
         addAndMakeVisible(clearBtn);
     }
 
+    void setCallbacks(std::function<void()> onLearn, std::function<void()> onClear)
+    {
+        learnCallback = std::move(onLearn);
+        clearCallback = std::move(onClear);
+    }
+
     void updateState(bool isLearning)
     {
         if (isLearning)
@@ -493,18 +499,24 @@ juce::Component* MidiMappingTableComponent::refreshComponentForCell(int rowNumbe
         auto* cell = dynamic_cast<ActionButtonsCell*>(existingComponentToUpdate);
         if (cell == nullptr)
         {
-            cell = new ActionButtonsCell(
-                [this, actId]() {
-                    if (mappingMgr.isLearning() && mappingMgr.getLearningActionId() == actId)
-                        cancelLearning();
-                    else
-                        startLearningForAction(actId);
-                },
-                [this, actId]() {
-                    mappingMgr.clearBinding(actId);
-                }
-            );
+            cell = new ActionButtonsCell({}, {});
         }
+
+        // P87: TableListBox recicla las celdas al hacer scroll o cambiar el
+        // filtro; los callbacks capturan el actId de la fila ACTUAL en cada
+        // refresh (antes quedaba el de la primera fila que creó la celda y
+        // "Aprender" arrancaba el learn de otra acción).
+        cell->setCallbacks(
+            [this, actId]() {
+                if (mappingMgr.isLearning() && mappingMgr.getLearningActionId() == actId)
+                    cancelLearning();
+                else
+                    startLearningForAction(actId);
+            },
+            [this, actId]() {
+                mappingMgr.clearBinding(actId);
+            }
+        );
 
         cell->updateState(isLearningThis);
         return cell;

@@ -2021,7 +2021,7 @@ void DeckComponent::resized()
             area.removeFromLeft(6);
         }
     }
-    auto narrow = [this](int w) { return ondaMode ? juce::jmax(16, static_cast<int>(w * 0.85f)) : w; };
+    auto narrow = [this](int w) { return ondaMode ? juce::jmax(16, static_cast<int>(static_cast<float>(w) * 0.85f)) : w; };
 
     // 2b. Hot Cue pads row (28px)
     auto hotCueRow = area.removeFromBottom(28);

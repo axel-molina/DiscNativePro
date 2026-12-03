@@ -52,6 +52,9 @@ public:
     // etiqueta centrada debajo. Default: icono + texto en linea.
     void setStackedLayout(bool stacked) { stackedLayout = stacked; repaint(); }
 
+    // Icono + texto alineados a la izquierda (listas/árboles tipo Finder).
+    void setAlignLeft(bool left) { alignLeft = left; repaint(); }
+
     void paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override
     {
         auto bounds = getLocalBounds().toFloat();
@@ -102,15 +105,23 @@ public:
             float gap = 5.0f;
             float totalWidth = iconSize + gap + textWidth;
             float startX = (bounds.getWidth() - totalWidth) * 0.5f;
+            if (alignLeft)
+                startX = 7.0f;
             if (startX < 4.0f) startX = 4.0f;
 
             auto iconArea = juce::Rectangle<float>(startX, (bounds.getHeight() - iconSize) * 0.5f, iconSize, iconSize);
             LucideIcons::draw(g, *icon, iconArea, iconColour, 1.8f);
 
             auto textArea = juce::Rectangle<float>(startX + iconSize + gap, 0.0f, textWidth + 8.0f, bounds.getHeight());
+            if (alignLeft)
+            {
+                // Toda la anchura restante: textos largos se recortan con "…"
+                // en el borde del botón en vez de salirse de él.
+                textArea.setWidth(bounds.getRight() - textArea.getX() - 2.0f);
+            }
             g.setColour(textColour);
             g.setFont(font);
-            g.drawText(buttonText, textArea, juce::Justification::centredLeft, false);
+            g.drawText(buttonText, textArea, juce::Justification::centredLeft, alignLeft);
         }
         else if (icon.has_value())
         {
@@ -132,6 +143,7 @@ private:
     float cornerRadius { 3.0f };
     float fontSize { 11.5f };
     bool stackedLayout { false };
+    bool alignLeft { false };
 
     juce::Colour bgColour { juce::Colour::fromRGB(24, 26, 34) };
     juce::Colour textColour { juce::Colours::white };

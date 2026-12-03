@@ -1,15 +1,74 @@
 #include "UsbLibraryView.h"
 #include "../services/AsyncFolderScanner.h"
+#include "../audio/AudioEngine.h"
 #include <algorithm>
+#include <map>
 #include <set>
 #include "UiPalette.h"
 
 namespace
 {
+    constexpr const char* usbSidebarWidthProperty = "library.usbSidebarWidth";
+
+    // P90: la ruta relativa de una carpeta sin el prefijo "NombreDelDisco / "
+    // que agrega AsyncFolderScanner (el disco ya se muestra en su botón).
+    juce::String stripDrivePrefixUsb(const juce::String& folder, const juce::String& drivePrefix)
+    {
+        if (drivePrefix.isNotEmpty())
+        {
+            const juce::String prefix = drivePrefix + " / ";
+            if (folder.startsWith(prefix))
+                return folder.substring(prefix.length());
+            if (folder == drivePrefix)
+                return {};
+        }
+        return folder;
+    }
+
+    // P90: componentes del path relativo de una carpeta.
+    juce::StringArray splitFolderPathUsb(const juce::String& folder, const juce::String& drivePrefix)
+    {
+        juce::StringArray parts;
+        parts.addTokens(stripDrivePrefixUsb(folder, drivePrefix), "/", "\"");
+        parts.removeEmptyStrings();
+        for (auto& p : parts)
+            p = p.trim();
+        return parts;
+    }
+
+    // P88: ancho del sidebar USB persistido (mismo patrón que el árbol local P83).
+    int readUsbSidebarWidthSetting()
+    {
+        auto file = AudioEngine::getSettingsFile();
+        if (!file.existsAsFile())
+            return 210;
+
+        auto json = juce::JSON::parse(file);
+        if (!json.isObject() || !json.hasProperty(usbSidebarWidthProperty))
+            return 210;
+
+        return juce::jlimit(140, 420, (int) (double) json[usbSidebarWidthProperty]);
+    }
+
+    void writeUsbSidebarWidthSetting(int width)
+    {
+        auto file = AudioEngine::getSettingsFile();
+        juce::var json;
+        if (file.existsAsFile())
+            json = juce::JSON::parse(file);
+        if (!json.isObject())
+            json = juce::var(new juce::DynamicObject());
+
+        if (auto* obj = json.getDynamicObject())
+            obj->setProperty(usbSidebarWidthProperty, (double) width);
+
+        file.replaceWithText(juce::JSON::toString(json));
+    }
+
     class UsbLoadButtonsComponent : public juce::Component
     {
     public:
-        UsbLoadButtonsComponent(std::function<void(int)> cb) : onDeckLoad(std::move(cb))
+        UsbLoadButtonsComponent(std::function<void(int)> cb)
         {
             btnDeck1.setText("1");
             btnDeck1.setFontSize(10.5f);
@@ -30,7 +89,13 @@ namespace
                                       UiPalette::deckTwoLoadBorder);
             btnDeck2.onClick = [this]() { if (onDeckLoad) onDeckLoad(1); };
             addAndMakeVisible(btnDeck2);
+
+            setCallbacks(std::move(cb));
         }
+
+        // P88: las celdas de TableListBox se reciclan al hacer scroll/ordenar;
+        // el callback se reasigna en cada refresh con la fila ACTUAL.
+        void setCallbacks(std::function<void(int)> cb) { onDeckLoad = std::move(cb); }
 
         void resized() override
         {
@@ -85,6 +150,23 @@ UsbLibraryView::UsbLibraryView(juce::AudioFormatManager& fm)
                                  juce::Colour::fromRGB(36, 40, 52));
     addFolderBtn.onClick = [this]() { openManualFolder(); };
     addAndMakeVisible(addFolderBtn);
+
+    // P88: grip del borde derecho del sidebar (ancho persistente en settings.json)
+    usbSidebarWidth = readUsbSidebarWidthSetting();
+    sidebarGrip.onMouseDown = [this](const juce::MouseEvent& e) {
+        gripDragStartWidth = usbSidebarWidth;
+        gripDragStartX = e.getScreenX();
+    };
+    sidebarGrip.onMouseDrag = [this](const juce::MouseEvent& e) {
+        const int newWidth = juce::jlimit(140, 420, gripDragStartWidth + (e.getScreenX() - gripDragStartX));
+        if (newWidth != usbSidebarWidth)
+        {
+            usbSidebarWidth = newWidth;
+            resized();
+        }
+    };
+    sidebarGrip.onMouseUp = [this](const juce::MouseEvent&) { saveSidebarWidthSetting(); };
+    addAndMakeVisible(sidebarGrip);
 
     // Sidebar Viewport
     sidebarViewport.setViewedComponent(&sidebarContent, false);
@@ -279,7 +361,9 @@ void UsbLibraryView::refreshDrives()
     // Rebuild sidebar controls
     sidebarContent.removeAllChildren();
     driveButtons.clear();
+    allTracksButton.reset();
     folderButtons.clear();
+    folderChevronButtons.clear();
 
     int y = 4;
     for (int i = 0; i < (int)drives.size(); ++i)
@@ -290,6 +374,7 @@ void UsbLibraryView::refreshDrives()
         btn->setText(d.name);
         btn->setFontSize(11.5f);
         btn->setCornerRadius(3.0f);
+        btn->setAlignLeft(true);
 
         bool isSel = (i == selectedDriveIndex);
         btn->setCustomColours(isSel ? UiPalette::accent.withAlpha(0.2f) : juce::Colour::fromRGB(18, 20, 28),
@@ -297,6 +382,7 @@ void UsbLibraryView::refreshDrives()
                               isSel ? UiPalette::accentBright : juce::Colour::fromRGB(200, 205, 220),
                               isSel ? UiPalette::accent.withAlpha(0.35f) : juce::Colour::fromRGB(28, 32, 44));
         btn->onClick = [this, i]() { selectDrive(i); };
+        btn->setTooltip(d.name); // P89: nombre completo aunque se trunque el texto
 
         btn->setBounds(4, y, 196, 28);
         sidebarContent.addAndMakeVisible(btn.get());
@@ -312,8 +398,12 @@ void UsbLibraryView::refreshDrives()
             allBtn->setText(LanguageManager::trUtf8("Todas las pistas", "All Tracks"));
             allBtn->setFontSize(10.5f);
             allBtn->setCornerRadius(3.0f);
+            allBtn->setAlignLeft(true);
 
-            bool isAllSel = (selectedFolderName == "Todas las pistas");
+            // P88: "Todas las pistas" se resalta cuando la controladora navega
+            // la lista de carpetas (índice 0) además de cuando está seleccionada.
+            bool isAllSel = (selectedFolderName == "Todas las pistas")
+                            || (browsingFolders && folderNavIndex == 0);
             allBtn->setCustomColours(isAllSel ? UiPalette::accent.withAlpha(0.18f) : juce::Colour::fromRGB(14, 16, 22),
                                      isAllSel ? UiPalette::accentBright : juce::Colour::fromRGB(160, 165, 180),
                                      isAllSel ? UiPalette::accentBright : juce::Colour::fromRGB(160, 165, 180),
@@ -321,24 +411,52 @@ void UsbLibraryView::refreshDrives()
             allBtn->onClick = [this]() { selectFolder("Todas las pistas"); };
             allBtn->setBounds(18, y, 182, 24);
             sidebarContent.addAndMakeVisible(allBtn.get());
-            folderButtons.push_back(std::move(allBtn));
+            allTracksButton = std::move(allBtn);
             y += 28;
 
-            for (const auto& fName : availableFolders)
+            // P90: árbol jerárquico de carpetas (estilo Finder lista).
+            // Los nodos se derivan de las rutas relativas; el estado de
+            // expansión vive en expandedPaths y sobrevive a los refreshes.
+            rebuildFolderTree();
+
+            for (int nIdx = 0; nIdx < (int)folderNodes.size(); ++nIdx)
             {
+                const auto& node = folderNodes[(size_t)nIdx];
+                const int indent = 18 + node.depth * 16;
+
+                if (node.hasChildren)
+                {
+                    auto chev = std::make_unique<DjButton>();
+                    chev->setIcon(node.expanded ? LucideIcons::IconType::ChevronDown
+                                                : LucideIcons::IconType::ChevronRight, 10.0f);
+                    chev->setCornerRadius(3.0f);
+                    chev->setCustomColours(juce::Colours::transparentBlack,
+                                           juce::Colour::fromRGB(140, 146, 160),
+                                           UiPalette::accentBright,
+                                           juce::Colours::transparentBlack);
+                    const juce::String p = node.fullPath;
+                    chev->onClick = [this, p]() { toggleFolderExpanded(p); };
+                    chev->setBounds(indent, y + 4, 14, 16);
+                    sidebarContent.addAndMakeVisible(chev.get());
+                    folderChevronButtons.push_back(std::move(chev));
+                }
+
                 auto fBtn = std::make_unique<DjButton>();
                 fBtn->setIcon(LucideIcons::IconType::Folder, 12.0f);
-                fBtn->setText(fName);
+                fBtn->setText(node.label);
                 fBtn->setFontSize(10.5f);
                 fBtn->setCornerRadius(3.0f);
+                fBtn->setAlignLeft(true);
 
-                bool isFolderSel = (selectedFolderName == fName);
+                bool isFolderSel = (selectedFolderName == node.fullPath)
+                                   || (browsingFolders && folderNavIndex == nIdx + 1);
                 fBtn->setCustomColours(isFolderSel ? UiPalette::accent.withAlpha(0.18f) : juce::Colour::fromRGB(14, 16, 22),
                                        isFolderSel ? UiPalette::accentBright : juce::Colour::fromRGB(160, 165, 180),
                                        isFolderSel ? UiPalette::accentBright : juce::Colour::fromRGB(160, 165, 180),
                                        isFolderSel ? UiPalette::accent.withAlpha(0.3f) : juce::Colour::fromRGB(22, 25, 34));
-                fBtn->onClick = [this, fName]() { selectFolder(fName); };
-                fBtn->setBounds(18, y, 182, 24);
+                fBtn->onClick = [this, nIdx]() { selectFolder(folderNodes[(size_t)nIdx].fullPath); };
+                fBtn->setTooltip(node.fullPath); // P89: ruta completa aunque se trunque
+                fBtn->setBounds(indent + 14, y, 168, 24);
                 sidebarContent.addAndMakeVisible(fBtn.get());
                 folderButtons.push_back(std::move(fBtn));
                 y += 28;
@@ -347,7 +465,10 @@ void UsbLibraryView::refreshDrives()
         }
     }
 
-    sidebarContent.setSize(204, juce::jmax(y + 10, sidebarViewport.getHeight()));
+    // P89: reacomoda anchos según el sidebar (los fijos de la creación quedan
+    // solo como fallback); resized() lo vuelve a llamar al arrastrar el grip.
+    layoutSidebarButtons();
+    sidebarContent.setSize(usbSidebarWidth - 6, juce::jmax(y + 10, sidebarViewport.getHeight()));
 
     bool hasDrives = !drives.empty();
     headerTitle.setVisible(hasDrives);
@@ -401,6 +522,7 @@ void UsbLibraryView::selectDrive(int index)
     knownUsbPaths.clear();
     discoveredFolderSet.clear();
     availableFolders.clear();
+    expandedPaths.clear();
 
     table.updateContent();
     table.repaint();
@@ -411,6 +533,8 @@ void UsbLibraryView::selectDrive(int index)
         asyncScanner->startScan(drive.root);
 
     filterTracks(searchBox.getText());
+    // P88: cambiar de unidad vuelve el scroll al inicio de la tabla.
+    table.getViewport()->setViewPosition(0, 0);
     refreshDrives();
 }
 
@@ -418,7 +542,148 @@ void UsbLibraryView::selectFolder(const juce::String& folderName)
 {
     selectedFolderName = folderName;
     filterTracks(searchBox.getText());
+    // P88: cambiar de carpeta vuelve el scroll al inicio de la tabla.
+    table.getViewport()->setViewPosition(0, 0);
     refreshDrives();
+}
+
+void UsbLibraryView::saveSidebarWidthSetting()
+{
+    writeUsbSidebarWidthSetting(usbSidebarWidth);
+}
+
+// P90: construye folderNodes (filas VISIBLES en orden DFS) a partir de
+// availableFolders. Los strings `folder` conservan el prefijo del disco como
+// clave canónica; la etiqueta visible es solo el último componente del path.
+void UsbLibraryView::rebuildFolderTree()
+{
+    folderNodes.clear();
+
+    const juce::String drivePrefix = (selectedDriveIndex >= 0 && selectedDriveIndex < (int)drives.size())
+                                         ? drives[(size_t)selectedDriveIndex].name
+                                         : juce::String();
+
+    struct TmpNode
+    {
+        juce::String fullPath;
+        juce::String label;
+        int depth { 0 };
+        std::map<juce::String, int, std::less<>> children;
+    };
+
+    std::vector<TmpNode> pool;
+    std::map<juce::String, int, std::less<>> nodeIndex;
+
+    auto ensureNode = [&](const juce::String& canonical, const juce::String& label, int depth) -> int
+    {
+        auto it = nodeIndex.find(canonical);
+        if (it != nodeIndex.end())
+            return it->second;
+        TmpNode n;
+        n.fullPath = canonical;
+        n.label = label;
+        n.depth = depth;
+        pool.push_back(std::move(n));
+        const int idx = (int)pool.size() - 1;
+        nodeIndex[canonical] = idx;
+        return idx;
+    };
+
+    for (const auto& folder : availableFolders)
+    {
+        auto parts = splitFolderPathUsb(folder, drivePrefix);
+        if (parts.isEmpty())
+            continue; // pistas en la raíz: ya las cubre "Todas las pistas"
+
+        juce::StringArray accumulated;
+        int parentIdx = -1;
+        for (int d = 0; d < parts.size(); ++d)
+        {
+            accumulated.add(parts[d]);
+            const juce::String canonical = drivePrefix + " / " + accumulated.joinIntoString(" / ");
+            const int idx = ensureNode(canonical, parts[d], d);
+            if (parentIdx >= 0)
+                pool[(size_t)parentIdx].children[canonical] = idx;
+            parentIdx = idx;
+        }
+    }
+
+    // DFS: raíces ordenadas alfabético; hijos por orden natural del mapa (path).
+    std::vector<int> roots;
+    for (int i = 0; i < (int)pool.size(); ++i)
+        if (pool[(size_t)i].depth == 0)
+            roots.push_back(i);
+    std::sort(roots.begin(), roots.end(), [&pool](int a, int b) {
+        return pool[(size_t)a].label.compareNatural(pool[(size_t)b].label) < 0;
+    });
+
+    std::function<void(int)> emit = [&](int idx)
+    {
+        const auto& n = pool[(size_t)idx];
+        UsbFolderNode out;
+        out.fullPath = n.fullPath;
+        out.label = n.label;
+        out.depth = n.depth;
+        out.hasChildren = !n.children.empty();
+        out.expanded = out.hasChildren
+                           && (expandedPaths.find(n.fullPath) != expandedPaths.end());
+        folderNodes.push_back(out);
+        if (out.expanded)
+            for (const auto& [childPath, childIdx] : n.children)
+                emit(childIdx);
+    };
+
+    for (int r : roots)
+        emit(r);
+}
+
+void UsbLibraryView::toggleFolderExpanded(const juce::String& fullPath)
+{
+    if (expandedPaths.find(fullPath) != expandedPaths.end())
+        expandedPaths.erase(fullPath);
+    else
+        expandedPaths.insert(fullPath);
+    refreshDrives();
+}
+
+// P89: posiciones/anchos de los botones del sidebar según el ancho actual.
+// Se llama desde resized() para que el arrastre del grip reacomode en vivo.
+// P90: las carpetas son filas del árbol — indent por profundidad, paralelas a
+// folderNodes (los chevrons no dependen del ancho: quedan donde los creó
+// refreshDrives).
+void UsbLibraryView::layoutSidebarButtons()
+{
+    const int driveW = juce::jmax(120, usbSidebarWidth - 14);
+    // Margen derecho para no quedar bajo el scrollbar vertical del viewport.
+    const int rightMargin = 20;
+
+    int y = 4;
+    for (int i = 0; i < (int)drives.size() && i < (int)driveButtons.size(); ++i)
+    {
+        driveButtons[(size_t)i]->setBounds(4, y, driveW, 28);
+        y += 32;
+
+        if (i == selectedDriveIndex)
+        {
+            if (allTracksButton != nullptr)
+            {
+                allTracksButton->setBounds(18, y, juce::jmax(100, usbSidebarWidth - rightMargin - 18), 24);
+                y += 28;
+            }
+
+            if (folderButtons.size() == folderNodes.size())
+            {
+                for (int n = 0; n < (int)folderNodes.size(); ++n)
+                {
+                    const int indent = 18 + folderNodes[(size_t)n].depth * 16;
+                    const int btnW = juce::jmax(80, usbSidebarWidth - rightMargin - indent - 14);
+                    folderButtons[(size_t)n]->setBounds(indent + 14, y, btnW, 24);
+                    y += 28;
+                }
+            }
+            y += 4;
+        }
+    }
 }
 
 void UsbLibraryView::openManualFolder()
@@ -456,7 +721,10 @@ void UsbLibraryView::filterTracks(const juce::String& query)
 
     for (const auto& t : allUsbTracks)
     {
-        if (selectedFolderName != "Todas las pistas" && t.folder != selectedFolderName)
+        // P90: selección acumulativa — la carpeta incluye sus subcarpetas.
+        if (selectedFolderName != "Todas las pistas"
+            && t.folder != selectedFolderName
+            && !t.folder.startsWith(selectedFolderName + " / "))
             continue;
 
         if (q.isNotEmpty())
@@ -472,11 +740,18 @@ void UsbLibraryView::filterTracks(const juce::String& query)
         filteredUsbTracks.push_back(t);
     }
 
+    applySorting();
+
     // Update header
     juce::String driveName = (selectedDriveIndex >= 0 && selectedDriveIndex < (int)drives.size())
                                 ? drives[static_cast<size_t>(selectedDriveIndex)].name
                                 : "USB";
-    headerTitle.setText(driveName + " > " + selectedFolderName, juce::dontSendNotification);
+    // P90: el header muestra la ruta relativa, sin repetir el nombre del disco.
+    const juce::String relFolder = stripDrivePrefixUsb(selectedFolderName, driveName);
+    headerTitle.setText(driveName + " > "
+                            + (relFolder.isNotEmpty() ? relFolder
+                                                      : LanguageManager::trUtf8("Todas las pistas", "All Tracks")),
+                        juce::dontSendNotification);
 
     trackCountLabel.setText(juce::String((int)filteredUsbTracks.size()) + " " +
                             LanguageManager::trUtf8("pistas", "tracks"),
@@ -489,6 +764,147 @@ void UsbLibraryView::filterTracks(const juce::String& query)
 int UsbLibraryView::getNumRows()
 {
     return static_cast<int>(filteredUsbTracks.size());
+}
+
+// P88: ordenamiento por columnas (mismo criterio que la biblioteca local).
+namespace
+{
+    int parseCamelotOrderUsb(const juce::String& key)
+    {
+        auto k = key.trim().toUpperCase();
+        if (k.isEmpty() || k == "--")
+            return 999;
+        const bool isB = k.endsWith("B");
+        return (k.getIntValue() * 2) + (isB ? 1 : 0);
+    }
+}
+
+void UsbLibraryView::applySorting()
+{
+    if (currentSortColumnId <= 0 || filteredUsbTracks.empty())
+        return;
+
+    std::stable_sort(filteredUsbTracks.begin(), filteredUsbTracks.end(), [this](const TrackItem& a, const TrackItem& b) {
+        int res = 0;
+        switch (currentSortColumnId)
+        {
+            case 2: // Título
+                res = a.title.compareNatural(b.title);
+                break;
+            case 3: // Artista
+                res = a.artist.compareNatural(b.artist);
+                break;
+            case 4: // BPM
+                if (a.bpm < b.bpm) res = -1;
+                else if (a.bpm > b.bpm) res = 1;
+                break;
+            case 5: // Key (orden Camelot)
+            {
+                const int orderA = parseCamelotOrderUsb(a.key);
+                const int orderB = parseCamelotOrderUsb(b.key);
+                if (orderA < orderB) res = -1;
+                else if (orderA > orderB) res = 1;
+                else res = a.key.compareNatural(b.key);
+                break;
+            }
+            case 6: // Duración
+                if (a.duration < b.duration) res = -1;
+                else if (a.duration > b.duration) res = 1;
+                break;
+            default:
+                break;
+        }
+        return currentSortForwards ? (res < 0) : (res > 0);
+    });
+}
+
+void UsbLibraryView::sortOrderChanged(int newSortColumnId, bool sortForwards)
+{
+    currentSortColumnId = newSortColumnId;
+    currentSortForwards = sortForwards;
+    applySorting();
+    table.updateContent();
+    table.repaint();
+}
+
+// P88: navegación por controladora. Perilla: mueve la selección según el foco
+// activo (lista de carpetas del sidebar o tabla de pistas).
+void UsbLibraryView::browseNavigate(int delta)
+{
+    if (drives.empty())
+        return;
+
+    if (browsingFolders)
+    {
+        // P90: navega por las filas VISIBLES del árbol (subcarpetas incluidas).
+        const int count = 1 + (int)folderNodes.size(); // "Todas las pistas" + árbol
+        if (count <= 0)
+            return;
+        folderNavIndex = (folderNavIndex < 0) ? 0 : juce::jlimit(0, count - 1, folderNavIndex + delta);
+        refreshDrives(); // resalta la carpeta apuntada
+    }
+    else
+    {
+        const int numRows = getNumRows();
+        if (numRows <= 0)
+            return;
+        int curRow = table.getSelectedRow();
+        curRow = (curRow < 0) ? 0 : juce::jlimit(0, numRows - 1, curRow + delta);
+        table.selectRow(curRow, false, true);
+        table.scrollToEnsureRowIsOnscreen(curRow);
+    }
+    repaint();
+}
+
+// P88: push de la perilla: en tabla pasa al foco de carpetas; en carpetas
+// confirma la carpeta apuntada y vuelve a la tabla.
+void UsbLibraryView::browsePush()
+{
+    if (drives.empty())
+        return;
+
+    if (browsingFolders)
+    {
+        const int count = 1 + (int)folderNodes.size();
+        if (folderNavIndex >= 0 && folderNavIndex < count)
+        {
+            const juce::String name = (folderNavIndex == 0)
+                                          ? juce::String("Todas las pistas")
+                                          : folderNodes[(size_t)(folderNavIndex - 1)].fullPath;
+            selectFolder(name);
+        }
+        browsingFolders = false;
+        folderNavIndex = -1;
+        refreshDrives();
+    }
+    else
+    {
+        browsingFolders = true;
+        folderNavIndex = 0; // "Todas las pistas" por defecto
+        for (int i = 0; i < (int)folderNodes.size(); ++i)
+        {
+            if (folderNodes[(size_t)i].fullPath == selectedFolderName)
+            {
+                folderNavIndex = i + 1;
+                break;
+            }
+        }
+        refreshDrives();
+    }
+    repaint();
+}
+
+// P88: load d1/d2 de la controladora: carga la fila seleccionada de la tabla USB.
+void UsbLibraryView::browseLoad(int deckIndex)
+{
+    int row = table.getSelectedRow();
+    if (row < 0 && !filteredUsbTracks.empty())
+    {
+        row = 0;
+        table.selectRow(0, false, true);
+    }
+    if (row >= 0 && row < (int)filteredUsbTracks.size() && onLoadTrack)
+        onLoadTrack(deckIndex, filteredUsbTracks[(size_t)row].file);
 }
 
 void UsbLibraryView::paintRowBackground(juce::Graphics& g, int rowNumber, int /*width*/, int /*height*/, bool rowIsSelected)
@@ -565,14 +981,17 @@ juce::Component* UsbLibraryView::refreshComponentForCell(int rowNumber, int colu
     {
         auto* comp = dynamic_cast<UsbLoadButtonsComponent*>(existingComponentToUpdate);
         if (comp == nullptr)
-        {
-            comp = new UsbLoadButtonsComponent([this, rowNumber](int deckIndex) {
-                if (rowNumber >= 0 && rowNumber < (int)filteredUsbTracks.size() && onLoadTrack)
-                {
-                    onLoadTrack(deckIndex, filteredUsbTracks[static_cast<size_t>(rowNumber)].file);
-                }
-            });
-        }
+            comp = new UsbLoadButtonsComponent({});
+
+        // P88: reasignar el callback con la fila ACTUAL en cada refresh;
+        // TableListBox recicla la celda al hacer scroll/ordenar y el rowNumber
+        // capturado al crear quedaba viejo (cargaba otra pista o nada).
+        comp->setCallbacks([this, rowNumber](int deckIndex) {
+            if (rowNumber >= 0 && rowNumber < (int)filteredUsbTracks.size() && onLoadTrack)
+            {
+                onLoadTrack(deckIndex, filteredUsbTracks[static_cast<size_t>(rowNumber)].file);
+            }
+        });
         return comp;
     }
 
@@ -605,8 +1024,8 @@ void UsbLibraryView::paint(juce::Graphics& g)
 {
     g.fillAll(juce::Colour::fromRGB(12, 13, 18));
 
-    // Left Sidebar divider line
-    int sidebarW = 210;
+    // Left Sidebar divider line (P88: sigue al ancho arrastrable)
+    int sidebarW = usbSidebarWidth;
     g.setColour(juce::Colour::fromRGB(28, 32, 44));
     g.drawLine((float)sidebarW, 0.0f, (float)sidebarW, (float)getHeight(), 1.0f);
 
@@ -673,7 +1092,7 @@ void UsbLibraryView::paint(juce::Graphics& g)
 void UsbLibraryView::resized()
 {
     auto area = getLocalBounds();
-    int sidebarW = 210;
+    int sidebarW = usbSidebarWidth;
 
     // Sidebar layout
     auto sbArea = area.removeFromLeft(sidebarW);
@@ -687,6 +1106,9 @@ void UsbLibraryView::resized()
 
     sidebarViewport.setBounds(sbArea);
     sidebarContent.setSize(sidebarW - 6, sidebarContent.getHeight());
+    layoutSidebarButtons(); // P88/P89: botones ocupando el ancho arrastrado
+    // P88: grip del borde derecho del sidebar
+    sidebarGrip.setBounds(sidebarW - 3, 0, 6, getHeight());
 
     // Main Area layout
     auto mainArea = area;

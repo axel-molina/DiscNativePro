@@ -1,32 +1,23 @@
 #include "SamplerBank.h"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
 bool SamplerBank::loadSlot(int index, const juce::File& file,
                            juce::AudioFormatManager& formatManager, double deviceSampleRate)
 {
-    if (index < 0 || index >= numSlots || deviceSampleRate <= 0.0)
+    if (index < 0 || index >= numSlots || !std::isfinite(deviceSampleRate) || deviceSampleRate <= 0.0)
         return false;
 
     std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(file));
-    if (reader == nullptr || reader->lengthInSamples <= 0)
+    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
         return false;
 
-    juce::int64 srcLen = reader->lengthInSamples;
-    juce::int64 maxLen = (juce::int64)(deviceSampleRate * maxSampleSeconds);
-    if (srcLen > maxLen)
-        srcLen = maxLen;
-
+    const auto srcLen = juce::jmin(reader->lengthInSamples,
+                                  (juce::int64)(reader->sampleRate * maxSampleSeconds));
     const int srcCh = (int)reader->numChannels;
-    // JUCE: setResamplingRatio() son muestras de ENTRADA por muestra de SALIDA.
-    // Para reproducir a la velocidad real hay que consumir fileRate/deviceRate
-    // por muestra del dispositivo (misma semantica que
-    // DeckPlayer::updateRateFactor). Con el inverso, un sample de 48 kHz en un
-    // dispositivo de 44.1 kHz salia 2,92 semitonos abajo y solo sonaba el 84,6 %
-    // del material (medido en el banco de pruebas).
     const double ratio = reader->sampleRate / deviceSampleRate;
-    const int outLen = juce::jmax(1, (int)std::ceil((double)srcLen / ratio)) + 64;
-
+    const int outLen = juce::jmax(1, (int)std::ceil((double)srcLen / ratio));
     juce::AudioBuffer<float> buf(2, outLen);
     buf.clear();
 
@@ -34,7 +25,7 @@ bool SamplerBank::loadSlot(int index, const juce::File& file,
     {
         const int n = (int)juce::jmin<juce::int64>(srcLen, outLen);
         reader->read(&buf, 0, n, 0, true, true);
-        if (srcCh < 2) // mono: duplica determinista
+        if (srcCh < 2)
             std::memcpy(buf.getWritePointer(1), buf.getReadPointer(0), sizeof(float) * (size_t)n);
     }
     else
@@ -49,128 +40,253 @@ bool SamplerBank::loadSlot(int index, const juce::File& file,
             std::memcpy(buf.getWritePointer(1), buf.getReadPointer(0), sizeof(float) * (size_t)outLen);
     }
 
-    // Fade-out de 8 ms horneado (sin clics al terminar, costo cero en RT)
-    const int fade = juce::jmin(outLen, (int)(deviceSampleRate * 0.008));
-    for (int ch = 0; ch < 2; ++ch)
-    {
-        float* d = buf.getWritePointer(ch);
-        for (int i = 0; i < fade; ++i)
-            d[outLen - 1 - i] *= (float)i / (float)fade;
-    }
-
+    releaseSlotForWriting(index);
     auto& slot = slots[(size_t)index];
-    slot.playing.store(false);
-    juce::Thread::sleep(120); // deja terminar el bloque de audio en vuelo
     slot.sample = std::move(buf);
     slot.name = file.getFileNameWithoutExtension();
-    slot.readPos.store(0);
-    lastDeviceSr = deviceSampleRate;
+    slot.sampleRate = deviceSampleRate;
+    slot.loaded.store(true);
     return true;
 }
 
-void SamplerBank::freeSlot(int index)
+void SamplerBank::releaseSlotForWriting(int index)
 {
     auto& slot = slots[(size_t)index];
-    slot.playing.store(false);
-    juce::Thread::sleep(120);
-    slot.sample.setSize(0, 0);
-    slot.name.clear();
-    slot.readPos.store(0);
+    // Seq-cst handshake: only the loading thread waits; audio never touches an unpublished buffer.
+    slot.loaded.store(false);
+    while (slot.audioReading.load())
+        juce::Thread::sleep(1);
+    slot.command.store(Command::none);
+    slot.looping.store(false);
+    slot.interval.store(1.0);
+    slot.voice = {};
 }
 
 void SamplerBank::unloadSlot(int index)
 {
     if (index < 0 || index >= numSlots)
         return;
-    freeSlot(index);
+    releaseSlotForWriting(index);
+    auto& slot = slots[(size_t)index];
+    slot.sample.setSize(0, 0);
+    slot.name.clear();
 }
 
 void SamplerBank::trigger(int index)
 {
-    if (index < 0 || index >= numSlots)
-        return;
-    auto& slot = slots[(size_t)index];
-    if (slot.sample.getNumSamples() <= 0)
-        return;
-    slot.readPos.store(0);
-    slot.playing.store(true);
+    if (isLoaded(index))
+        slots[(size_t)index].command.store(Command::trigger);
 }
 
 void SamplerBank::stopSlot(int index)
 {
-    if (index < 0 || index >= numSlots)
-        return;
-    slots[(size_t)index].playing.store(false);
+    if (index >= 0 && index < numSlots)
+        slots[(size_t)index].command.store(Command::stop);
 }
 
 void SamplerBank::stopAll()
 {
     for (auto& slot : slots)
-        slot.playing.store(false);
+        slot.command.store(Command::stop);
+}
+
+void SamplerBank::setLooping(int index, bool on)
+{
+    if (index >= 0 && index < numSlots)
+        slots[(size_t)index].looping.store(on);
+}
+
+bool SamplerBank::isLooping(int index) const
+{
+    return index >= 0 && index < numSlots && slots[(size_t)index].looping.load();
+}
+
+void SamplerBank::setLoopInterval(int index, double beats)
+{
+    if (index >= 0 && index < numSlots
+        && std::find(loopIntervals.begin(), loopIntervals.end(), beats) != loopIntervals.end())
+        slots[(size_t)index].interval.store(beats);
+}
+
+double SamplerBank::getLoopInterval(int index) const
+{
+    return index >= 0 && index < numSlots ? slots[(size_t)index].interval.load() : 1.0;
+}
+
+bool SamplerBank::hasTempo(int index) const
+{
+    return index >= 0 && index < numSlots && tempoKnown[(size_t)(index / 4)].load();
 }
 
 bool SamplerBank::isLoaded(int index) const
 {
-    if (index < 0 || index >= numSlots)
-        return false;
-    return slots[(size_t)index].sample.getNumSamples() > 0;
+    return index >= 0 && index < numSlots && slots[(size_t)index].loaded.load();
 }
 
 juce::String SamplerBank::getName(int index) const
 {
-    if (index < 0 || index >= numSlots)
-        return {};
-    return slots[(size_t)index].name;
+    return isLoaded(index) ? slots[(size_t)index].name : juce::String();
 }
 
 double SamplerBank::getDurationSeconds(int index) const
 {
-    if (index < 0 || index >= numSlots || lastDeviceSr <= 0.0)
+    if (!isLoaded(index))
         return 0.0;
-    return (double)slots[(size_t)index].sample.getNumSamples() / lastDeviceSr;
+    const auto& slot = slots[(size_t)index];
+    return (double)slot.sample.getNumSamples() / slot.sampleRate;
 }
 
-void SamplerBank::process(juce::AudioBuffer<float>& master, int numSamples)
+void SamplerBank::startVoice(Slot& slot, double time)
 {
-    if (numSamples <= 0)
-        return;
-    const float g = masterVolume.load();
-    if (g <= 0.0f)
+    auto& voice = slot.voice;
+    if (voice.position >= 0.0 && voice.position < (double)slot.sample.getNumSamples())
     {
-        // Volumen 0: igual avanza (los one-shots siguen su curso en silencio)
-        for (auto& slot : slots)
-        {
-            if (!slot.playing.load())
-                continue;
-            const int len = slot.sample.getNumSamples();
-            const int next = slot.readPos.load() + numSamples;
-            slot.readPos.store(next);
-            if (next >= len)
-                slot.playing.store(false);
-        }
+        voice.tailPosition = voice.position;
+        voice.tailSeconds = 0.004;
+    }
+    voice.position = 0.0;
+    voice.lastTriggerTime = time;
+}
+
+float SamplerBank::readSample(const Slot& slot, int channel, double position)
+{
+    const int length = slot.sample.getNumSamples();
+    if (position < 0.0 || position >= (double)length)
+        return 0.0f;
+    const int i = (int)position;
+    const float fraction = (float)(position - (double)i);
+    const auto* data = slot.sample.getReadPointer(channel % slot.sample.getNumChannels());
+    const float a = data[i];
+    const float b = i + 1 < length ? data[i + 1] : 0.0f;
+    const double fadeLength = juce::jmin((double)length, slot.sampleRate * 0.008);
+    const float envelope = (float)juce::jmin(1.0, ((double)length - position) / fadeLength);
+    return (a + fraction * (b - a)) * envelope;
+}
+
+void SamplerBank::process(juce::AudioBuffer<float>& master, int numSamples, double sampleRate,
+                          const std::array<DeckTiming, 2>& decks)
+{
+    if (numSamples <= 0 || sampleRate <= 0.0)
         return;
+
+    std::array<bool, 2> realigned {};
+    const double secondsPerSample = 1.0 / sampleRate;
+    for (size_t d = 0; d < clocks.size(); ++d)
+    {
+        auto& clock = clocks[d];
+        const auto& timing = decks[d];
+        const bool valid = std::isfinite(timing.bpm) && timing.bpm > 0.0
+                        && std::isfinite(timing.beatPosition);
+        const bool following = valid && timing.playing;
+        if (valid && (following || clock.bpm <= 0.0))
+            clock.bpm = timing.bpm;
+        if (following)
+        {
+            double correction = timing.beatPosition - clock.expectedTransportBeat;
+            // Unwrap deck loops so a four-beat pad still waits four beats in a one-beat track loop.
+            if (timing.loopLengthBeats > 0.0)
+                correction = std::remainder(correction, timing.loopLengthBeats);
+            realigned[d] = !clock.following || clock.seekSerial != timing.seekSerial
+                        || std::abs(clock.loopLengthBeats - timing.loopLengthBeats) > 1.0e-9
+                        || std::abs(correction) > 0.25;
+            clock.beat = realigned[d] ? timing.beatPosition : clock.beat + correction;
+        }
+        clock.expectedTransportBeat = timing.beatPosition + (double)numSamples * clock.bpm / (60.0 * sampleRate);
+        clock.loopLengthBeats = timing.loopLengthBeats;
+        clock.following = following;
+        clock.seekSerial = timing.seekSerial;
+        tempoKnown[d].store(clock.bpm > 0.0);
     }
 
-    const int mCh = master.getNumChannels();
-    for (auto& slot : slots)
+    const float gain = masterVolume.load();
+    for (size_t index = 0; index < slots.size(); ++index)
     {
-        if (!slot.playing.load())
-            continue;
-        const int len = slot.sample.getNumSamples();
-        const int pos = slot.readPos.load();
-        const int avail = len - pos;
-        if (avail <= 0)
+        auto& slot = slots[index];
+        slot.audioReading.store(true);
+        if (!slot.loaded.load())
         {
-            slot.playing.store(false);
+            slot.audioReading.store(false);
             continue;
         }
-        const int n = juce::jmin(numSamples, avail);
-        const int sCh = slot.sample.getNumChannels();
-        for (int ch = 0; ch < mCh; ++ch)
-            master.addFrom(ch, 0, slot.sample, ch % juce::jmax(1, sCh), pos, n, g);
-        const int next = pos + n;
-        slot.readPos.store(next);
-        if (next >= len)
-            slot.playing.store(false);
+
+        auto& voice = slot.voice;
+        const bool looping = slot.looping.load();
+        const auto command = slot.command.exchange(Command::none);
+        if (command == Command::stop)
+            voice = {};
+        else if (command == Command::trigger)
+        {
+            voice.active = true;
+            voice.scheduled = false;
+            if (!looping)
+                startVoice(slot, elapsedSeconds);
+        }
+
+        if (!voice.active)
+        {
+            slot.audioReading.store(false);
+            continue;
+        }
+
+        const size_t deck = index / 4;
+        const auto& clock = clocks[deck];
+        const double beatStep = clock.bpm / (60.0 * sampleRate);
+        const double interval = slot.interval.load();
+        if (!looping || !voice.wasLooping || realigned[deck]
+            || std::abs(interval - voice.interval) > 1.0e-9)
+            voice.scheduled = false;
+        voice.wasLooping = looping;
+        voice.interval = interval;
+
+        if (looping && clock.bpm > 0.0 && !voice.scheduled)
+        {
+            voice.nextBeat = std::ceil(clock.beat - 0.5 * beatStep);
+            const double nextTime = elapsedSeconds + (voice.nextBeat - clock.beat) * 60.0 / clock.bpm;
+            if ((realigned[deck] || command == Command::trigger)
+                && nextTime - voice.lastTriggerTime < 0.5 * interval * 60.0 / clock.bpm)
+                voice.nextBeat += interval;
+            voice.scheduled = true;
+        }
+
+        const double sampleStep = slot.sampleRate / sampleRate;
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const double beat = clock.beat + (double)i * beatStep;
+            if (looping && voice.scheduled && beat + 0.5 * beatStep >= voice.nextBeat)
+            {
+                startVoice(slot, elapsedSeconds + (double)i * secondsPerSample);
+                voice.nextBeat += interval;
+            }
+
+            for (int ch = 0; ch < master.getNumChannels(); ++ch)
+            {
+                float value = readSample(slot, ch, voice.position);
+                if (voice.tailSeconds > 0.0)
+                    value += readSample(slot, ch, voice.tailPosition) * (float)(voice.tailSeconds / 0.004);
+                master.addSample(ch, i, value * gain);
+            }
+
+            if (voice.position >= 0.0)
+            {
+                voice.position += sampleStep;
+                if (voice.position >= (double)slot.sample.getNumSamples())
+                    voice.position = -1.0;
+            }
+            if (voice.tailSeconds > 0.0)
+            {
+                voice.tailPosition += sampleStep;
+                voice.tailSeconds -= secondsPerSample;
+            }
+            if (!looping && voice.position < 0.0 && voice.tailSeconds <= 0.0)
+            {
+                voice.active = false;
+                break;
+            }
+        }
+        slot.audioReading.store(false);
     }
+
+    for (auto& clock : clocks)
+        clock.beat += (double)numSamples * clock.bpm / (60.0 * sampleRate);
+    elapsedSeconds += (double)numSamples * secondsPerSample;
 }

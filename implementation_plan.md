@@ -675,3 +675,432 @@ g.drawVerticalLine(42 + folderTreeWidth, 0.0f, bounds.getHeight()); // after "Mi
 1. Build Release 0 errores / 0 warnings (-j 2); auto-relaunch + pgrep.
 2. QA: arrastrar el borde del árbol → la divisoria oscura acompaña al borde en todo
    momento, sin línea fantasma en el medio.
+
+---
+
+# P85 — Bug: la onda de la bandeja muda salta en bucle (TEMPO BLEND)
+
+## Causa (diagnosticada)
+- Con TEMPO BLEND activo y ambas bandejas reproduciendo, el controlador de fase
+  (AudioEngine::processPhaseAlign) mantiene la fase seekeando SOLO la bandeja
+  inaudible (por diseño: un seek en la que suena sería audible).
+- Si la diferencia de BPM supera el rango de pitch (pitchClamped), la fase nunca
+  converge: deriva >25 ms → auto re-armado (:815) que resetea el contador de seeks
+  (:818) → seeks de re-anclaje en bucle infinito sobre la bandeja muda. Cada seek
+  es un salto visible de su onda. La bandeja audible (master) no se mueve → fluida.
+
+## Fix
+### [MODIFY] src/audio/AudioEngine.cpp — `processPhaseAlign()`
+1. Guarda en el auto re-armado: no re-armar si `masterDeck.isPitchClamped() ||
+   slaveDeck.isPitchClamped()` (alineación imposible).
+2. Guarda en el re-anclaje por seek (:861): con pitch clampeado decae a nudge
+   (≤1 %) en vez de saltar la bandeja muda en bucle.
+- Sin cambios en el camino de audio en tiempo real (mismos hilos, cero allocs).
+
+## Verificación
+1. Build Release 0 errores / 0 warnings (-j 2); auto-relaunch + pgrep.
+2. QA: dos bandejas con diferencia de BPM > rango de pitch, TEMPO BLEND ON, ambas
+   reproduciendo con el fader de un lado → la onda de la bandeja muda avanza fluida.
+3. QA: dos bandejas con BPM alcanzables → la alineación de fase sigue funcionando
+   (la muda se re-ancla puntualmente, sin bucle).
+
+---
+
+# P86 — Loop por pad en el banco de sampler
+
+## Requerimiento
+- Los samples deben poder reproducirse en bucle (ej: kick cargado como pad que
+  suene continuo). Aprobado: toggle en el menú contextual del pad, sin toggle MIDI.
+
+## Cambios
+### [MODIFY] src/audio/SamplerBank.h / .cpp
+- `SamplerSlot::looping` atómico + `setLooping()/isLooping()`.
+- `loadSlot()`: YA NO hornea el fade-out de 8 ms (un loop de kick con fade horneado
+  bombea en cada vuelta); el fade se aplica al vuelo solo en one-shots.
+  Sample nuevo arranca en one-shot; loop se resetea al descargar.
+- `process()`: al llegar al fin, si loop → envuelve a 0 y sigue (loop continuo,
+  hasta 64 vueltas por bloque); si no → comportamiento actual con fade-out de 8 ms
+  aplicado al vuelo. Ruta volumen 0 también envuelve.
+
+### [MODIFY] src/ui/SamplerPanelComponent.cpp
+- Menú del pad: ítem "Reproducir en bucle" con checkmark (toggle).
+- Pad en bucle: texto/borde esmeralda (52,211,153) y tooltip "- EN BUCLE".
+
+## Verificación
+1. Build Release 0 errores / 0 warnings (-j 2); auto-relaunch + pgrep.
+2. QA: cargar un kick → clic derecho → "Reproducir en bucle" → suena continuo sin
+   bombeo; re-disparo reinicia desde 0; STOP lo detiene; toggle off vuelve a one-shot.
+3. QA: one-shot normal conserva el fade final sin clics.
+
+---
+
+# P87 — Fix MIDI Learn: "Aprender" aprendía la acción equivocada
+
+## Diagnóstico (confirmado con el usuario)
+- Síntoma: en Ajustes → MIDI, el botón "Aprender" de la fila "Stems ON/OFF (Deck 1)"
+  no entra en modo aprender (no cambia a "Cancelar"). El monitor de actividad MIDI
+  sí recibe la tecla del controlador.
+- Causa raíz: `MidiMappingTableComponent::refreshComponentForCell` (columna 4)
+  captura el `actId` de la fila SOLO la primera vez que crea la celda
+  (`ActionButtonsCell` guarda los callbacks con el id embebido). JUCE
+  `TableListBox` RECICLA los componentes de celda al hacer scroll o al cambiar el
+  filtro de categoría / idioma: la celda visible en la fila de stems conserva el
+  callback de la acción que ocupaba esa posición antes. Resultado: "Aprender"
+  arranca el learn de otra acción (o de una fila fuera del filtro), y la fila
+  visible nunca muestra "Cancelar". Afecta a TODAS las filas que entren en
+  pantalla por scroll, no solo a stems.
+- La cadena learn→captura→persistencia→dispatch (`pad_stems_active_*` →
+  `toggleStemsMaster()`) está intacta; no se toca.
+
+## Cambios
+### [MODIFY] src/ui/MidiMappingTableComponent.cpp
+- `ActionButtonsCell`: añadir `setCallbacks(onLearn, onClear)` que reasigna los
+  dos `std::function` (los `DjButton` y su estado visual se conservan).
+- `refreshComponentForCell`: al REUTILIZAR una celda existente, llamar
+  SIEMPRE `setCallbacks` con lambdas frescas para el `actId` de la fila actual
+  (además del `updateState(isLearningThis)` ya existente).
+
+## Verificación
+1. Build Release 0 errores / 0 warnings (-j 2); auto-relaunch + pgrep.
+2. QA: Ajustes → MIDI → categoría "Stems" → "Aprender" en "Stems ON/OFF (Deck 1)"
+   → la fila pasa a "Cancelar" / "Mueve un botón..." → apretar tecla del
+   controlador → se asigna y la tecla alterna stems.
+3. QA de regresión: con la tabla en "Todas las Categorías", hacer scroll hasta
+   stems y aprender → el learn corresponde a la fila visible (no a otra).
+
+---
+
+# P88 — Cinco fixes del modo USB (biblioteca USB)
+
+## Diagnóstico
+1. **Sidebar no redimensionable**: UsbLibraryView tiene `sidebarW = 210` clavado en
+   `paint()`/`resized()`; nunca se adoptó el arrastre de P83 de la biblioteca local.
+2. **Ordenamiento inexistente**: la tabla USB nunca implementa `sortOrderChanged`;
+   los headers son clickeables pero no ordenan nada.
+3. **Scroll no se resetea**: al cambiar de carpeta/drive, `filterTracks()` no
+   reposiciona el viewport; la tabla queda donde estaba el scroll anterior.
+4. **Controladora muda en USB**: `LibraryComponent::navigateBrowser/handleBrowseClick/
+   loadSelectedTrack` solo rutean Local y YouTube (`LibraryMode::USB` cae al default
+   que navega la tabla local OCULTA). La vista USB no expone selección/carga por MIDI.
+5. **Botones Cargar con filas recicladas**: `UsbLibraryView::refreshComponentForCell`
+   captura `rowNumber` solo al CREAR la celda (mismo defecto que P87); al hacer
+   scroll el botón dispara con un índice viejo (fuera de rango → silencio, en
+   rango → pista equivocada). El mismo patrón está en la columna CARGAR (10) de la
+   biblioteca local. La protección Load Lock (P7, diálogo si la bandeja suena) es
+   correcta y se conserva: local y USB quedan idénticas.
+
+## Cambios
+### [MODIFY] src/ui/UsbLibraryView.h / .cpp
+- Miembro `usbSidebarWidth` (default 210, límites 140–420, persistido como
+  `library.usbSidebarWidth` en settings.json igual que P83); divisor arrastrable
+  en `mouseDrag`/`mouseDown`; `paint()`/`resized()` usan el miembro.
+- `sortOrderChanged(newSortColumnId, forwards)` + `applySorting()` sobre
+  `filteredUsbTracks`: Título/Artista `compareNatural`, BPM y Duración numéricos,
+  Key por orden Camelot (igual criterio que la biblioteca local).
+- Reset de scroll a la fila 0 al cambiar carpeta (`selectFolder`) y drive
+  (`selectDrive`): `table.getViewport()->setViewPosition(0, 0)` tras
+  `filterTracks()`.
+- Soporte MIDI: `navigateTracks(delta)` (mueve selección en la tabla USB),
+  `selectFolderByIndex(i)` (recorre "Todas las pistas" + carpetas), y
+  `loadSelectedToDeck(deckIndex)` (carga la fila seleccionada).
+- Fix celdas recicladas: `UsbLoadButtonsComponent::setCallbacks()` + reasignación
+  con `rowNumber` actual en cada `refreshComponentForCell` (patrón P87).
+
+### [MODIFY] src/ui/LibraryComponent.cpp
+- `navigateBrowser/handleBrowseClick/loadSelectedTrack`: branch
+  `currentMode == LibraryMode::USB && usbView != nullptr` que delega en la vista
+  USB (misma lógica de foco carpeta↔tabla que Local/YouTube).
+- Columna 10 (CARGAR) local: mismo fix de callbacks reasignados por refresh.
+
+## Verificación
+1. Build Release 0 errores / 0 warnings (-j 2); auto-relaunch + pgrep.
+2. QA USB: arrastrar el borde del sidebar (ancho persiste al reiniciar); clic en
+   headers Título/Artista/BPM/Key/Duración ordena asc/desc; cambiar de carpeta
+   deja la tabla arriba; perilla del controlador navega filas, push alterna
+   carpeta/tabla, load d1/d2 carga la pista seleccionada; botones 1/2 de fila
+   cargan la pista correcta tras scroll, con y sin bandejas reproduciendo.
+
+---
+
+# P89 — Nombres truncados en el sidebar USB al expandirlo
+
+## Diagnóstico
+En `UsbLibraryView::refreshDrives` los botones tienen ancho FIJO (unidades 196 px,
+carpetas 182 px) sin importar `usbSidebarWidth`: al agrandar el sidebar (P88) el
+espacio extra queda vacío y los nombres largos ("Axel ssd / DJ / PACK VERANO DJ 202/")
+siguen cortos con elipsis. Además los botones no tienen tooltip con el nombre completo.
+
+## Cambios
+### [MODIFY] src/ui/UsbLibraryView.h / .cpp
+- Nuevo `layoutSidebarButtons()`: recalcula posiciones/anchos de `driveButtons` y
+  `folderButtons` según `usbSidebarWidth` (unidades: ancho-14; carpetas: ancho-28,
+  misma indentación actual). Llamado desde `resized()` (sigue al arrastre del grip
+  en vivo) y al final de `refreshDrives()`.
+- Tooltips con el nombre completo en unidades y carpetas.
+
+## Verificación
+1. Build Release 0 errores / 0 warnings (-j 2); auto-relaunch + pgrep.
+2. QA: expandir el sidebar → los nombres ocupan el nuevo ancho; tooltip muestra
+   la ruta completa; achicar también reacomoda.
+
+---
+
+# P90 — Sidebar USB: etiquetas sin prefijo del disco + árbol jerárquico (estilo Finder lista)
+
+## Diagnóstico
+- El prefijo "Axel ssd / ..." en cada carpeta viene de
+  `AsyncFolderScanner::processAudioFile` (AsyncFolderScanner.cpp:141-159):
+  `folder = baseFolderTag + " / " + subrutaRelativa`, donde `baseFolderTag` es el
+  nombre de la raíz escaneada (el disco). El nombre del disco ya se muestra en el
+  botón de unidad del sidebar → redundante en cada carpeta.
+- `availableFolders` es una lista PLANA de strings `folder` completos; el sidebar
+  los pinta todos al mismo nivel de indentación (x=18). No hay expandir/contraer.
+- `TrackItem.folder` contiene la ruta relativa completa bajo la raíz escaneada,
+  separada por " / " → se puede partir en componentes y construir un árbol real.
+- Decisión del usuario (Paso 1): al seleccionar una carpeta se muestran sus pistas
+  Y las de todas sus subcarpetas (acumulativo).
+
+## Diseño
+- El string `folder` completo (con prefijo del disco) queda como CLAVE canónica:
+  lo usan `filterTracks`, `knownUsbPaths`-dedup, búsqueda y `TrackItem` sin cambios.
+- Nuevo modelo en la vista USB: árbol de nodos derivado de `availableFolders`,
+  etiqueta visible = ÚLTIMO componente del path (sin el prefijo del disco).
+  Se recalcula al vuelo mientras llegan batches del escáner (onTracksDiscovered ya
+  dispara refreshDrives vía filterTracks → se reconstruye el árbol barato).
+- Nodos intermedios se crean aunque no tengan pistas directas (p.ej. "DJ" con solo
+  subcarpetas dentro).
+- Selección acumulativa: carpeta seleccionada ⇒ tabla incluye `t.folder == nodo` OR
+  `t.folder.startsWith(nodo + " / ")`. "Todas las pistas" sigue mostrando todo.
+- Chevrons: LucideIcons ya tiene ChevronRight (contraída) / ChevronDown (expandida).
+- Estados de expansión se conservan entre refreshes del escáner (la reconstrucción
+  del árbol reutiliza `expandedPaths` por ruta completa).
+
+## Cambios
+### [MODIFY] src/ui/UsbLibraryView.h
+- `struct UsbFolderNode { juce::String fullPath; juce::String label; int depth;
+  bool hasChildren; bool expanded; }` + `std::vector<UsbFolderNode> folderNodes;`
+  (lista plana en orden DFS de nodos VISIBLES, lista para render) y
+  `std::unordered_set<juce::String> expandedPaths;`.
+- Métodos nuevos: `rebuildFolderTree()`, `visibleNodeCount()` y acceso interno;
+  `layoutSidebarButtons()` pasa a posicionar filas del árbol con indent por depth.
+
+### [MODIFY] src/ui/UsbLibraryView.cpp
+- `rebuildFolderTree()`: parte cada `folder` de `availableFolders` en componentes
+  (quitando el prefijo `nombreDelDisco / ` del drive seleccionado), arma nodos
+  intermedios, aplica `expandedPaths` y produce la lista plana visible.
+- `refreshDrives()`: reemplaza el bucle plano de `availableFolders` por render de
+  `folderNodes`: por cada fila un botón-carpeta (icono Folder, label sin prefijo,
+  indent 18 + depth*16) y si `hasChildren` un mini-boton chevron (12 px) a la
+  izquierda que alterna expand/collapse (`expandedPaths` insert/erase +
+  rebuildFolderTree + layout). Tooltip conserva la ruta COMPLETA (P89).
+- `layoutSidebarButtons()`: recorre `folderNodes` visibles (indent por depth,
+  chevron dentro de la fila) en vez de `folderButtons` plano.
+- `filterTracks()`: matching acumulativo (`t.folder == selectedFolderName ||
+  t.folder.startsWith(selectedFolderName + " / ")`); header conserva la ruta
+  completa seleccionada.
+- MIDI (P88): `browseNavigate`/`browsePush` operan sobre `folderNodes` visibles
+  (índice 0 = "Todas las pistas", i+1 = folderNodes[i-1] en orden visible); push
+  selecciona la carpeta apuntada. El conteo deja de usar `availableFolders.size()`.
+- Chevrons no interfieren con navegación MIDI: push sobre carpeta con hijos NO
+  expande (solo mouse), el foco/índice es sobre las filas visibles.
+
+## Verificación
+1. Build Release 0 errores / 0 warnings (-j 2); auto-relaunch + pgrep.
+2. QA: sidebar muestra árbol jerárquico — "Axel ssd / DJ /PACK VERANO DJ 202/" se
+   ve como "PACK VERANO DJ 202" dentro de "DJ", con chevron y subniveles colapsados.
+   Expandir/contraer funciona por clic en el chevron; los estados persisten
+   mientras el escáner sigue encontrando pistas.
+3. QA: seleccionar carpeta padre muestra sus pistas + las de subcarpetas;
+   seleccionar una hoja muestra solo sus pistas; "Todas las pistas" todo el disco.
+4. QA MIDI: perilla navega por las filas VISIBLES del árbol (profundidades
+   incluidas), push selecciona carpeta, load d1/d2 carga pista.
+5. Regresión: búsqueda por texto sigue funcionando, orden por columnas intacto,
+   scroll resetea al cambiar carpeta, unidades manuales (custom) también arman árbol.
+
+---
+
+# P91 — Panel de Automix disponible también en modo USB
+
+## Diagnóstico
+- `LibraryComponent::setLibraryMode` oculta el panel Automix (header, Comenzar,
+  Inteligente, vaciar, título COLA, AutomixQueueView) fuera de Local
+  (`setVisible(isLocal)`), y `resized()` en modo USB le entrega TODO el ancho a
+  `usbView` con return temprano — el panel derecho (250 px) desaparece.
+- El arrastre desde la tabla USB ya produce el mismo formato que el local (rutas
+  separadas por "\\n") y `handleAutomixDropTracks` tiene fallback que construye
+  TrackItem desde cualquier archivo local válido leyendo metadata real → el
+  drag&drop funciona apenas el panel sea visible; solo falta que busque primero en
+  las pistas USB escaneadas para conservar BPM/Key/duración ya analizados.
+- El motor de automix carga por archivo (onLoadTrack), compatible con rutas USB.
+
+## Cambios
+### [MODIFY] src/ui/LibraryComponent.h
+- Helper privado `bool automixPanelVisible() const` (Local o USB).
+- Método privado `void layoutAutomixPanel(juce::Rectangle<int> panelArea)`.
+
+### [MODIFY] src/ui/LibraryComponent.cpp
+- `setLibraryMode`: visibilidad de los 6 widgets del panel con
+  `automixPanelVisible()` en lugar de `isLocal`.
+- `resized()`: extraer el layout del panel (líneas del bloque 3) a
+  `layoutAutomixPanel()`; en Local se pasa `area.removeFromRight(250)` como hoy y
+  en USB se reserva el mismo 250 px derecho antes de dar el resto a `usbView`.
+- `handleAutomixDropTracks`: paso previo al fallback — buscar el path en
+  `usbView->getAllTracks()` para conservar metadata escaneada (BPM/Key/duración).
+- `clearQueueBtn.setVisible(...)` en todos los call sites (add/clear/update):
+  gate con `automixPanelVisible()` para que nunca flote en modos YT/AI/SC.
+
+## Verificación
+1. Build Release 0 errores / 0 warnings (-j 2); auto-relaunch + pgrep.
+2. QA: entrar al modo USB → panel Automix visible a la derecha (Comenzar,
+   Inteligente, COLA); arrastrar pista USB a la cola → entra con metadata
+   (BPM/Key correctos); Comenzar Automix mezcla pistas USB; vaciar cola funciona.
+3. QA de regresión: modo Local intacto; YT/AI/SoundCloud siguen SIN panel (sin
+   botones flotantes); navegación MIDI USB (P88) sigue operativa con el ancho
+   reducido de la tabla.
+
+---
+
+# P92 — Panel Automix: borde izquierdo arrastrable + pestaña ocultar/mostrar
+
+## Decisiones del usuario (Paso 1)
+- Pestaña toggle con chevron + borde arrastrable para ajustar el ancho.
+- Al ocultar queda una pestaña angosta visible para volver a mostrarlo.
+- Aplica en Local y USB (el panel existe en ambos).
+
+## Diseño
+- `automixPanelWidth` (default 250, límites 180–420) y `automixPanelHidden`
+  (default false), persistidos en settings.json como
+  `library.automixPanelWidth` / `library.automixPanelHidden` (mismo patrón P83).
+- Grip del borde izquierdo del panel (patrón TreeEdgeGrip/EdgeGrip): arrastre
+  redimensiona el panel en vivo; si el arrastre pasa el mínimo (<160) colapsa y
+  oculta; al soltar persiste ancho + estado.
+- Pestaña de 20 px con chevron (DjButton): panel visible → chevron ">" (clic
+  oculta); oculto → pestaña al borde derecho con chevron "<" (clic muestra).
+- Widgets del panel centralizados: `updateAutomixPanelWidgets()` reemplaza los
+  `clearQueueBtn.setVisible(...)` dispersos (add/clear/delete/running/etc.) y
+  considera modo (Local/USB) + estado oculto + cola vacía.
+
+## Cambios
+### [MODIFY] src/ui/LibraryComponent.h
+- Clase anidada `AutomixEdgeGrip` (copia del patrón EdgeGrip), miembros
+  `automixEdgeGrip`, `automixToggleBtn`, `automixPanelWidth`, `automixPanelHidden`,
+  métodos `updateAutomixPanelWidgets()`, `toggleAutomixPanel()`,
+  `saveAutomixPanelSetting()`.
+
+### [MODIFY] src/ui/LibraryComponent.cpp
+- Helpers settings (lectura/escritura de las dos propiedades nuevas).
+- Constructor: leer settings, armar grip (drag) y pestaña (toggle), addAndMakeVisible.
+- `resized()`: panel = `automixPanelHidden ? 0 : automixPanelWidth` en Local y USB;
+  grip/pestaña posicionados en el borde; pestaña al borde derecho si oculto;
+  `automixDropArea` vacío cuando oculto.
+- `paint()`: línea vertical derecha usa el ancho real del panel (no 250 fijo) y no
+  se dibuja si el panel está oculto.
+- `itemDropped`: zona de drop solo si panel visible y no oculto (ancho real).
+- `setLibraryMode` y métodos de cola: delegar visibilidad a
+  `updateAutomixPanelWidgets()`.
+
+## Verificación
+1. Build Release 0 errores / 0 warnings (-j 2); auto-relaunch + pgrep.
+2. QA Local y USB: pestaña oculta/muestra el panel; grip ajusta el ancho en vivo y
+   persiste al reiniciar; arrastrar al mínimo oculta; drop zone solo con panel visible.
+3. QA de regresión: Local sin cambios visibles; USB mantiene tabla + árbol (P88–P91);
+   cola/vaciar/comenzar siguen operativos; YT/AI/SC sin panel ni pestaña.
+
+---
+
+# P93 — Loop de golpes del sampler sincronizado con las bandejas
+
+```yaml
+request_feedback: true
+user_facing: true
+status: implemented_offline_verified_native_qa_pending
+```
+
+## Objetivo y decisiones confirmadas (2026-12-03)
+- Sincronizar golpes sueltos (kick, clap, hi-hat), no estirar loops completos.
+- Pads 1–4 toman tempo de la bandeja 1; pads 5–8, de la bandeja 2.
+- Intervalo de repetición elegible por pad.
+- Al pausar la bandeja, el sampler continúa al último BPM válido; al reanudar,
+  vuelve a alinearse con la canción.
+- C++20 / JUCE 8: conservar el timbre y la velocidad original de cada golpe;
+  sincronizar los disparos, no remuestrear ni aplicar time-stretch.
+
+## Comportamiento propuesto para aprobación
+- El modo «Reproducir en bucle» pasa a ser «Loop sincronizado»; desactivado,
+  el pad mantiene el disparo único inmediato actual, también desde MIDI.
+- Menú contextual por pad: intervalo de 1/2, 1, 2 o 4 beats; predeterminado 1.
+  A 120 BPM, un kick a 1 beat se dispara cada 500 ms; a 1/2 beat, cada 250 ms.
+- Con la bandeja reproduciendo, el primer golpe espera al siguiente beat de su
+  grid. Los siguientes se separan por el intervalo elegido. No se promete detectar
+  el primer tiempo del compás: 4 beats es un intervalo, no detección de compases.
+- Cambios de tempo se siguen en vivo. Pausar no detiene ni congela el reloj del
+  sampler; reanudar o saltar en la canción realinea en una frontera musical sin
+  producir dobles golpes. Cambiar el intervalo entra en la siguiente frontera.
+- Si la bandeja todavía no proporcionó un BPM válido, el loop queda en espera
+  hasta tenerlo, con indicación visible; no inventar un tempo. Si ya lo proporcionó,
+  conservarlo cuando se pause o descargue la pista.
+- Cada golpe se reproduce una vez, con silencio hasta el próximo disparo si es
+  corto. Si dura más que el intervalo, el nuevo golpe sustituye al anterior con
+  transición breve anticlic, sin acumular voces indefinidamente.
+- STOP cancela también disparos pendientes; desactivar loop deja terminar el
+  golpe actual sin agendar otro. Recargar/descargar limpia el estado del pad.
+- La asignación a bandeja es SOLO de reloj: el audio continúa al master
+  post-crossfader como hoy, sin modificar EQ, faders ni rutas de salida.
+- Sin persistencia de pads, nuevos mapeos MIDI, secuenciador ni loops completos.
+
+## Cambios propuestos
+### [MODIFY] src/audio/SamplerBank.h / .cpp
+- Configuración atómica de intervalo por pad y solicitudes de disparo/parada;
+  el hilo de audio es dueño de cursores y estado de programación de golpes.
+- Dos relojes musicales, uno por bandeja, y estado fijo por pad para cuantización
+  y transición anticlic. Mantener el reloj al último tempo durante la pausa.
+- Recibir contexto de transporte por bloque (tempo, posición musical y validez).
+  Agendar eventos dentro del bloque con precisión de muestra y acumulación
+  fraccional para evitar deriva a BPM no enteros; no usar timers de UI.
+- No repetir por longitud de archivo en modo sincronizado. Procesar de forma
+  coherente silencio entre golpes, volumen cero, muestras cortas y STOP.
+- Cero asignaciones dinámicas, esperas o locks nuevos en el callback; memoria
+  necesaria preparada fuera del hilo de audio.
+
+### [MODIFY] src/audio/AudioEngine.h / .cpp
+- Conservar el último serial de seek consumido por el sampler para detectar
+  también saltos pequeños aplicados dentro del render del bloque.
+- Capturar contexto de ambas bandejas correspondiente al inicio del bloque de
+  audio y entregarlo al sampler. No usar la fase final del bloque como inicial.
+- Derivar tempo/fase del transporte real y del grid existentes; comprobar pitch,
+  pitch bend y Key Lock para no confundir BPM nominal con avance de reproducción.
+- Mantener ubicación de mezcla del sampler, grabación y demás DSP intactos.
+
+### [MODIFY] src/ui/SamplerPanelComponent.h / .cpp
+- Reutilizar menú contextual y DjButton: toggle «Loop sincronizado» y submenú
+  de intervalo, con traducciones ES/EN y selección marcada.
+- Indicar bandeja e intervalo en el pad/tooltip sin rediseñar el panel;
+  mostrar espera si falta tempo y actualizar el indicador al obtenerlo.
+- Conservar carga, volumen, STOP y disparo desde mouse/MIDI existentes.
+
+### [MODIFY] walkthrough.md
+- Tras implementar y verificar, registrar resultados reales y limitaciones,
+  sin sobrescribir el trabajo local previo de P86–P92.
+
+## Verificación prevista
+1. Prueba offline con impulsos sintéticos: pads 1 y 5 siguen relojes distintos
+   (120/90 BPM); comprobar intervalos 1/2, 1, 2 y 4 beats, primer golpe cuantizado
+   y BPM fraccionales durante varios minutos sin deriva acumulativa.
+2. Probar varios tamaños de bloque y tasas de 44,1/48 kHz; silencio/volumen cero,
+   samples más cortos y más largos que el intervalo, cambio de tempo/intervalo,
+   pausa prolongada, reanudación, seek, BPM desconocido y descarga de bandeja.
+3. Regresión: one-shot inmediato, MIDI, retrigger, STOP sin disparos residuales,
+   toggle off, recarga de pad y mezcla/grabación post-crossfader intactas.
+4. Compilar con `cmake --build build`; objetivo 0 errores y 0 warnings. Informar
+   por separado cualquier warning preexistente, sin declararlo inexistente.
+5. Tras build correcto, relanzar la app según AGENTS.md y verificar el proceso.
+6. QA en la aplicación nativa: cargar un kick, seleccionar loop a 1 beat en pad 1,
+   reproducir bandeja 1 a 120 BPM, comprobar alineación, cambiar pitch, pausar y
+   reanudar. Repetir pad 5 con otro tempo; comprobar menú, intervalos y STOP.
+   Distinguir mediciones offline de comprobación auditiva; indicar expresamente
+   cualquier prueba de interfaz/audio que no se haya podido realizar.
+
+## Autorización
+Aprobado explícitamente por el usuario en el chat con «procede» el 2026-12-03.
+Build local configurado en Release: relanzar el bundle Release recién compilado,
+no el bundle Debug de las instrucciones genéricas.

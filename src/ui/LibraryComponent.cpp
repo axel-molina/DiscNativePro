@@ -54,6 +54,52 @@ namespace
         file.replaceWithText(juce::JSON::toString(json));
     }
 
+    // P92: ancho y visibilidad del panel Automix persistidos en settings.json.
+    constexpr const char* automixPanelWidthProperty = "library.automixPanelWidth";
+    constexpr const char* automixPanelHiddenProperty = "library.automixPanelHidden";
+
+    int readAutomixPanelWidthSetting()
+    {
+        auto file = AudioEngine::getSettingsFile();
+        if (!file.existsAsFile())
+            return 250;
+
+        auto json = juce::JSON::parse(file);
+        if (!json.isObject() || !json.hasProperty(automixPanelWidthProperty))
+            return 250;
+
+        return juce::jlimit(180, 420, (int) (double) json[automixPanelWidthProperty]);
+    }
+
+    bool readAutomixPanelHiddenSetting()
+    {
+        auto file = AudioEngine::getSettingsFile();
+        if (!file.existsAsFile())
+            return false;
+
+        auto json = juce::JSON::parse(file);
+        return json.isObject() && json.hasProperty(automixPanelHiddenProperty)
+               && (int) json[automixPanelHiddenProperty] != 0;
+    }
+
+    void writeAutomixPanelSetting(int width, bool hidden)
+    {
+        auto file = AudioEngine::getSettingsFile();
+        juce::var json;
+        if (file.existsAsFile())
+            json = juce::JSON::parse(file);
+        if (!json.isObject())
+            json = juce::var(new juce::DynamicObject());
+
+        if (auto* obj = json.getDynamicObject())
+        {
+            obj->setProperty(automixPanelWidthProperty, (double) width);
+            obj->setProperty(automixPanelHiddenProperty, hidden ? 1.0 : 0.0);
+        }
+
+        file.replaceWithText(juce::JSON::toString(json));
+    }
+
     juce::String formatDuration(double seconds)
     {
         if (seconds <= 0.0)
@@ -94,6 +140,10 @@ namespace
             area.removeFromLeft(2);
             btn2.setBounds(area.removeFromLeft(30).reduced(1, 1));
         }
+
+        // P88: las celdas de TableListBox se reciclan al hacer scroll/ordenar;
+        // el callback se reasigna en cada refresh con la fila ACTUAL.
+        void setCallbacks(std::function<void(int)> cb) { onDeckLoad = std::move(cb); }
 
     private:
         juce::TextButton btn1;
@@ -1210,7 +1260,6 @@ LibraryComponent::LibraryComponent(juce::AudioFormatManager& fm)
         if (!automixRunning)
             clearAutomixQueue();
     };
-    clearQueueBtn.setVisible(false);
     addAndMakeVisible(clearQueueBtn);
 
     queueTitle.setText(juce::String::fromUTF8("COLA DE REPRODUCCIÓN"), juce::dontSendNotification);
@@ -1220,6 +1269,53 @@ LibraryComponent::LibraryComponent(juce::AudioFormatManager& fm)
 
     automixQueueView = std::make_unique<AutomixQueueView>(*this);
     addAndMakeVisible(*automixQueueView);
+
+    // P92: grip + pestaña del panel Automix (ocultar/mostrar y ancho persistente)
+    automixPanelWidth = readAutomixPanelWidthSetting();
+    automixPanelHidden = readAutomixPanelHiddenSetting();
+    automixEdgeGrip.onMouseDown = [this](const juce::MouseEvent& e) {
+        automixDragStartWidth = automixPanelWidth;
+        automixDragStartX = e.getScreenX();
+    };
+    automixEdgeGrip.onMouseDrag = [this](const juce::MouseEvent& e) {
+        // El panel está a la derecha: arrastrar hacia la izquierda lo ensancha.
+        const int desired = automixDragStartWidth - (e.getScreenX() - automixDragStartX);
+        if (desired <= 150)
+        {
+            if (!automixPanelHidden)
+            {
+                automixPanelHidden = true;
+                updateAutomixPanelWidgets();
+                resized();
+            }
+            return;
+        }
+        if (automixPanelHidden)
+        {
+            automixPanelHidden = false;
+            updateAutomixPanelWidgets();
+        }
+        const int newWidth = juce::jlimit(180, 420, desired);
+        if (newWidth != automixPanelWidth)
+        {
+            automixPanelWidth = newWidth;
+            resized();
+        }
+    };
+    automixEdgeGrip.onMouseUp = [this](const juce::MouseEvent&) {
+        saveAutomixPanelSetting();
+    };
+    addAndMakeVisible(automixEdgeGrip);
+
+    automixToggleBtn.setCornerRadius(3.0f);
+    automixToggleBtn.setCustomColours(juce::Colour::fromRGB(22, 25, 34),
+                                      juce::Colour::fromRGB(142, 149, 165),
+                                      juce::Colour::fromRGB(142, 149, 165),
+                                      juce::Colour::fromRGB(38, 43, 56));
+    automixToggleBtn.onClick = [this]() { toggleAutomixPanel(); };
+    automixToggleBtn.setTooltip(LanguageManager::trUtf8("Oculta o muestra el panel Automix",
+                                                        "Hide or show the Automix panel"));
+    addAndMakeVisible(automixToggleBtn);
 
     setWantsKeyboardFocus(true);
 
@@ -1775,13 +1871,9 @@ void LibraryComponent::setLibraryMode(LibraryMode mode)
     searchBox.setVisible(isLocal);
     addBtn.setVisible(isLocal);
     table.setVisible(isLocal);
-    automixHeader.setVisible(isLocal);
-    startAutomixBtn.setVisible(isLocal);
-    smartAutomixBtn.setVisible(isLocal);
-    clearQueueBtn.setVisible(isLocal && !automixQueue.empty());
-    queueTitle.setVisible(isLocal);
-    if (automixQueueView != nullptr)
-        automixQueueView->setVisible(isLocal);
+    // P91: el panel Automix está disponible en Local y USB (P92: visibilidad
+    // centralizada, incluye el estado oculto y la pestaña).
+    updateAutomixPanelWidgets();
 
     updateDownloadsEmptyState();
 
@@ -2199,14 +2291,15 @@ juce::Component* LibraryComponent::refreshComponentForCell(int rowNumber, int co
     {
         auto* comp = static_cast<LoadButtonsComponent*>(existingComponentToUpdate);
         if (comp == nullptr)
-        {
-            comp = new LoadButtonsComponent([this, rowNumber](int deckIndex) {
-                if (rowNumber >= 0 && rowNumber < (int)filteredTracks.size() && onLoadTrack)
-                {
-                    onLoadTrack(deckIndex, filteredTracks[static_cast<size_t>(rowNumber)].file);
-                }
-            });
-        }
+            comp = new LoadButtonsComponent({});
+
+        // P88: reasignar el callback con la fila ACTUAL (celdas recicladas).
+        comp->setCallbacks([this, rowNumber](int deckIndex) {
+            if (rowNumber >= 0 && rowNumber < (int)filteredTracks.size() && onLoadTrack)
+            {
+                onLoadTrack(deckIndex, filteredTracks[static_cast<size_t>(rowNumber)].file);
+            }
+        });
         return comp;
     }
 
@@ -2510,7 +2603,82 @@ void LibraryComponent::paint(juce::Graphics& g)
     }
 
     g.drawVerticalLine(42 + folderTreeWidth, 0.0f, bounds.getHeight()); // after "Mis Archivos" sidebar (P83: sigue al ancho arrastrable)
-    g.drawVerticalLine(getWidth() - 250, 0.0f, bounds.getHeight()); // before Automix panel
+    // P92: divisoria del panel Automix sigue su ancho real (no se dibuja oculto).
+    if (!automixPanelHidden)
+        g.drawVerticalLine(getWidth() - automixPanelWidth, 0.0f, bounds.getHeight()); // before Automix panel
+}
+
+// P91: layout compartido del panel Automix (usado por Local y USB).
+void LibraryComponent::layoutAutomixPanel(juce::Rectangle<int> panelArea)
+{
+    auto automixArea = panelArea.reduced(8, 8);
+    automixHeader.setBounds(automixArea.removeFromTop(22));
+    automixArea.removeFromTop(4);
+    startAutomixBtn.setBounds(automixArea.removeFromTop(26).reduced(2, 0));
+    automixArea.removeFromTop(6);
+    smartAutomixBtn.setBounds(automixArea.removeFromTop(26).reduced(2, 0));
+    automixArea.removeFromTop(8);
+    auto queueRow = automixArea.removeFromTop(18);
+    if (clearQueueBtn.isVisible())
+    {
+        queueTitle.setBounds(queueRow.removeFromLeft(queueRow.getWidth() - 22));
+        clearQueueBtn.setBounds(queueRow.reduced(2, 0));
+    }
+    else
+    {
+        queueTitle.setBounds(queueRow);
+    }
+    automixArea.removeFromTop(6);
+    automixDropArea = automixArea.toFloat();
+    if (automixQueueView != nullptr)
+        automixQueueView->setBounds(automixArea);
+}
+
+// P92: visibilidad centralizada de los widgets del panel Automix (incluye el
+// estado oculto y el icono de la pestaña).
+void LibraryComponent::updateAutomixPanelWidgets()
+{
+    const bool show = automixPanelVisible() && !automixPanelHidden;
+    automixHeader.setVisible(show);
+    startAutomixBtn.setVisible(show);
+    smartAutomixBtn.setVisible(show);
+    queueTitle.setVisible(show);
+    clearQueueBtn.setVisible(show && !automixQueue.empty() && !automixRunning);
+    if (automixQueueView != nullptr)
+        automixQueueView->setVisible(show);
+
+    automixToggleBtn.setVisible(automixPanelVisible());
+    automixToggleBtn.setIcon(automixPanelHidden ? LucideIcons::IconType::ChevronLeft
+                                                : LucideIcons::IconType::ChevronRight, 12.0f);
+    automixEdgeGrip.setVisible(automixPanelVisible());
+    repaint();
+}
+
+// P92: oculta o muestra el panel Automix con la pestaña.
+void LibraryComponent::toggleAutomixPanel()
+{
+    automixPanelHidden = !automixPanelHidden;
+    updateAutomixPanelWidgets();
+    resized();
+    saveAutomixPanelSetting();
+}
+
+void LibraryComponent::saveAutomixPanelSetting()
+{
+    writeAutomixPanelSetting(automixPanelWidth, automixPanelHidden);
+}
+
+// P92: grip y pestaña en el borde izquierdo del panel Automix. `contentArea` es
+// el área restante tras quitar el panel: su borde derecho es el borde del panel
+// (con el panel oculto, el borde derecho del componente).
+void LibraryComponent::placeAutomixEdge(const juce::Rectangle<int>& contentArea)
+{
+    if (!automixPanelVisible())
+        return;
+
+    const int edgeX = contentArea.getRight();
+    automixEdgeGrip.setBounds(edgeX - 2, contentArea.getY(), 5, contentArea.getHeight());
+    automixToggleBtn.setBounds(edgeX - 8, contentArea.getCentreY() - 24, 16, 48);
 }
 
 void LibraryComponent::resized()
@@ -2533,8 +2701,13 @@ void LibraryComponent::resized()
 
     if (currentMode == LibraryMode::USB)
     {
+        // P91/P92: panel Automix a la derecha, con ancho arrastrable y ocultable.
+        const int automixW = automixPanelHidden ? 0 : automixPanelWidth;
+        auto automixPanel = area.removeFromRight(automixW);
         if (usbView != nullptr)
             usbView->setBounds(area);
+        layoutAutomixPanel(automixPanel);
+        placeAutomixEdge(area);
         return;
     }
 
@@ -2565,28 +2738,13 @@ void LibraryComponent::resized()
     treeEdgeGrip.setVisible(true);
     treeEdgeGrip.setBounds(sidebarArea.getRight() - 2, sidebarArea.getY(), 5, sidebarArea.getHeight());
 
-    // 3. Right Automix Panel (250px)
-    auto automixArea = area.removeFromRight(250).reduced(8, 8);
-    automixHeader.setBounds(automixArea.removeFromTop(22));
-    automixArea.removeFromTop(4);
-    startAutomixBtn.setBounds(automixArea.removeFromTop(26).reduced(2, 0));
-    automixArea.removeFromTop(6);
-    smartAutomixBtn.setBounds(automixArea.removeFromTop(26).reduced(2, 0));
-    automixArea.removeFromTop(8);
-    auto queueRow = automixArea.removeFromTop(18);
-    if (clearQueueBtn.isVisible())
+    // 3. Right Automix Panel (250px por defecto; P92: ancho arrastrable y ocultable)
     {
-        queueTitle.setBounds(queueRow.removeFromLeft(queueRow.getWidth() - 22));
-        clearQueueBtn.setBounds(queueRow.reduced(2, 0));
+        const int automixW = automixPanelHidden ? 0 : automixPanelWidth;
+        auto automixPanel = area.removeFromRight(automixW);
+        layoutAutomixPanel(automixPanel);
+        placeAutomixEdge(area);
     }
-    else
-    {
-        queueTitle.setBounds(queueRow);
-    }
-    automixArea.removeFromTop(6);
-    automixDropArea = automixArea.toFloat();
-    if (automixQueueView != nullptr)
-        automixQueueView->setBounds(automixArea);
 
     // 4. Center Track Table Area (remaining width)
     auto centerArea = area.reduced(8, 6);
@@ -2685,7 +2843,10 @@ void LibraryComponent::itemDropped(const SourceDetails& dragSourceDetails)
     automixDropHover = false;
 
     // Check if the drop happened over the Automix drop zone or panel
-    if (automixDropArea.contains(dragSourceDetails.localPosition.toFloat()) || dragSourceDetails.localPosition.x >= getWidth() - 250)
+    // (P92: solo si el panel está visible; su borde sigue el ancho real)
+    if ((automixPanelVisible() && !automixPanelHidden
+         && (automixDropArea.contains(dragSourceDetails.localPosition.toFloat())
+             || dragSourceDetails.localPosition.x >= getWidth() - automixPanelWidth)))
     {
         handleAutomixDropTracks(dragSourceDetails.description.toString());
     }
@@ -2761,6 +2922,20 @@ void LibraryComponent::handleAutomixDropTracks(const juce::String& description)
                 }
             }
         }
+        // 2.5 P91: pistas USB escaneadas — conserva BPM/Key/duración ya analizados
+        if (!found && usbView != nullptr)
+        {
+            for (const auto& track : usbView->getAllTracks())
+            {
+                if (track.file.getFullPathName() == trimmed || track.file == juce::File(trimmed))
+                {
+                    if (track.duration <= 0.0 || track.duration >= 60.0)
+                        tracksToAdd.push_back(track);
+                    found = true;
+                    break;
+                }
+            }
+        }
         // 3. Fallback: if it's a valid local file dropped
         if (!found)
         {
@@ -2825,7 +3000,7 @@ void LibraryComponent::addToAutomixQueue(const std::vector<TrackItem>& tracks)
     for (const auto& t : tracks)
         automixQueue.push_back(t);
 
-    clearQueueBtn.setVisible(true);
+    updateAutomixPanelWidgets();
 
     if (!automixRunning)
     {
@@ -2848,7 +3023,7 @@ void LibraryComponent::clearAutomixQueue()
 {
     automixQueue.clear();
     automixPlayingIndex = -1;
-    clearQueueBtn.setVisible(false);
+    updateAutomixPanelWidgets();
 
     startAutomixBtn.setCustomColours(juce::Colour::fromRGB(22, 25, 34),
                                      juce::Colour::fromRGB(142, 149, 165),
@@ -2868,7 +3043,7 @@ void LibraryComponent::setAutomixQueue(const std::vector<TrackItem>& tracks)
 {
     // Reemplazo total (compone clear + add para reutilizar sus estados UI)
     automixQueue.clear();
-    clearQueueBtn.setVisible(false);
+    updateAutomixPanelWidgets();
     addToAutomixQueue(tracks);
 }
 
@@ -2890,7 +3065,7 @@ void LibraryComponent::deleteTrackFromAutomixQueue(int index)
     if (onAutomixQueueChanged)
         onAutomixQueueChanged(automixQueue);
 
-    clearQueueBtn.setVisible(!automixQueue.empty());
+    updateAutomixPanelWidgets();
     if (automixQueue.empty())
     {
         queueTitle.setText(LanguageManager::trUtf8("COLA DE REPRODUCCIÓN", "PLAYBACK QUEUE"), juce::dontSendNotification);
@@ -2967,13 +3142,13 @@ void LibraryComponent::setAutomixRunning(bool running)
                                          juce::Colour::fromRGB(252, 165, 165),
                                          juce::Colour::fromRGB(252, 165, 165),
                                          juce::Colour::fromRGB(220, 38, 38).withAlpha(0.4f));
-        clearQueueBtn.setVisible(false);
+        updateAutomixPanelWidgets();
     }
     else
     {
         startAutomixBtn.setText(LanguageManager::trUtf8("Comenzar Automix", "Start Automix"));
         startAutomixBtn.setIcon(LucideIcons::IconType::Sparkles, 12.0f);
-        clearQueueBtn.setVisible(!automixQueue.empty());
+        updateAutomixPanelWidgets();
 
         if (automixQueue.empty())
         {
@@ -3007,6 +3182,13 @@ void LibraryComponent::navigateBrowser(int delta)
         return;
     }
 
+    // P88: en modo USB la rueda navega carpetas o pistas de la vista USB.
+    if (currentMode == LibraryMode::USB && usbView != nullptr)
+    {
+        usbView->browseNavigate(delta);
+        return;
+    }
+
     if (isBrowsingFolders)
     {
         folderTree.navigateFolders(delta);
@@ -3035,6 +3217,13 @@ void LibraryComponent::handleBrowseClick()
     if (currentMode == LibraryMode::YouTube && youtubeView != nullptr)
     {
         youtubeView->runSearchFromBox();
+        return;
+    }
+
+    // P88: push en USB alterna el foco carpeta↔tabla de la vista USB.
+    if (currentMode == LibraryMode::USB && usbView != nullptr)
+    {
+        usbView->browsePush();
         return;
     }
 
@@ -3081,6 +3270,13 @@ void LibraryComponent::loadSelectedTrack(int deckIndex)
     if (currentMode == LibraryMode::YouTube && youtubeView != nullptr)
     {
         youtubeView->loadSelectedToDeck(deckIndex);
+        return;
+    }
+
+    // P88: load d1/d2 en USB carga la pista seleccionada de la vista USB.
+    if (currentMode == LibraryMode::USB && usbView != nullptr)
+    {
+        usbView->browseLoad(deckIndex);
         return;
     }
 

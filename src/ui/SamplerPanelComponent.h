@@ -1,8 +1,5 @@
 #pragma once
 
-// Tira de sampler one-shot (8 pads): click vacío = cargar, click = trigger,
-// click-derecho = menú (trigger/unload). Sin persistencia en v1.
-
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "../audio/SamplerBank.h"
@@ -12,7 +9,8 @@
 #include <functional>
 
 class SamplerPanelComponent : public juce::Component,
-                              public LanguageManager::Listener
+                              public LanguageManager::Listener,
+                              private juce::Timer
 {
 public:
     SamplerPanelComponent(SamplerBank& bank,
@@ -27,6 +25,8 @@ public:
     void mouseDown(const juce::MouseEvent& e) override;
 
 private:
+    void timerCallback() override;
+    std::array<bool, 2> lastTempoKnown {};
     void refreshPad(int index);
     void refreshAllPads();
     void chooseSampleFor(int index);

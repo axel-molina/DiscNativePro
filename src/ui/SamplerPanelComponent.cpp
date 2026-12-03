@@ -1,5 +1,6 @@
 #include "SamplerPanelComponent.h"
 #include "UiPalette.h"
+#include <cmath>
 
 SamplerPanelComponent::SamplerPanelComponent(SamplerBank& bank,
                                              juce::AudioFormatManager& formatManager,
@@ -47,16 +48,33 @@ SamplerPanelComponent::SamplerPanelComponent(SamplerBank& bank,
     LanguageManager::getInstance().addListener(this);
     refreshLanguage();
     refreshAllPads();
+    startTimerHz(4);
 }
 
 SamplerPanelComponent::~SamplerPanelComponent()
 {
+    stopTimer();
     LanguageManager::getInstance().removeListener(this);
 }
 
 void SamplerPanelComponent::languageChanged()
 {
     refreshLanguage();
+    refreshAllPads();
+}
+
+void SamplerPanelComponent::timerCallback()
+{
+    for (size_t deck = 0; deck < lastTempoKnown.size(); ++deck)
+    {
+        const bool known = sampler.hasTempo((int)deck * 4);
+        if (known != lastTempoKnown[deck])
+        {
+            lastTempoKnown[deck] = known;
+            for (int pad = (int)deck * 4; pad < (int)deck * 4 + 4; ++pad)
+                refreshPad(pad);
+        }
+    }
 }
 
 void SamplerPanelComponent::refreshLanguage()
@@ -72,15 +90,31 @@ void SamplerPanelComponent::refreshPad(int index)
     auto& btn = pads[index];
     if (sampler.isLoaded(index))
     {
-        juce::String nm = sampler.getName(index);
-        if (nm.length() > 12)
-            nm = nm.substring(0, 12);
-        btn.setText(juce::String(index + 1) + " " + nm);
-        btn.setTooltip(nm + " (" + juce::String(sampler.getDurationSeconds(index), 1) + "s)");
-        btn.setCustomColours(juce::Colour::fromRGB(30, 41, 59),
-                             juce::Colours::white,
-                             UiPalette::accentBright,
-                             UiPalette::accent.withAlpha(0.5f));
+        const juce::String name = sampler.getName(index);
+        btn.setText(juce::String(index + 1) + " " + name.substring(0, 12));
+        const bool loop = sampler.isLooping(index);
+        const double interval = sampler.getLoopInterval(index);
+        const juce::String beats = interval < 1.0 ? "1/2" : juce::String((int)interval);
+        juce::String tooltip = name + " (" + juce::String(sampler.getDurationSeconds(index), 1) + "s)"
+            + LanguageManager::trUtf8(" - Bandeja ", " - Deck ") + juce::String(index / 4 + 1);
+        if (loop)
+        {
+            tooltip += LanguageManager::trUtf8(" - LOOP SINCRONIZADO: ", " - SYNC LOOP: ")
+                + beats + (interval < 2.0 ? " beat" : " beats");
+            if (!sampler.hasTempo(index))
+                tooltip += LanguageManager::trUtf8(" - ESPERANDO BPM", " - WAITING FOR BPM");
+        }
+        btn.setTooltip(tooltip);
+        if (loop)
+            btn.setCustomColours(juce::Colour::fromRGB(20, 40, 35),
+                                 juce::Colour::fromRGB(52, 211, 153),
+                                 juce::Colour::fromRGB(52, 211, 153).brighter(),
+                                 juce::Colour::fromRGB(52, 211, 153).withAlpha(0.5f));
+        else
+            btn.setCustomColours(juce::Colour::fromRGB(30, 41, 59),
+                                 juce::Colours::white,
+                                 UiPalette::accentBright,
+                                 UiPalette::accent.withAlpha(0.5f));
     }
     else
     {
@@ -129,23 +163,48 @@ void SamplerPanelComponent::showPadMenu(int index)
         menu.addItem(1, LanguageManager::trUtf8("Disparar", "Trigger"));
         menu.addItem(2, LanguageManager::trUtf8("Descargar sample", "Unload sample"));
         menu.addSeparator();
+        menu.addSectionHeader(LanguageManager::trUtf8("Bandeja ", "Deck ") + juce::String(index / 4 + 1));
+        menu.addItem(4, LanguageManager::trUtf8("Loop sincronizado", "Sync loop"),
+                     true, sampler.isLooping(index));
+        juce::PopupMenu intervals;
+        for (size_t i = 0; i < SamplerBank::loopIntervals.size(); ++i)
+        {
+            const double beats = SamplerBank::loopIntervals[i];
+            const juce::String label = beats < 1.0 ? "1/2 beat"
+                : juce::String((int)beats) + (beats < 2.0 ? " beat" : " beats");
+            intervals.addItem(10 + (int)i, label, true,
+                              std::abs(sampler.getLoopInterval(index) - beats) < 1.0e-9);
+        }
+        menu.addSubMenu(LanguageManager::trUtf8("Repetir cada", "Repeat every"), intervals);
         menu.addItem(3, LanguageManager::trUtf8("Cargar otro...", "Load another..."));
     }
     else
     {
         menu.addItem(3, LanguageManager::trUtf8("Cargar sample...", "Load sample..."));
     }
-    menu.showMenuAsync(juce::PopupMenu::Options(), [this, index](int result) {
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&pads[index]),
+                       [safeThis = juce::Component::SafePointer<SamplerPanelComponent>(this), index](int result) {
+        if (safeThis == nullptr)
+            return;
+        auto& panel = *safeThis;
         if (result == 1)
-            sampler.trigger(index);
+            panel.sampler.trigger(index);
         else if (result == 2)
         {
-            sampler.unloadSlot(index);
-            refreshPad(index);
+            panel.sampler.unloadSlot(index);
+            panel.refreshPad(index);
         }
         else if (result == 3)
+            panel.chooseSampleFor(index);
+        else if (result == 4)
         {
-            chooseSampleFor(index);
+            panel.sampler.setLooping(index, !panel.sampler.isLooping(index));
+            panel.refreshPad(index);
+        }
+        else if (result >= 10 && result < 10 + (int)SamplerBank::loopIntervals.size())
+        {
+            panel.sampler.setLoopInterval(index, SamplerBank::loopIntervals[(size_t)(result - 10)]);
+            panel.refreshPad(index);
         }
     });
 }

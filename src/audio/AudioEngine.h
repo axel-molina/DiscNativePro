@@ -2,6 +2,7 @@
 
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <array>
 #include "DeckPlayer.h"
 #include "DjMixer.h"
 #include "AudioRecorder.h"
@@ -137,6 +138,7 @@ private:
     DeckPlayer previewDeck;
     DjMixer djMixer;
     SamplerBank samplerBank;
+    std::array<juce::uint32, 2> samplerSeekSerial {};
     AudioRecorder audioRecorder;
     BroadcastService broadcastService;
     MicChannel micChannel;
