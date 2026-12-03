@@ -11,7 +11,9 @@
   - Jog wheels interactivos con simulación de vinilo, scratch y pitch bend.
   - Detección precisa de BPM y beat grid en tiempo real.
   - Hot Cues, loops automáticos cuantizados y sincronización inteligente (Sync).
-  - Región de loop marcada en la onda central y el overview; pitch bend momentáneo (+/−) mientras se mantiene apretado.
+  - Región de loop marcada en la onda central y el overview; pitch bend momentáneo (+/−) mientras se mantiene apretado; rango de pitch por defecto ±10 %.
+  - **Modo Ondas** (waves de precisión): dos formas de onda panorámicas conmutables desde la barra superior, con beat grid real por pista y numeración `compás.beat`, zoom compartido con la rueda, arrastre relativo que no salta la aguja y medidor de fase entre bandejas.
+  - **Sampler de 8 pads** con loop por pad **sincronizado al beat grid de su bandeja** (pads 1–4 → Deck 1, 5–8 → Deck 2) y repetición elegible cada 1/2, 1, 2 o 4 beats.
 
 - **Motor de Audio de Grado Profesional**:
   - Ecualizador de 3 bandas (High, Mid, Low) con respuesta suave y curvas Kill.
@@ -21,21 +23,35 @@
   - Grabación en vivo sin pérdidas (*Lossless Audio Recorder*).
   - Drivers de baja latencia nativos: **CoreAudio** en macOS y **WASAPI / ASIO** en Windows.
 
+- **Stems (separación de pistas con IA local)**:
+  - **Modo Rápido (2 stems)**: voz e instrumental separados al vuelo al cargar la pista, con caché por archivo.
+  - **Modo Completo (4 stems)**: VOC/DRM/BAS/OTH precalculados en background, con encolado de carpetas enteras y precálculo de biblioteca.
+  - Botón ON/OFF por stem y uno general; estado visible en la biblioteca y en Ajustes.
+  - Los modelos (ONNX, ~200 MB) no viajan en los paquetes de descarga: el 4-stem se baja desde **Ajustes → Stems**; en una build local con `assets/models/` cargado, ambos modelos quedan empaquetados en el `.app`.
+
 - **Integración de Video DJ con YouTube**:
   - Buscador público de alta velocidad (0.2 ms) con miniaturas panorámicas 16:9 y soporte para YouTube API v3.
   - Carga directa de canciones y sets a las bandejas mediante drag & drop o botones dedicados.
   - Reproductores nativos embebidos acelerados por hardware (**WebKit** en macOS y **Microsoft Edge WebView2** en Windows) con sincronización de audio, fader de volumen y mezcla de video con el crossfader central.
+  - **Modo video híbrido**: la imagen del navegador va muda y el audio entra por la bandeja, así que CUE, preescucha, faders, hotcues y loops siguen funcionando sobre el video; la imagen se re-sincroniza sola si se desfasa.
+  - Flujo **sin mouse**: al entrar a YouTube el buscador toma el foco y la perilla de la controladora busca, recorre los resultados y carga en la bandeja elegida.
 
 - **Biblioteca y Gestión de Archivos**:
   - Árbol jerárquico de carpetas con navegación de subdirectorios del sistema de archivos.
   - Soporte de metadatos, duración, BPM y tonalidad musical en notación Camelot.
   - Editor de BPM / beat grid por clic derecho, con audición por preview sin necesidad de cargar la pista a una bandeja.
+  - Ordenamiento por cualquier columna (texto natural, BPM/duración numéricos, KEY en Camelot) y **valoración por estrellas** (0–5) guardada por archivo.
+  - **Biblioteca USB**: árbol jerárquico de discos y carpetas, sidebar arrastrable y persistido, orden por columnas y navegación/carga completa desde la controladora.
+  - **Automix**: cola reordenable por arrastre con mezcla automática y **AutoMix IA**; panel redimensionable y ocultable, disponible también en la vista USB.
+  - Menú contextual para **eliminar archivos del disco** y borrado de la caché temporal de YouTube (tope de 500 MB, se limpia al cerrar).
   - Generador procedural de carátulas para pistas sin arte de tapa.
 
 - **Soporte MIDI y Rendimiento**:
   - Detección y mapeo MIDI plug-and-play con perfiles por controladora (Pioneer DDJ, Denon MC, genérica), autodetectados o manuales.
   - Detección de conflictos de mapeo con contador ⚠ y diálogo Reemplazar / Cancelar al aprender.
   - Importación de presets de la comunidad Mixxx y mappings de VirtualDJ.
+  - Acciones para el sampler (alternar panel y 8 pads), navegación de biblioteca (local, YouTube y USB) y categoría **Stems** con los 10 ON/OFF aprendibles.
+  - **Pioneer DDJ-SB2**: crossfader de 14 bits (CC31+CC63) sin saltos en la UI, CUE post-fader y scrub con el jog sin que la pista arranque.
   - Medidor de uso de memoria RAM en tiempo real en la barra superior.
   - Selector de dispositivos de audio y configuración de frecuencias de muestreo / tamaño de búfer.
 
@@ -44,6 +60,7 @@
   - Tooltips bilingües (ES/EN) en los controles, con cambio de idioma en caliente sin reiniciar.
   - Buscador de Ajustes con salto a la pestaña y resaltado de la opción.
   - Marquesina para títulos y artistas largos en los decks.
+  - Opcional: la salida de audio **sigue a la controladora conectada** (toma su placa al enchufarla y vuelve al dispositivo anterior al desconectarla).
 
 - **Actualizaciones Automáticas**:
   - Auto-update "instalar al reiniciar" según canal de instalación: Sparkle en macOS, staging + instalador silencioso al reiniciar en Windows (Setup.exe) y auto-reemplazo con backup en Linux portable.
@@ -191,13 +208,13 @@ chmod +x DiscNativePro-Linux-x86_64.AppImage
 ```
 > Limitaciones del AppImage: los binarios precompilados exigen **glibc 2.43**
 > (Ubuntu 26.04) en v1.4.2 por un cambio de imagen del runner de CI; la
-> corrección llega en **1.4.3** con el build pineado a Ubuntu 24.04
+> corrección salió en **1.4.3** con el build pineado a Ubuntu 24.04
 > (**glibc ≥ 2.39**: Ubuntu 24.04+, Debian 13+, Fedora 40+; no funciona en
 > Debian 11 ni Ubuntu 20.04). **No** incluye
 > WebKitGTK ni los plugins de GStreamer: para el vídeo de YouTube instalá los
 > paquetes de sistema listados abajo. `yt-dlp`/`ffmpeg` se descargan en
 > tiempo de ejecución y los modelos de stems no van incluidos (igual que en
-> el portable).
+> el portable): el 4-stem se baja desde **Ajustes → Stems**.
 
 > **Dependencias de runtime del binario ya compilado.** El `.tar.gz` no las incluye:
 > ```bash
@@ -250,7 +267,9 @@ cmake --build build --config Release --parallel
 ## Documentación de Uso
 
 - [Manual de Usuario](docs/manual_usuario.md) — guía completa de uso
-  (biblioteca, decks, hotcues, stems, FX, MIDI y presets de Mixxx, transmitir).
+  (biblioteca local y USB, modo Ondas, decks, hotcues, sampler con loop
+  sincronizado, Automix, stems, FX, MIDI y presets de Mixxx, video híbrido,
+  transmitir).
 
 ## Licencia
 

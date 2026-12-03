@@ -19,6 +19,11 @@ aparezca en los próximos inicios; si después querés volver a verlo, usá
   WASAPI/Media Foundation en Windows, ALSA/JACK en Linux) y el buffer.
 - Auriculares: cada canal tiene su botón de preescucha (PFL) y su volumen de
   auriculares en la mesa.
+- **Seguir la placa de la controladora**: el toggle **"Seguir la salida de audio
+  de la controladora conectada"** (Ajustes → Dispositivos, apagado por defecto)
+  hace que al enchufar la controladora la salida pase a su propia placa de audio
+  (por ejemplo DDJ-SB2 → *DDJ-SB2 Audio*) y, al desconectarla o apagar el toggle,
+  vuelva al dispositivo que estabas usando.
 
 ## Ajustes
 
@@ -34,8 +39,18 @@ aparezca en los próximos inicios; si después querés volver a verlo, usá
 
 - **Importar**: botón de carpeta o arrastrar carpetas/archivos al árbol.
   Formatos soportados: WAV, MP3, FLAC, AIFF, M4A/AAC, OGG.
-- El árbol lateral organiza por carpetas; la tabla muestra BPM, tonalidad y
-  estado de análisis.
+- El árbol lateral organiza por carpetas y **su borde derecho se arrastra** para
+  ensancharlo o achicarlo (160–420 px); el ancho queda guardado entre sesiones.
+- La tabla muestra BPM, tonalidad, álbum, duración y estado de análisis. Cada
+  columna —**TÍTULO, ARTISTA, ÁLBUM, DURACIÓN, BPM, KEY, VALORACIÓN**— se ordena
+  haciendo clic en el header: los textos se comparan en forma natural, BPM y
+  duración van por número y KEY en orden Camelot.
+- **Valoración**: columna de 5 estrellas. Clic sobre la estrella N puntúa la
+  pista con N (0–5) y se guarda por archivo; el clic derecho no puntúa, abre el
+  menú de la fila.
+- **Eliminar del disco**: clic derecho sobre una pista → **"Eliminar archivo del
+  disco"**. Borra el archivo y lo saca de la biblioteca y de las playlists sin
+  pedir confirmación.
 - **Editar BPM / beat grid**: clic derecho sobre una pista → **"Editar BPM /
   beat grid"**. No hace falta cargarla a una bandeja: el botón PLAY del
   editor audiciona la pista por el canal de preview. Si la pista ya está
@@ -44,10 +59,29 @@ aparezca en los próximos inicios; si después querés volver a verlo, usá
 - **YouTube**: en la barra superior buscás videos; arrastrás un resultado a un
   deck y la app descarga el audio (m4a) mostrando el progreso. Los tracks
   guardados viven en la carpeta de Descargas configurada.
+- **YouTube sin mouse**: al entrar a la pestaña, el buscador toma el foco. Con la
+  perilla de la controladora: **push** ejecuta la búsqueda, **girar** recorre los
+  resultados (el resaltado se descarga a la caché por si lo cargás) y
+  **Load d1/d2** carga la pista resaltada en la bandeja y vuelve a enfocar el
+  buscador.
+- **Caché y descargas de YouTube**: las descargas automáticas que necesita el
+  modo video van a una **caché temporal** con tope de 500 MB (la más vieja se
+  poda) y se borra al cerrar la app. El botón **Descargar** guarda la pista en la
+  carpeta de Descargas cuando **"Guardar canciones descargadas en disco local
+  (persistente)"** está activo. Ambas opciones y **"Limpiar caché de YouTube"**
+  están en Ajustes → **Descargas de YouTube y Archivos Locales**.
 - **SoundCloud**: pestaña dedicada con buscador de tracks, remixes y sets;
   los resultados se cargan a la bandeja con sus botones de carga (MP3
   directo para mezclar).
-- **Pendrive / USB**: pestaña dedicada para bibliotecas portátiles.
+- **Pendrive / USB**: pestaña dedicada para bibliotecas portátiles. El sidebar
+  lista los discos conectados con un **árbol jerárquico de carpetas** (estilo
+  Finder, sin repetir el nombre del disco); su borde se arrastra (140–420 px,
+  persistido) y las etiquetas se reacomodan al ancho nuevo, con la ruta completa
+  en el tooltip. La tabla ordena por columnas igual que la biblioteca local y el
+  scroll vuelve arriba al cambiar de disco o carpeta. La controladora también
+  navega acá: perilla para recorrer filas y entrar a carpetas, push para abrir,
+  **Load d1/d2** y los botones **Cargar** de cada fila para llevar la pista a una
+  bandeja.
 - **Playlists**: sección en el árbol; arrastrar pistas para armarlas.
 
 ## Decks
@@ -55,7 +89,11 @@ aparezca en los próximos inicios; si después querés volver a verlo, usá
 - **Play/Cue/Sync**: transporte estándar. Sync ajusta el tempo contra el otro
   deck (usando el BPM detectado).
 - **Pitch (fader)**: cambia el tempo. Con **KeyLock** activado el tono se
-  mantiene; sin keylock el tono acompaña el tempo.
+  mantiene; sin keylock el tono acompaña el tempo. El rango por defecto es
+  **±10 %** (elegible en Ajustes), así SYNC llega a diferencias de tempo mayores
+  sin clavarse en el tope.
+- **Play al final de la pista**: si una pista terminó y el cursor quedó en el
+  final, PLAY vuelve a sonar desde el inicio (desde el botón, las teclas o MIDI).
 - **Key Shift**: ±6 semitonos independientes del tempo; el label vuelve a 0 al
   clicarlo, y los botones ▲/▼ suben/bajan de a 1.
 - **Hotcues**: 4 pads por deck.
@@ -79,6 +117,47 @@ aparezca en los próximos inicios; si después querés volver a verlo, usá
 - **Títulos largos**: el nombre y artista de la pista se desplazan en
   marquesina cuando no entran en el display del deck.
 
+## Modo Ondas (waves de precisión)
+
+El badge **"2 Bandejas"** de la barra superior es un selector con dos opciones:
+**2 Bandejas** (la consola clásica con jog wheels) o **Modo Ondas**, un layout
+pensado para hacer beatmatch a mano, estilo rekordbox / VirtualDJ.
+
+- Dos **ondas panorámicas** ocupan el ancho de la ventana (Deck 1 arriba, Deck 2
+  abajo), con los decks y la mesa completos debajo y la biblioteca achicada.
+- **Beat grid real por pista**: una línea por beat, el downbeat con línea
+  brillante y el número `compás.beat`; la parte ya reproducida va sombreada y el
+  loop activo se ve marcado sobre la onda.
+- **Rueda del mouse = zoom**, compartido entre las dos ondas (20–300 px por
+  segundo; por defecto entran unos 8 segundos).
+- **Clic no mueve la posición**: mantener apretado y arrastrar desplaza la onda de
+  forma relativa desde donde estaba, como girar un disco sin que la aguja salte.
+  El mismo gesto de clic sin seek aplica a las ondas centrales del modo clásico.
+- **Indicador de fase** sobre la aguja: verde cuando la diferencia entre bandejas
+  está dentro de ±0,06 beat, ámbar mientras seguís afuera.
+- En este modo no hay jog wheels ni video de YouTube. Los faders de volumen van
+  al centro con su VU al lado, el fader de pitch al costado exterior ocupando
+  toda la altura del deck (sin tapar el título ni el overview), y debajo de
+  PLAY/CUE/SYNC quedan las filas de loop y de **KEY LOCK + Key Shift + GRID**.
+
+## Automix
+
+Panel **"Automix"** al costado de la biblioteca (también disponible en la vista
+USB, no solo en Mis Archivos):
+
+- **Comenzar Automix / Detener Automix** mezcla la cola de forma automática.
+- **AutoMix IA** ordena la cola con IA y arranca la mezcla; mientras piensa el
+  botón pasa a **"Consultando IA…"**.
+- Arrastrá pistas al panel para cargar la cola (o usá las playlists); dentro del
+  panel podés **reordenar arrastrando**, **borrar** una pista y **vaciar la cola**.
+  La pista que está sonando queda marcada en la **COLA · N pistas**.
+- El **borde izquierdo se arrastra** para ensancharlo (180–420 px). Si lo achicas
+  más allá del mínimo, el panel **se oculta**; volvés a abrirlo arrastrando ese
+  mismo borde. Ancho y visibilidad quedan guardados.
+- Automix se apoya en **TEMPO BLEND** (botón en la columna central) para enganchar
+  los tempos con el crossfader. Ese botón queda activado aunque detengas Automix:
+  si no querés que el fader central mueva los dos pitch, apagalo a mano.
+
 ## Stems (separación de voces e instrumentos)
 
 - **Modo Rápido (2 stems)**: al cargar una pista al deck se separa voz e
@@ -90,6 +169,12 @@ aparezca en los próximos inicios; si después querés volver a verlo, usá
   → "Precalcular biblioteca".
 - Cada stem tiene botón ON/OFF y el botón STEMS activa/desactiva todo.
 - El estado de separación se ve en la biblioteca (badge) y en Ajustes.
+- Los modelos de separación **no viajan en los paquetes de descarga** (pesan
+  ~200 MB). Si a tu instalación le falta el modelo 4-stem, Ajustes → **Stems
+  (Separación de Pistas)** muestra el botón **"Descargar modelo 4-stem
+  (171 MB)"** y lo guarda en la carpeta de modelos de la app. En una build
+  compilada localmente con los modelos en `assets/models/`, el .app ya los trae
+  incluidos.
 
 ## FX
 
@@ -100,8 +185,24 @@ aparezca en los próximos inicios; si después querés volver a verlo, usá
 
 ## Sampler
 
-- Panel de 8 pads one-shot para disparar samples; clic en un pad vacío o
-  arrastrar un archivo lo carga.
+- Panel de **8 pads** one-shot: clic en un pad vacío (o arrastrar un archivo) lo
+  carga; **STOP** detiene todos los samples a la vez.
+- **Clic derecho sobre un pad cargado** abre el menú: *Disparar*, *Loop
+  sincronizado*, *Repetir cada*, *Cargar otro…* y *Descargar sample*. El menú
+  muestra además en qué bandeja se apoya (**Bandeja 1 / Bandeja 2**).
+- **Loop por pad**: un pad en bucle se repite hasta que lo detenés; se pinta en
+  esmeralda y el tooltip avisa que está en bucle. El fade de cola se aplica solo
+  a los one-shot, así que un kick en loop no "bombea" en cada vuelta.
+- **Loop sincronizado**: los pads 1–4 siguen el beat grid de **Deck 1** y los
+  pads 5–8 el de **Deck 2**. El primer golpe entra cuantizado al beat y después se
+  repite cada **1/2 beat, 1, 2 o 4 beats** (se elige por pad en *Repetir cada*).
+  Como la medida está en beats de la bandeja, el pad sigue el tempo cuando movés
+  el pitch, el bend o el key shift, y se mantiene dentro del loop de la pista.
+  Si pausás la bandeja, el pad sigue tocando al último BPM conocido; si la
+  bandeja todavía no tiene BPM, el tooltip dice **"ESPERANDO BPM"** y el pad se
+  comporta como one-shot.
+- **MIDI**: acciones para alternar el panel del sampler y 8 pads mapeables
+  (cuatro por canal), que disparan aunque el panel esté oculto.
 
 ## MIDI
 
@@ -117,6 +218,15 @@ aparezca en los próximos inicios; si después querés volver a verlo, usá
   asignado, un diálogo ofrece **Reemplazar / Cancelar**.
 - **Aprender (MIDI Learn)**: en la tabla de mapeo, seleccionás una acción,
   apretás "Learn" y movés el control físico de tu controladora.
+- **Categorías de la tabla**: Transporte, Mixer, EQ, Pads, Browser y **Stems** —
+  los 10 ON/OFF de stems se aprenden y filtran desde la categoría Stems.
+- **Browser**: las acciones de navegar la biblioteca (rueda, push, cargar en
+  Deck 1 / Deck 2) funcionan en la biblioteca local, en YouTube y en la vista
+  USB, sin tocar el mouse.
+- **Pioneer DDJ-SB2 y plates**: el crossfader se lee en 14 bits (CC31+CC63), así
+  la UI no saltea; CUE es post-fader; tocar el plato con la pista sonando hace
+  scratch y, **en pausa, el jog hace scrub sin reproducir** (girar mueve la
+  posición y al soltar queda en pausa).
 - **Importar preset de la comunidad Mixxx**: botón "Importar Mixxx" del modal
   MIDI. Si tu controladora conectada tiene preset oficial de Mixxx (Hercules,
   Pioneer DDJ, Numark, Reloop, Denon y más), la app lo descarga, lo traduce a
@@ -138,6 +248,13 @@ aparezca en los próximos inicios; si después querés volver a verlo, usá
 - Cada deck puede reproducir el video del clip de YouTube embebido (modo
   video) o solo el audio (modo audio) — configurable en Ajustes.
 - En modo video el deck muestra el reproductor; el BPM/key no se analizan.
+- **Video híbrido**: la imagen del navegador va muda y el audio entra por la
+  bandeja, así que responde a CUE, preescucha (PFL), fader de volumen y
+  crossfader de la controladora; hotcues y loops funcionan sobre ese audio real.
+  Mientras el audio está en descarga, el video suena por el sistema y pasa al
+  mixer apenas queda listo. Si la imagen se desfasa más de ~1,5 s, se
+  re-sincroniza sola.
+- En **Modo Ondas** el video no se muestra (solo el indicador del deck).
 
 ## Actualizaciones automáticas
 
@@ -185,7 +302,7 @@ La app detecta cómo fue instalada y gestiona las actualizaciones según el cana
 - **Los binarios de Linux (v1.4.2) no abren en Ubuntu 24.04 / Debian 13**:
   la imagen de CI cambió a Ubuntu 26.04 y los precompilados (tarball, `.deb`
   y AppImage) exigen glibc 2.43. Workaround: compilar desde fuente o usar
-  Ubuntu 26.04. La corrección llega en la 1.4.3, con el build pineado a
+  Ubuntu 26.04. La corrección salió en la 1.4.3, con el build pineado a
   Ubuntu 24.04 (glibc ≥ 2.39: Ubuntu 24.04+, Debian 13+, Fedora 40+).
 - **La pista suena más rápido/lento de lo esperado**: corregido desde la
   versión 1.3.3 (archivos 44.1 kHz vs 48 kHz). En la 1.4.2 se corrigió además
@@ -196,5 +313,13 @@ La app detecta cómo fue instalada y gestiona las actualizaciones según el cana
 - **"No se pudo iniciar el extractor yt-dlp" (macOS Apple Silicon)**: defecto
   de lanzamiento del proceso corregido en la versión 1.4.2; actualizá y
   reintentá la descarga.
+- **No veo la fila STEMS**: los paquetes de descarga no incluyen los modelos de
+  separación. Bajalos desde Ajustes → Stems → **"Descargar modelo 4-stem
+  (171 MB)"** y recargá la pista; si el modelo ya estaba, la fila STEMS aparece al
+  cargar.
+- **El crossfader central mueve los dos pitch**: eso hace **TEMPO BLEND**, que
+  engancha el tempo de ambas bandejas según la posición del fader. Si no lo querés,
+  apagá el botón TEMPO BLEND de la columna central (ojo: Automix lo enciende y no
+  lo apaga solo al detenerse).
 - **La controladora no responde**: "Escanear" en el modal MIDI, y probá
   "Importar Mixxx" si el fabricante está en el catálogo.
