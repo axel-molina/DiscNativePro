@@ -1,125 +1,677 @@
-# Plan de implementación — P0 verificables (2026-11-22)
+# Plan de implementación — Selector de layout + fix margen SMP en modo ONDA (2026-11-30)
 
 ## Objetivo y contexto
 
-Arreglar los defectos de audio del informe de auditoría (`discnativepro-auditoria.md`, sección 2)
-que **se pueden verificar con el banco offline** sin poder compilar la app completa en esta
-máquina (JUCE 8 no soporta MinGW; MSVC exige administrador).
+Dos cambios en la UI de DiscNativePro (rama `axel-molina/p48-precision-waves`, HEAD `f90349b`):
 
-Criterio de alcance: entran los cambios de bajo riesgo con evidencia medida de antes/después.
-**Queda fuera** el loop sample-accurate y el detector de BPM: son reescrituras del camino de
-render y del análisis que exigen escucha real en una bandeja, y aquí no hay audio ni deck.
-Meterlos a ciegas sería peor que dejarlos documentados.
+1. **Selector de distribución**: convertir el badge decorativo "2 Bandejas" en un selector
+   desplegable con opciones mutuamente excluyentes **2 Bandejas** / **Modo Ondas**, y
+   **eliminar** el botón "ONDA" independiente (absorbido por el selector).
+2. **Fix del margen superior del sampler en modo ONDA**: al activar SMP en modo ondas queda
+   un hueco entre la botonera de sampler y las bandejas. Causa: la altura de la franja de
+   ondas se calcula dos veces con bases distintas (`wavesH` sobre el alto total en la
+   línea 481 vs `wavesHeight` sobre un área ya reducida en la 509); la diferencia
+   `wavesH - wavesHeight` queda como espacio ocioso bajo las bandejas. Al unificar el
+   cálculo, el hueco desaparece y el browser gana ese alto.
+
+Decisiones confirmadas con el usuario:
+- ONDA se elimina (absorbida por el selector). ✅
+- Opciones del selector: "2 Bandejas" + "Modo Ondas". ✅
+- Comportamiento mutuamente excluyente. ✅
 
 ## Cambios
 
-### [MODIFY] `src/audio/SamplerBank.cpp` — ratio de resample invertido
-- `ratio = reader->sampleRate / deviceSampleRate` (entrada por salida, como `DeckPlayer::updateRateFactor`).
-- `outLen = ceil(srcLen / ratio) + 64` para no truncar el sample.
-- Motivo: JUCE `setResamplingRatio` es *samplesInPerOutputSample*. Medido antes: −2,92 st, −15,5 % de velocidad, 84,6 % del material.
+### [MODIFY] `src/ui/TopBarComponent.h`
+- Eliminar el miembro `DjButton wavesButton;`.
+- Conservar `void setWavesActive(bool)` (reutilizado para reflejar el estado en el badge).
+- Conservar `std::function<void()> onWavesClicked` como disparador del toggle.
+- `layoutBadge` sigue siendo `DjButton` (hereda de `juce::Button`: tiene `onClick`).
 
-### [MODIFY] `src/audio/DjMixer.h` / `DjMixer.cpp` — suavizado de ganancias
-- `ChannelStrip`: `juce::SmoothedValue` para trim y fader de canal, aplicados con `applyGainRamp`.
-- `DjMixer`: interpolación por muestra de las ganancias del crossfader entre el bloque anterior y el actual (`lastGain1/lastGain2`), 1 bloque de rampa.
-- `masterVolume` y `phonesVolume` con `SmoothedValue` (20 ms).
-- Motivo: medido, master 1,0 → 0,5 produce un salto de 0,5 en **una** muestra.
+### [MODIFY] `src/ui/TopBarComponent.cpp`
+- Quitar la creación/config del `wavesButton` (~43-50) y su `setBounds` en `resized()` (~333).
+- `layoutBadge`: `setInterceptsMouseClicks(false,false)` → `(true,true)`; añadir icono
+  chevron (`LucideIcons::IconType::ChevronDown`); `onClick` que muestre un `juce::PopupMenu`
+  con `addItem(1, "2 Bandejas")` y `addItem(2, "Modo Ondas")`, check del activo, y
+  `showMenuAsync` → al elegir distinto del estado actual, llama `onWavesClicked()`.
+- `setWavesActive(bool)`: además del color, `layoutBadge.setText(active ? "Modo Ondas" : "2 Bandejas")`.
+- `refreshLanguage()`: textos del menú y del badge es/en.
 
-### [MODIFY] `src/audio/DeckFxChain.h` / `DeckFxChain.cpp` — flancos del Gate
-- `FxSlot`: nuevos miembros `gatePhasePos` y `gateEnv`, reseteados en `prepare`/`reset`.
-- El pulso duro se sustituye por una exponencial de ~1,5 ms hacia el objetivo (0,05 / 1,00).
-- Motivo: medido, 8 discontinuidades de 0,475 en 2 s.
+### [MODIFY] `src/ui/MainComponent.cpp` (resized, ~478-512)
+- Calcular la altura de la franja de ondas **una sola vez** (`wavesHeight`) sobre el alto
+  total tras la top bar y reutilizarla tanto en `libHeight` (línea 481) como en la
+  colocación real de `precisionWaves` (línea 509). Elimina el hueco `wavesH - wavesHeight`.
+- La asignación `topBar.onWavesClicked = ...` (~84-93) **se conserva sin cambios** (único
+  punto que alterna `precisionWaves` + `setOndaMode` de mixer/decks).
 
-### [MODIFY] `src/audio/AudioEngine.cpp`, `DjMixer.cpp`, `MasterLimiter.cpp` — denormales
-- `juce::ScopedNoDenormals` en el callback de audio y en `ChannelStrip::process` / `MasterLimiter::process`.
-- Motivo: IIR del EQ sin `snapToZero` en pasajes silenciosos.
+## Plan de verificación
+1. `cmake --build build --config Release -j 4` → 0 errores / 0 warnings propios.
+2. Auto-relaunch: `pkill -x DiscNativePro` + `open build/DiscNativePro_artefacts/Release/DiscNativePro.app` → confirmar PID.
+3. QA manual:
+   - Selector despliega "2 Bandejas" / "Modo Ondas"; alternar actualiza vista y texto del badge.
+   - En modo ONDA con SMP activo: sin hueco entre sampler y bandejas; browser más alto.
+   - Sin regresiones en FX/SMP/settings/fullscreen.
+4. Documentar en `walkthrough.md`.
 
-### [MODIFY] `src/audio/DeckPlayer.cpp` — no bloquear el hilo de audio
-- `getNextAudioBlock`: `ScopedTryLock`; si no se obtiene, silencio y salida.
-- Efecto aceptado y documentado: durante una carga hay un bloque (o dos) de silencio en vez de
-  un *dropout* por inversión de prioridad.
-- `setLoop`: ignorar longitudes no positivas (evita el re-seek continuo cuando `length == 0`).
+## Criterios de aceptación
+- CA1: el badge "2 Bandejas" abre menú con las 2 opciones; el botón ONDA ya no existe.
+- CA2: elegir "Modo Ondas" enciende la vista full-width; "2 Bandejas" la apaga (excluyentes).
+- CA3: el texto/icono del badge refleja la opción activa (es/en).
+- CA4: en ONDA+SMP no hay margen superior entre sampler y bandejas; el browser recupera ese alto.
+- CA5: build 0/0 y app relanzada.
 
-## Verificación
 
-1. Recompilar el banco (`bench/`) con los fuentes modificados y ejecutar:
-   - sampler → la frecuencia medida debe pasar de 844,6 Hz a 1000 Hz (±1) y el material al 100 %;
-   - master 1,0 → 0,5 → el salto de una muestra debe desaparecer (rampa);
-   - gate → 0 discontinuidades y rango 0,025..0,5 (sigue modulando).
-2. Compilar sin errores (`-c`) `DeckPlayer.cpp`, `AudioEngine.cpp`, `DjMixer.cpp`,
-   `DeckFxChain.cpp`, `MasterLimiter.cpp` y `SamplerBank.cpp` con los mismos flags del banco.
-3. Revisar que el diff no toque nada fuera de lo listado.
-
-## Lo que NO se puede verificar aquí (y por qué)
-
-- Compilación de la app completa y `cmake --build`: sin MSVC/administrador. La regla de
-  relanzar la app de `AGENTS.md` es de macOS y no aplica en esta máquina.
-- Escucha real y test de deck: no hay dispositivo de audio ni GUI.
-- Loop y BPM: se quedan como propuesta en el informe; su arreglo exige escucha.
 ---
 
-# P70: correcciones post-auditoría PR #5 (puntos 1-5)
+## Estado: IMPLEMENTADO (2026-12-01)
 
-> Usuario (2026-11-28): aplicar los puntos 1-5 del reporte; dejar BeatDetector y loop recursivo para revisión con pistas reales. `request_feedback: true` · `user_facing: true`.
+Los tres cambios se implementaron y compilaron (Release, 0 errores / 0 warnings propios) y la app se relanzó (PID 28160).
 
-## Cambios
-1. `YouTubeService.cpp`: default VIDEO (`return false`) — ya en working tree, se incluye en el commit.
-2. `YouTubeAudioDownloader.cpp`: `setExecutePermission` bajo `#if JUCE_POSIX` (Windows siempre false); no borrar binarios fuera del directorio propio; `getBinaryPath(bool onlyOwn)` para ignorar binarios externos fallidos.
-3. `Main.cpp`: `setUsingNativeTitleBar(true)` solo en Windows; en macOS barra no nativa para que el kiosco/F11/ESC funcione.
-4. `Main.cpp`: reservar 40 px para la title bar en el tamaño inicial de Windows.
-5. `CMakeLists.txt`: builds locales entre tags reportan `PROJECT_VERSION` (1.4.4) en vez del último tag (1.4.3); releases con `-DAPP_VERSION` del tag siguen intactos.
+- Selector de layout: badge "2 Bandejas" desplegable (PopupMenu) con opciones excluyentes; botón ONDA eliminado.
+- Fix margen SMP: franja ONDA calculada una sola vez (wavesHeight) y reutilizada → sin hueco bajo el sampler.
+- Video YouTube oculto en ONDA: videoPlayer->setVisible(isVideoMode && !ondaMode) en ambos decks.
 
-## Verificación
-- `cmake --build build` → 0 errores, 0 warnings propios; relanzamiento.
-- Sin tocar main, sin push/tag.
+Pendiente: QA visual en la app relanzada.
+
+
 ---
 
-# P71: decodificación 14-bit del crossfader DDJ-SB2
+# Plan — Stems listos de fábrica: modelos empaquetados + descarga integrada (P77)
 
-> Usuario (2026-11-28): "al mover el fader central que mezcla las bandejas, la UI se vuelve loco" con controladora conectada. Causa: el DDJ-SB2 envía crossfader como CC31 (MSB) + CC63 (LSB) en 14 bits; el fallback (modificado en P68) trata ambos como valores absolutos de 7 bits y dos caminos (mapping + fallback) setean el mismo fader con valores distintos. `request_feedback: true` · `user_facing: true`.
+## Objetivo y contexto
+
+El usuario reportó que **no ve los stems**. Diagnóstico confirmado: falta el modelo 2-stem
+(`uvr_mdxnet_voc_ft_fp16.onnx`, 33 MB) en las 3 rutas que busca la app:
+`Contents/Resources/models/`, `Contents/MacOS/models/`, y
+`~/Library/Application Support/DiscNativePro/models/`. Sin él,
+`TwoStemEngine::isModelAvailable()` → false y `DeckPlayer::loadAudioFile` cae al
+`else` que solo encola 4-stem (sin `stemsReady` ni `stems2Engaged`), así que la fila
+STEMS no se muestra. El modelo existe solo en el backup:
+`DiscNativePro-corrupto-20261124/assets/models/uvr_mdxnet_voc_ft_fp16.onnx`.
+
+**Requisito del usuario**: los stems deben aparecer solos, sin que el usuario corra
+comandos. Solución profesional = empaquetar los modelos en el bundle (CMake ya tiene el
+patrón `if (EXISTS ...)` → `Contents/Resources/models/`, y `modelFile()` ya busca ahí
+primero) + mecanismo de descarga integrado en Ajustes como fallback.
+
+Decisiones confirmadas con el usuario:
+- Empaquetar **ambos** modelos (2-stem 33 MB + 4-stem htdemucs 171 MB). ✅
+- Añadir **descarga en la app** para el modelo 4-stem cuando falte. ✅
 
 ## Cambios
-- `[MODIFY]` `src/midi/MidiManager.h/.cpp`: estado `crossMsb/crossLsb` y helper `applyPioneerCrossfader(cc,val)` que compone `val14 = (msb<<7)|lsb`, normaliza `/16383` y llama a `engine.setCrossfader(norm*2-1)`.
-- `[MODIFY]` hardware fallback: CC31/CC63 en ch7 pasan por el helper; CC8 genérico sigue con norm simple.
-- `[MODIFY]` `dispatchMappedAction` (`mixer_crossfader`): si perfil Pioneer y ch7+CC31/63 usa el mismo helper; si no, mantiene el valor simple. Un solo camino por mensaje.
 
-## Verificación
-1. `cmake --build build` → 0 errores, 0 warnings propios; relanzamiento.
-2. Con DDJ-SB2: crossfader sigue el dedo sin saltos; UI estable.
+### [NEW] `assets/models/uvr_mdxnet_voc_ft_fp16.onnx` (gitignored)
+- Copiar desde el backup (33 MB). No sube a git (ya ignorado en .gitignore).
+
+### [NEW] `assets/models/htdemucs_fp32.onnx` (gitignored)
+- Copiar desde el backup (171 MB). No sube a git.
+
+### [MODIFY] `CMakeLists.txt` — empaquetar ambos modelos al bundle
+- En el bloque P23 (APPLE), además del actual `if (EXISTS "${STEMS_MODEL}")`, añadir:
+  `set(TWOSTEM_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/assets/models/uvr_mdxnet_voc_ft_fp16.onnx")`
+  y un `if (EXISTS "${TWOSTEM_MODEL}")` con `add_custom_command POST_BUILD` que copie a
+  `Contents/Resources/models/`. Así la app queda autocontenida: 2-stem y 4-stem listos.
+- Revisar/ajustar el bloque WIN32 para que también copie ambos modelos junto al exe
+  (patrón equivalente al actual `if (EXISTS ...)`).
+
+### [MODIFY] `src/services/TwoStemEngine.cpp` — tolerancia a modelo faltante
+- `modelFile()` ya busca bundle→exe→app-support. Se mantiene; ahora el bundle lo trae.
+
+### [MODIFY] `src/ui/SettingsModalComponent.cpp` — sección Stems con descarga integrada
+- Añadir botón "Descargar modelo 4-stem (htdemucs)" visible cuando
+  `StemSeparationService::isModelAvailable()` es false, que lance la descarga a
+  `~/Library/Application Support/DiscNativePro/models/htdemucs_fp32.onnx` usando el
+  patrón de `UpdateService::downloadAndOpenReleaseAsset` (URL de release de assets,
+  progreso, hilo en background, verificación de tamaño).
+- Actualizar `stemsStatusDescription()` para reflejar "disponible tras descargar".
+- Mantener el mensaje "no disponible" solo si el usuario cancela.
+
+### [MODIFY] `src/services/StemSeparationService.*` — helper de ruta del modelo 4-stem
+- Añadir `static juce::File modelFile()` y `static bool isModelAvailable()` equivalentes
+  a los de `TwoStemEngine` pero para `htdemucs_fp32.onnx`, para centralizar la ruta que
+  usa la UI y el servicio.
+
+## Plan de verificación
+1. Copiar modelos a `assets/models/` y confirmar tamaños (33 MB / 171 MB).
+2. `cmake --build build --config Release -j 4` → 0 errores / 0 warnings propios.
+3. Verificar que el bundle quedó autocontenido:
+   `ls build/DiscNativePro_artefacts/Release/DiscNativePro.app/Contents/Resources/models/`
+   → debe contener `uvr_mdxnet_voc_ft_fp16.onnx` y `htdemucs_fp32.onnx`.
+4. Auto-relaunch + QA: cargar una pista sin stems previos → la fila STEMS aparece y el
+   modo Rápido (VOC/INST) funciona en vivo.
+5. QA descarga: simular falta del 4-stem (mover el modelo) → el botón "Descargar" aparece
+   en Ajustes y baja a App Support. Documentar en `walkthrough.md`.
+
+## Criterios de aceptación
+- CA1: la app empaquetada trae ambos modelos en `Contents/Resources/models/`.
+- CA2: sin comandos del usuario, al cargar una pista la fila STEMS aparece y el modo
+  Rápido 2-stem funciona en vivo.
+- CA3: el modo Completo 4-stem funciona (precalc) con el modelo embebido.
+- CA4: si el 4-stem falta, Ajustes ofrece descargarlo dentro de la app.
+- CA5: build 0/0 y app relanzada; documentado en walkthrough.
+
+## Desvíos esperados
+- No hay URL pública documentada para los modelos (se exportan con `tools/export_stems_model.py`).
+  La descarga integrada usará una URL de release configurable; como fallback robusto, la UI
+  permitirá elegir el archivo local. Si el usuario publica los modelos en un release de
+  GitHub, basta cambiar una constante.
+
+
 ---
 
-# P72: waves centrales congelados — timer robusto
+# PLAN FINAL P77 — Stems listos de fábrica (actualizado 2026-12-01)
 
-> Usuario (2026-11-28): canción sonando en bandeja 2 pero el wave central quedó paralizado; al reproducir bandeja 1, también. Causa probable: P52/P48 arrancan el timer solo desde `visibilityChanged()` con `isShowing()`; si el evento no se dispara (arranque, kiosco PR#5, escalado), el timer queda detenido. `request_feedback: true` · `user_facing: true`.
+## Decisiones finales del usuario
+- **Ambos modelos incluidos** en el bundle (2-stem 33 MB + 4-stem htdemucs 171 MB). La app
+  queda autocontenida: STEMS funciona desde el primer arranque, sin red ni comandos.
+- **Publicar los .onnx como assets de un release de GitHub** → URL real para el fallback.
+- La **descarga automática en Ajustes es el respaldo** (solo aparece si el modelo falta,
+  p. ej. builds experimentales/CI sin modelos).
+
+## Comportamiento esperado
+- Default: modo **Rápido — 2 stems**. Al cargar una pista, la fila STEMS (VOC/INST) aparece
+  al instante (separación en vivo).
+- Cambiar a **Completo — 4 stems**: sin descarga (modelo embebido); arranca el precalculo
+  de la pista y la fila pasa a VOC/DRM/BAS/OTH.
+- Si el modelo falta: Ajustes muestra botón "Descargar modelo" → baja desde el release de
+  GitHub (patrón UpdateService) a App Support/models, con progreso.
 
 ## Cambios
-- `[MODIFY]` `VerticalWaveform.cpp` y `ScrollingWaveform.cpp`: arrancar `startTimerHz(60)` en el constructor; `visibilityChanged()` usa `isVisible()` (no `isShowing()`) para detener/arrancar, evitando estados transitorios donde la ventana aún no es "showing".
+1. [NEW] assets/models/uvr_mdxnet_voc_ft_fp16.onnx + assets/models/htdemucs_fp32.onnx (gitignored).
+2. [MODIFY] CMakeLists.txt: copiar AMBOS modelos a Contents/Resources/models/ (patrón if EXISTS existente); equivalente WIN32.
+3. [MODIFY] src/services/TwoStemEngine.cpp: sin cambios funcionales (ya busca bundle primero).
+4. [NEW] src/services/StemSeparationService: helpers modelFile()/isModelAvailable() para htdemucs_fp32.onnx.
+5. [MODIFY] src/ui/SettingsModalComponent.cpp: estado real del modelo en la sección Stems; botón de descarga (fallback) con URL del release de GitHub + opción de elegir archivo local.
+6. [MODIFY] tools o docs: documentar la URL del release para el modelo.
 
 ## Verificación
-1. `cmake --build build` → 0 errores, 0 warnings propios; relanzamiento.
-2. Con pista sonando en 2 decks, el wave central avanza; alternar ONDA y volver no lo congela.
+- Build 0/0; bundle contiene ambos .onnx en Contents/Resources/models/.
+- Relaunch: cargar pista sin stems → fila STEMS visible; modo Rápido en vivo.
+- QA: quitar el 4-stem del bundle → botón de descarga en Ajustes; descarga OK a App Support.
+
+
 ---
 
-# P73: fila KEY LOCK + Key Shift + GRID debajo de PLAY/CUE/SYNC (modo ONDA)
+# ANEXO — Análisis multiplataforma de rutas (P77)
 
-> Usuario (2026-11-28): última edición del modo ONDA — los botones de key y el editor de beat deben ir uno al lado del otro, alineados como PLAY/CUE/SYNC, en una nueva fila debajo. Decisión: KEY LOCK + Key Shift (▼ 0 ▲) + GRID. `request_feedback: true` · `user_facing: true`.
+## Hallazgo clave
+La **copia al bundle en CMake ya es multiplataforma y correcta** (bloques APPLE/WIN32/LINUX
+existentes para STEMS_MODEL y STEMS2_MODEL):
 
-## Cambios
-- `[MODIFY]` `DeckComponent::resized()`: en modo ONDA crear una fila nueva (28 px) justo debajo de la barra PLAY|CUE|SYNC, repartida en tres celdas: `keyLockButton`, fila `keyShiftDown/keyShiftLabel/keyShiftUp` y `gridButton`. Se omiten esos tres bloques en `pitchArea` cuando ONDA está activo (sin duplicados). En 2 decks se mantiene el apilado original en la columna lateral.
+| SO | 2-stem (uvr) | 4-stem (htdemucs) |
+|---|---|---|
+| macOS | Contents/Resources/models/ | Contents/Resources/models/ |
+| Windows | <exe>/models/ | <exe>/models/ |
+| Linux | <exe>/models/ | <exe>/models/ |
 
-## Verificación
-1. `cmake --build build` → 0 errores, 0 warnings propios; relanzamiento.
-2. Modo ONDA: fila KEY LOCK | ▼ 0 ▲ | GRID alineada bajo PLAY|CUE|SYNC; columna lateral sin esos controles; 2 decks sin cambios.
+Y `TwoStemEngine::modelFile()` / `OnnxStemEngine::modelFile()` ya buscan exactamente esas
+rutas (bundle→exe→app-support). **La infraestructura de empaquetado no necesita cambios.**
+
+## Único problema real: appSupportDir()
+`appSupportDir()` (en TwoStemEngine.cpp y OnnxStemEngine.cpp) usa el string literal
+`"Application Support/DiscNativePro/models"` en TODOS los SO:
+- macOS: ~/Library/Application Support/DiscNativePro/models (correcto).
+- Windows: AppData\Roaming\Application Support\DiscNativePro\models (incorrecto: Windows
+  no usa "Application Support").
+- Linux: ~/.local/share/Application Support/DiscNativePro/models (incorrecto).
+
+Esto solo afecta al **fallback de descarga** (escribir el modelo en App Support). El resto
+del proyecto ya usa la convención correcta: `userApplicationDataDirectory` + "DiscNativePro"
+(SecrStore, YouTubeAudioDownloader, etc.), que JUCE resuelve por SO.
+
+## Cambios añadidos (multiplataforma)
+- [MODIFY] `TwoStemEngine.cpp` y `OnnxStemEngine.cpp`: reemplazar `appSupportDir()` por la
+  convención del proyecto (`userApplicationDataDirectory` + "DiscNativePro/models"), que en
+  macOS da ~/Library/Application Support/... y en Windows/Linux la ruta nativa correcta.
+  Alternativa: `#if JUCE_MAC / JUCE_WINDOWS / JUCE_LINUX` explícito (patrón ya usado en
+  SecretStore/InstallContext).
+- [MODIFY] `CMakeLists.txt`: **sin cambios** — la copia a bundle ya cubre los 3 SO.
+- Verificación multiplataforma: el CI de Linux (build-linux.yml) compilará; revisar por
+  código que `modelFile()` en Win/Linux encuentre `<exe>/models`.
+
+## Notas de diseño (para no romper en otros SO)
+1. La descarga de fallback SIEMPRE escribe al dir writable del SO (AppData/local share),
+   NUNCA a Contents/Resources (read-only en macOS firmado).
+2. Nombres de archivo en constantes exactas (`htdemucs_fp32.onnx`, `uvr_mdxnet_voc_ft_fp16.onnx`)
+   porque Linux es case-sensitive.
+3. `existsAsFile()` + `createDirectory()` antes de escribir (patrón ya usado en SecretStore).
+
+
 ---
 
-# P75: achicar fila decks/mixer a 260 px y knobs EQ en modo ONDA
+## Estado FINAL P77 (2026-12-01)
 
-> Usuario (2026-11-28): sobra espacio arriba de PLAY/CUE/SYNC → achicar bandejas para más browser y bajar knobs HIGH/MID/LOW/FILTER. Decisiones: fila 300→260 px, knobs 44–72→36–56 px, ancho del centro se mantiene en 180 px. `request_feedback: true` · `user_facing: true`.
+**IMPLEMENTADO, COMPILADO Y PUBLICADO:**
+1. Modelos empaquetados en el bundle: `Contents/Resources/models/{htdemucs_fp32,uvr_mdxnet_voc_ft_fp16}.onnx` (verificado ls).
+2. Fix multiplataforma `appSupportDir()` (#if JUCE_MAC) en TwoStemEngine y OnnxStemEngine.
+3. `StemSeparationService::downloadModelIfMissingAsync` + botón en Ajustes (fallback).
+4. **Release GitHub creado**: `models-v1` con asset `htdemucs_fp32.onnx` (171 MB). URL real en código:
+   `https://github.com/axel-molina/DiscNativePro/releases/download/models-v1/htdemucs_fp32.onnx` (verificado HTTP 200, 171373582 bytes).
+5. Build Release 0 errores; app relanzada PID 5857.
 
-## Cambios
-- `[MODIFY]` `src/ui/MainComponent.cpp`: `libHeight` y recorte de fila usan 260 en vez de 300 (ONDA).
-- `[MODIFY]` `src/ui/ChannelStripComponent.cpp`: en ONDA `knobH = jlimit(36, 56, ...)` (antes 44–72).
-- 2 decks y ancho del centro (180 px) sin cambios.
+Pendiente: QA visual de stems (fila STEMS al cargar pista, modo Completo 4-stem).
+
+
+---
+
+# Plan — Flujo YouTube sin mouse + Sampler por controladora (P78)
+
+## Objetivo y contexto
+Dos features de workflow en vivo para la controladora (perilla de navegación del
+browser y pads), para operar sin mouse:
+
+**A) YouTube sin mouse**
+1. Al entrar al modo YouTube (rail, IA o descargas), el foco va **automáticamente** al
+   buscador (`searchBox` de `YouTubeLibraryView`) para tipear de inmediato.
+2. **Enter de la controladora** (`browser_push` = NoteOn ch7 nota 65, 0x96) → dispara la
+   búsqueda con el texto actual del buscador (SIEMPRE busca, decisión del usuario).
+3. **Rueda** (`browser_rotate` = CC ch7 cc64) → navega los resultados de YouTube igual que
+   las pistas locales (resalta la fila).
+4. **Load d1/d2** (`browser_load_d1/d2` = NoteOn ch7 notas 70/71) → cargan el resultado
+   de YouTube resaltado en el deck correspondiente.
+5. Tras cada carga, **re-enfocar** el buscador (decisión del usuario).
+
+**B) Sampler por controladora**
+1. Botón **toggle del panel** = NoteOn ch1 nota 34 (0x90) → activa/desactiva `samplerPanel`
+   (misma lógica que `topBar.onSmpClicked`).
+2. **Pads** (solo disparo; la carga de sample sigue por mouse/arrastre, decisión usuario):
+   - ch8 (0x97) notas 48,49,50,51 → SamplerBank slots 0,1,2,3 (deck A / 4 primeros).
+   - ch9 (0x98) notas 48,49,50,51 → SamplerBank slots 4,5,6,7 (deck B / 4 restantes).
+3. Los pads **siempre disparan** aunque el panel esté oculto (decisión usuario):
+   `audioEngine.getSampler().trigger(slot)`.
+
+## Verificación de rutas/colisiones MIDI (ya confirmadas)
+- 1:34, 8:48-51, 9:48-51 → **libres**.
+- 7:65 (browser_push), 7:70 (load d1), 7:71 (load d2) → ya existen, se reutilizan.
+- `numSlots = 8` en SamplerBank; slot index = índice de pad (0-7).
+
+## Cambios propuestos
+
+### [MODIFY] `src/ui/YouTubeLibraryView.h/.cpp`
+- Publicar: `void focusSearchBox()` (`searchBox.enterKeyJustPressed`→ ya `onReturnKey` hace
+  `performSearch`; se agrega método que hace `searchBox.grabKeyboardFocus()` + select all).
+- Publicar: `void navigateResults(int delta)` (mueve `table` selectedRow dentro de
+  `searchResults`, `scrollToEnsureRowIsOnscreen`).
+- Publicar: `int selectedRow() const` y `void loadSelectedToDeck(int deckIndex)` (usa
+  `onLoadTrack` existente con `searchResults[row]`).
+- Publicar: `void runSearchFromBox()` → `performSearch(searchBox.getText())`.
+- En `performSearch`: al terminar (resultados listos), mover foco a la tabla para que la
+  rueda resalte filas (o dejarlo, según pruebe). [detalle a validar en vivo]
+
+### [MODIFY] `src/ui/LibraryComponent.h/.cpp`
+- `navigateBrowser/handleBrowseClick/loadSelectedTrack`: despachar por `currentMode`.
+  - Local/otro → comportamiento actual.
+  - YouTube → delegar en `youtubeView->navigateResults/runSearchFromBox/loadSelectedToDeck`.
+- `setLibraryMode`: cuando `isYt`, además de `updateApiStatus()`, llamar
+  `youtubeView->focusSearchBox()`.
+- Nuevo getter `bool isYouTubeMode() const { return currentMode == LibraryMode::YouTube; }`.
+
+### [MODIFY] `src/ui/MainComponent.h/.cpp`
+- Extraer `void toggleSamplerPanel()` (bloque actual de `topBar.onSmpClicked`).
+- Conectar `midiManager.onToggleSampler = [this](){ toggleSamplerPanel(); }`.
+- Conectar `midiManager.onSamplerPad = [this](int slot){ if (slot>=0 && slot<SamplerBank::numSlots) audioEngine.getSampler().trigger(slot); }`.
+- Tras cargar YouTube (en `library.onLoadYouTubeTrack`), re-enfocar: `library.refocusYouTubeSearch()` (nuevo método que delega a youtubeView->focusSearchBox()).
+
+### [MODIFY] `src/midi/MidiMapping.h/.cpp`
+- Nuevas acciones: `toggle_sampler` (NoteOn ch1 nota 34), `sampler_pad1..8`
+  (ch8 notas 48-51 = pads 1-4; ch9 notas 48-51 = pads 5-8). Registrar en la lista de ids
+  (línea ~77) y en `add(...)` (sección Browser/Pads) con deckIndex -1 (no depende de deck).
+- `browser_push/rotate/load`: ya existen; sin cambio de mapeo.
+
+### [MODIFY] `src/midi/MidiManager.h/.cpp`
+- Nuevos callbacks: `std::function<void()> onToggleSampler`, `std::function<void(int)> onSamplerPad`.
+- En `handleIncomingMidiMessage`: caso `toggle_sampler` → onToggleSampler; `sampler_padN` →
+  onSamplerPad(N-1). Solo en NoteOn.
+
+## Plan de verificación
+1. Compilar con `/opt/homebrew/bin/cmake --build build --config Release -j 2` → 0 errores/warnings propios.
+2. Auto-relaunch (regla AGENTS.md).
+3. QA con controladora real (DDJ/SB2 del usuario):
+   - Entrar a YouTube con el rail → foco en buscador automático.
+   - Tipear, perilla push (0x96) → búsqueda se ejecuta.
+   - Girar perilla → recorre resultados.
+   - Load d1/d2 → carga en deck y re-enfoca buscador.
+   - Botón sampler (0x90/34) → alterna panel.
+   - Pads 48-51 (ch8/ch9) → disparan slots 0-3 y 4-7.
+4. Documentar en `walkthrough.md`.
+
+## Notas
+- El sistema está actualizando el SO y con RAM al límite: el build podrá fallar por fork;
+  si pasa, reintentar o pedir cierre de Brave.
+- `enterKeyJustPressed` del `TextEditor` ya existe (`onReturnKey`), pero el foco por teclado
+  físico del Mac es aparte del botón de la controladora; el botón usa `runSearchFromBox`.
+
+
+---
+
+## P78 ESTADO: IMPLEMENTADO (2026-12-01)
+Build Release 0 errores, app relanzada PID 7752. YouTube sin mouse + sampler por controladora (toggle 1:34, pads 8:48-51→0-3, 9:48-51→4-7). Pendiente QA del usuario.
+
+---
+
+# Plan — P79: Video de YouTube con cue (híbrido imagen muda + audio por mixer) + prefetch
+
+## Objetivo
+Que el modo Video de YouTube respete la controladora (cue/PFL/crossfader): el **audio pasa por el DeckPlayer/mixer** (cue funciona) mientras el **video WKWebView queda mudo como imagen sincronizada**, con **prefetch** del audio al navegar resultados (±1) para que el Load sea casi instantáneo, y **stopgap** (audio del sistema mientras baja) para nunca tener silencio.
+
+Decisiones del usuario:
+- Reconvertir **modo Video** en híbrido (imagen muda + audio por mixer). Se mantiene un toggle avanzado para video puro (salida del sistema) por compatibilidad.
+- Prefetch **resaltado ±1**.
+- **Stopgap**: si el audio no terminó al pulsar Load, el video suena por el sistema unos segundos y al terminar la descarga se hace crossfade al audio del mixer.
+- **Re-sync periódico**: re-seek del video si la deriva supera ~1.5 s (costo CPU bajo).
+
+## Contexto técnico (verificado en código)
+- Modo video hoy: WKWebView con iframe YouTube → audio sale por CoreAudio default (NO por el mixer) → sin cue. deck.stop() y isVideoMode=true; togglePlayPause solo maneja videoPlayer y pausa el deck.
+- YouTubeVideoComponent::setVolume(vol) → JS setVolume() (se puede poner 0 = mudo). Existen seekTo/play/pause.
+- Modo audio hoy: descarga completa (yt-dlp -f ba[ext=m4a]) → loadAudioFileNow (cue OK, sin imagen, latencia 1ª vez). Caché por videoId.
+- P78 ya navega resultados por rueda → hook natural para el prefetch.
+
+## Cambios propuestos
+
+### 1) Modo Video → híbrido (DeckComponent)
+- En loadYouTubeVideoNow (rama !audioMode): mantener WKWebView (imagen) pero videoPlayer->setVolume(0) (mudo). No deck.stop() ni bloquear el deck: usar el deck como motor de audio.
+- Cargar el audio: si caché existe → loadAudioFileNow inmediato (instantáneo, cue OK). Si no → descarga en background; stopgap (video suena por el sistema) mientras baja; al completar, crossfade al deck (audio por mixer).
+- isVideoPlaying se sincroniza con deck.isPlaying() (play/pause del deck controlan ambos).
+- togglePlayPause/playVideo/pauseVideo: en híbrido delegar en deck.play()/pause() y reflejar en el video (play/pause del WebView para que la imagen siga).
+- Timer resync: si |videoPosition - deck.getPosition()| > 1.5 s → videoPlayer->seekTo(deckPos) (cada ~1 s, solo si diferencia grande).
+- isVideoMode=true para la UI (imagen), pero el audio vive en el deck; hotcues/loops/cue siguen sobre el deck.
+
+### 2) Prefetch en navegación (YouTubeLibraryView + DeckComponent hook)
+- En navigateResults(delta) (P78): si el resultado resaltado y ±1 no están cacheados, disparar YouTubeAudioDownloader::downloadAudioAsync en background (dedupe por videoId con isDownloading).
+- Exponer DeckComponent::prefetchYouTubeAudio(id, title, artist) que use el mismo downloader y meta al caché.
+
+### 3) Stopgap + crossfade
+- El stopgap es el estado actual del modo video (video suena por el sistema) hasta que el audio termine. Al completar: loadAudioFileNow(file) + deck.play() si corresponde, y el video pasa a mudo (volumen 0). Transición suave (mismo audio, no corte).
+- Si el usuario pausa durante el stopgap, pausar también el video (ya cableado).
+
+### 4) UI: toggle avanzado 'video puro' (opcional)
+- Mantener el botón 'Video' como híbrido (default). Añadir en Ajustes o en la vista un toggle 'Salida directa (sin cue)' para volver al comportamiento actual (WKWebView con audio por el sistema) si alguien lo necesita.
+
+## Plan de verificación
+1. Compilar --build build --config Release -j 2 → 0 errores/warnings propios.
+2. Auto-relaunch.
+3. QA con controladora: cargar video → suena por el cue (headphones) al pre-escuchar; play → suena por master; rueda navega y hace prefetch; load de pista nueva → stopgap + crossfade sin silencio; hotcues/loops sobre el audio real; deriva de imagen re-sincroniza.
+4. Documentar en walkthrough.md.
+
+## GATE de decisión (acordado)
+Si el prefetch/latencia no convence en vivo, se descarta el prefetch y se va por la variante SIN prefetch (esperar 1-4 s la primera vez, más simple y seguro). El resto (híbrido + stopgap) se mantiene.
+
+## Riesgos / notas
+- La imagen puede desfasarse con pitch extremo (±8 %) o salto a hotcue; el re-sync periódico lo corrige en ~1.5 s. Aceptable para cue/pre-escucha.
+- CPU extra del WebView en un Mac de 8 GB ya ajustado: monitorizar; si molesta, congelar imagen en pitch (opción de respaldo documentada).
+- El audio por el mixer no es 'igual' al del sistema (el deck aplica pitch/gain); es el esperado.
+
+---
+
+## P79 ESTADO: IMPLEMENTADO (2026-12-01)
+Build Release 0 errores, app relanzada PID 16522. Híbrido + prefetch ±1 + stopgap + resync. Pendiente QA del usuario (GATE: descartar prefetch si no convence).
+
+---
+
+# Plan — P80: borrar canciones del disco + retención de caché de YouTube (P79)
+
+## Objetivo
+1) Poder eliminar canciones de cualquier carpeta (biblioteca local, Descargas, caché YouTube)
+   desde menú contextual (clic derecho), **sin confirmación** (decisión usuario).
+2) Los audios temporales del modo híbrido P79 **se borran al cerrar la app** y además hay
+   **límite de caché de 500 MB con borrado automático** (decisión usuario).
+
+## Contexto verificado
+- Caché P79: ~/Library/Caches/DiscNativePro/YouTubeAudio/<videoId>.m4a (persistente,
+  `YouTubeAudioDownloader::getCacheFolder()`). getCachedAudioFile busca primero en Descargas
+  (permanente) y luego en esta caché.
+- Biblioteca local: `LibraryComponent::showTrackContextMenu(rowNumber)` ya tiene menú con
+  'Editar BPM / beat grid', 'Quitar de playlist',等. `filteredTracks[i].file`.
+- Vista YouTube (`YouTubeLibraryView`): tabla de resultados con компонент `YtDownloadButtonComponent`;
+  **no tiene menú contextual aún**.
+- Shutdown: `Main.cpp::shutdown()` ya llama a SparkleBridge/StemSeparationService/AppFonts shutdown.
+- Descargas: carpeta configurable en Ajustes (`YouTubeService::getDownloadsFolder()`).
+
+## Cambios propuestos
+
+### A) Borrar canción del disco (menú contextual, sin confirmación)
+- LibraryComponent::showTrackContextMenu: añadir item 'Eliminar archivo del disco' que
+  para cada fila seleccionada borra `track.file.deleteFile()` (y elimina del modelo/cache).
+  Solo para filas de archivo real (no items de playlist vacíos). No tocar eliminación de playlist.
+- YouTubeLibraryView: añadir menú contextual en la tabla de resultados (mouseUp con
+  isPopupMenu) con item 'Eliminar audio en caché' → borra el .m4a cacheado de ese videoId
+  (si existe). No borra el archivo permanente de Descargas a menos que el usuario lo elija
+  explícitamente en la vista de Descargas.
+- Vista de Descargas (LibraryComponent modo Local apuntando a la carpeta de descargas): el
+  mismo menú contextual de la biblioteca local ya permite borrar el archivo del disco.
+
+### B) Retención de caché de P79
+- YouTubeAudioDownloader: nuevo `static void clearCache()` (borra todos los .m4a en
+  getCacheFolder) y `static void enforceCacheLimit(int maxMB = 500)` que ordena por
+  getLastModificationTime y borra los más viejos hasta bajar de 500 MB.
+- Llamar `clearCache()` en `Main.cpp::shutdown()` → los audios del modo híbrido NO sobreviven
+  al reinicio (decisión usuario).
+- Llamar `enforceCacheLimit(500)` al terminar cada descarga (en downloadAudioAsync, tras
+  mover el archivo al caché) → acotación automática por si se descarganMany videos en una sesión.
+- UI: en Ajustes → sección Descargas/Stems, botón 'Limpiar caché de YouTube' (opcional, útil).
+
+## Plan de verificación
+1. Build Release 0 errores; auto-relaunch.
+2. QA: clic derecho en canción local → se borra del disco sin diálogo; en resultado YouTube →
+   se borra su caché .m4a.
+3. QA: descargar videos hasta superar 500 MB → se borran los más viejos; cerrar app → caché vacía.
+4. Documentar en walkthrough.md.
+
+## Notas
+- 'Sin confirmación' es decisión explícita del usuario; se documenta en el menú con tooltip.
+- Borrar la caché al cerrar NO afecta a los archivos permanentes en la carpeta Descargas.
+- getCachedAudioFile sigue priorizando Descargas, así que esos audios sí sobreviven al reinicio.
+---
+
+# P80b — Prefetch solo del video en highlight (reduce basura en caché)
+
+## Objetivo
+El usuario reportó que descargar los videos aledaños (±1) generaba mucha basura. Cambiar el
+prefetch de P79 para que **solo se descargue el video resaltado (highlight)** al navegar con
+la rueda. Queda integrado con P80 (borrado al cerrar + límite 500 MB).
+
+## Cambio
+- YouTubeLibraryView::navigateResults(): en lugar de invocar onPrefetchResult para cur-1, cur,
+  cur+1, invocar **solo para `cur`** (el resaltado). Se mantiene el dedupe interno del
+  downloader por videoId.
+- Efecto: al girar la rueda, se descarga únicamente el video donde se detiene el highlight.
+  Los vecinos ya no se bajan. Menos datos y menos archivos temporales.
 
 ## Verificación
-1. `cmake --build build` → 0 errores, 0 warnings propios; relanzamiento.
-2. Modo ONDA: fila más baja, browser más alto, knobs más chicos; pitch y controles sin solapes.
+- Build 0/0 + QA: girar rueda → solo se descarga el resaltado (verificar caché con un solo .m4a
+  nuevo tras parar en un video).
+
+---
+
+## P80/P80b ESTADO: IMPLEMENTADO (2026-12-01)
+Build 0 errores, app relanzada PID 21551. Incluye regla de descargas (toggle=manguar, auto=solo caché), prefetch solo highlight, borrado de caché al cerrar + límite 500MB, menú Eliminar archivo. Pendiente QA usuario.
+
+---
+
+# Plan — P82: seguir la salida de audio de la controladora detectada
+
+## Objetivo
+Cuando el usuario lo active (toggle default OFF), al conectar una controladora la app
+cambia su salida de audio al dispositivo de audio de esa controladora, y al desconectar
+restaura el dispositivo anterior. Evita el problema del cue saliendo por el SO.
+
+## Decisiones del usuario
+- Toggle en Ajustes→Dispositivos 'Seguir salida de la controladora', **default OFF**.
+- Emparejamiento **por nombre del MIDI**: buscar dispositivo de audio cuyo nombre contenga
+  el mismo identificador (p.ej. MIDI 'DDJ-SB2' → audio 'DDJ-SB2 Audio'). Si no coincide, no cambiar.
+- Al desconectar: **restaurar exactamente el dispositivo que estaba activo antes** de conectar.
+
+## Contexto verificado
+- MidiManager: `connectedDevices` (StringArray de nombres MIDI), `updateControllerProfile()`
+  detecta la familia y dispara `onDevicesChanged()` al conectar/desconectar.
+- AudioEngine: `getDeviceManager()` expone juce::AudioDeviceManager; `setAudioDeviceSetup(setup,true)`
+  ya se usa en SettingsModalComponent.cpp:3112.
+- SettingsModalComponent: `setupDevicesTab()` tiene AudioDeviceSelectorComponent y la sección
+  'Enrutamiento de Salidas de Audio (Pioneer DDJ / Multi-Canal)'.
+
+## Cambios propuestos
+
+### 1) Preferencia persistente (nuevo helper)
+- En YouTubeService o un nuevo SettingsHelper: `static bool isFollowControllerAudioEnabled()`
+  (default false) y setter, guardado en settings.json (clave 'followControllerAudio').
+  [Mejor: ponerlo en un namespace de settings general, pero se reutiliza el patrón existente.]
+
+### 2) MidiManager: observar conexiones con nombre
+- Callback existente `onDevicesChanged` ya dispara. Añadir `onControllerConnected(const StringArray& names)`
+  y `onControllerDisconnected()` con los nombres de connectedDevices (o reutilizar onDevicesChanged
+  y que MainComponent consulte `midiManager.getConnectedDevices()`).
+- Exponer getter `const juce::StringArray& getConnectedDevices() const`.
+
+### 3) MainComponent: lógica de seguimiento (nuevo método)*
+- Miembro `juce::String audioDeviceBeforeController;` (vacío = no guardado).
+- Al conectar (onDevicesChanged, si toggle activo):
+  - Para cada nombre MIDI, buscar en `deviceManager.getAvailableDeviceTypes()` →
+    `getDeviceNames(true,false)` un dispositivo de audio cuyo nombre contenga el token del MIDI
+    (normalizado: quitar espacios, lowercase; p.ej. 'ddj-sb2' en 'ddj-sb2 audio').
+  - Si encuentra: guardar el setup actual (`deviceManager.getAudioDeviceSetup()`) en
+    audioDeviceBeforeController SOLO si aún no guardado; crear setup con el nuevo deviceName
+    (mismo sampleRate/bufferSize/outputChannels), aplicar `setAudioDeviceSetup(setup,true)`.
+- Al desconectar (connectedDevices vacío y audioDeviceBeforeController no vacío):
+  - Restaurar el setup guardado (deviceName + sampleRate + bufferSize) y limpiar el string.
+- Solo actuar si el toggle está activo; si se desactiva mientras hay controladora conectada,
+  restaurar también.
+
+### 4) UI: toggle en Ajustes→Dispositivos
+- SettingsModalComponent: `ToggleButton followControllerToggle` en la sección Dispositivos,
+  texto 'Seguir la salida de audio de la controladora conectada'. Al cambiar: guardar preferencia.
+  Añadir a resized/updateTabVisibility/accesibilidad (patrón existente).
+
+## Verificación
+1. Build 0 errores, auto-relaunch.
+2. QA: toggle OFF (default) → conectar controladora no cambia salida.
+3. QA: toggle ON → conectar DDJ-SB2 → salida pasa a 'DDJ-SB2 Audio'; desconectar → vuelve al dispositivo anterior.
+4. QA: conectar controladora sin dispositivo de audio coincidente → no cambia nada.
+
+## Riesgos / notas
+- Cambiar el AudioDeviceManager mientras suena puede causar un corte breve; se hace solo en
+  el evento de conexión/desconexión, no en cada tick.
+- Emparejar por nombre es heurístico: si el MIDI es 'DDJ-SB2' y el audio 'Pioneer DDJ-SB2',
+  coincide; si no, no se cambia (seguro).
+- JUCE enumera dispositivos de audio por tipo (CoreAudio, WASAPI, ALSA); hay que iterar tipos.
+---
+
+# P82b — Categoría 'Stems' en el modal MIDI
+
+## Requerimiento
+El usuario quiere poder mapear los stems desde la configuración. Hoy las 10 acciones de
+stems están dentro de la categoría 'Pads' en Ajustes→MIDI, mezcladas con hotcues/performance.
+
+## Decisión
+- Crear una categoría nueva `MidiActionCategory::Stems` en MidiMapping.h/.cpp.
+- Mover las 10 acciones `pad_stems_active_d1/d2` y `pad_stem_{vocals,drums,bass,other}_d1/d2`
+  de la categoría Pads a la nueva Stems (IDs, defaults y comportamiento NO cambian).
+- En MidiMappingTableComponent: añadir item 'Stems' al combo de categorías (índice 7) y
+  filtrar `a.category == MidiActionCategory::Stems`. Actualizar también refreshLanguage().
+
+## Verificación
+- Ajustes→MIDI→categoría 'Stems' muestra las 10 acciones y permite aprender/remapearlas.
+
+---
+
+# P83 — Borde del árbol de carpetas redimensionable (persistente)
+
+## Requerimiento
+El usuario quiere poder expandir el árbol de archivos (sidebar izquierdo de la biblioteca)
+arrastrando su borde derecho, igual que redimensiona las columnas de la tabla. Hoy el ancho
+es un fijo de 216 px (LibraryComponent.cpp:2504).
+
+## Decisión confirmada (AskUserQuestion)
+- Ancho **persistente**: guardado en settings.json clave `library.folderTreeWidth`;
+  al reiniciar conserva el tamaño.
+- Límites: 160–420 px; default 216 px si la clave no existe.
+- Cursor ⇔ sobre el borde; realce sutil (azul accent) en hover/drag para que el
+  agarre sea visible.
+
+## Cambios
+### 1) [MODIFY] src/ui/LibraryComponent.h
+- Struct mínimo `TreeEdgeGrip : juce::Component` (mouseDown/mouseDrag/mouseUp +
+  std::function callbacks, mouseCursor LeftRightResizeCursor, paint transparente).
+- Miembros: `TreeEdgeGrip treeEdgeGrip;`, `int folderTreeWidth { 216 };`,
+  `bool treeEdgeDragging { false };`, `int treeDragStartWidth/X;`.
+
+### 2) [MODIFY] src/ui/LibraryComponent.cpp
+- Ctor: cargar `library.folderTreeWidth` de settings.json (patrón merge JSON igual a
+  readFloatSetting de AudioEngine.cpp:91, vía AudioEngine::getSettingsFile()), clamp 160..420;
+  addAndMakeVisible(treeEdgeGrip).
+- resized(): `area.removeFromLeft(folderTreeWidth)` en vez de 216 fijo; grip de 5 px de ancho
+  pegado al borde derecho del sidebar (visible solo en modo Mis Archivos; ocultar en los
+  early-return de USB/YouTube/AIMatch/SoundCloud).
+- Drag: `folderTreeWidth = jlimit(160, 420, treeDragStartWidth + dx)` + `resized()` en vivo.
+- Drag end (mouseUp): persistir el ancho una sola vez (evita escrituras a disco por pixel).
+- Highlight: grip pinta azul accent conAlpha 0.35 en hover/drag, invisible en reposo.
+
+## Verificación
+1. Build Release 0 errores / 0 warnings con /opt/homebrew/bin/cmake --build build
+   --config Release -j 2; auto-relaunch (pkill + open Release + pgrep).
+2. QA: arrastrar borde → árbol cambia entre 160 y 420 px, la tabla se reacomoda sin solapes.
+3. QA: reiniciar la app → el ancho elegido se conserva.
+4. QA: modos YouTube/USB/AI Match/SoundCloud sin grip ni cambio de layout.
+
+---
+
+# P84 — Bug: play() tras fin de pista no reproduce
+
+## Causa (diagnosticada)
+- Check End of Track (DeckPlayer.cpp:854-859): al terminar, `playing=false` y el cursor
+  queda parked EN la duración (`seekTargetSec = trackDurationSeconds`).
+- `DeckPlayer::play()` (:906-912) solo hace `playing=true`; con el cursor en la duración,
+  el check de fin se re-dispara en el primer bloque y vuelve a apagar el transporte.
+  Todos los caminos (botón PLAY DeckComponent.cpp:1341, teclas q/p vía togglePlayPause,
+  MIDI play) pasan por aquí.
+- El orden del callback es seguro para el fix: `seekPending` se consume ANTES del check
+  de fin (DeckPlayer.cpp:429 vs :854), así que un seek a 0 desde play() se aplica en el
+  mismo bloque y el transporte arranca sin carrera.
+
+## Fix
+### [MODIFY] src/audio/DeckPlayer.cpp — `play()` (:906)
+```cpp
+void DeckPlayer::play()
+{
+    if (loaded.load())
+    {
+        // P84: tras llegar al fin, el cursor queda parked en la duración y el
+        // check de fin re-apagaba el transporte. Comportamiento estándar DJ:
+        // play desde el final reinicia desde el principio.
+        const double dur = trackDurationSeconds.load();
+        if (dur > 0.0 && getPosition() >= dur - 1e-4)
+            setPosition(0.0);
+        playing.store(true);
+    }
+}
+```
+- Decisión: reinicia desde 0.0 (no desde el cue point); el cue tiene su propio botón.
+- Cero asignaciones/bloqueos nuevos en el callback (el cambio es solo en play(), hilo UI).
+
+## Verificación
+1. Build Release 0 errores / 0 warnings (-j 2); auto-relaunch + pgrep.
+2. QA: dejar una canción llegar al final → PLAY vuelve a sonar desde el inicio.
+3. QA: tecla q/p y botón PLAY de ambas bandejas; CUE y seek no cambian de comportamiento.
+4. QA: play normal en medio de pista y pausa/play sin salto a 0 (regresión).
+---
+
+# P83b — Bug visual: divisoria fantasma en medio del árbol de carpetas
+
+## Causa (diagnosticada)
+- Reporte del usuario: "funciona, pero hay una línea rara en medio" (árbol arrastrado
+  a ~410px en el screenshot).
+- `LibraryComponent::paint()` (LibraryComponent.cpp:2512) dibuja la divisoria vertical
+  del sidebar en x=258 FIJA ("42 rail + 216 ancho original"). Con P83 el ancho ahora es
+  variable (160–420), así que al arrastrar el árbol la línea queda flotando dentro
+  del panel. La línea clara del borde derecho es el grip (comportamiento normal).
+
+## Fix
+### [MODIFY] src/ui/LibraryComponent.cpp — `paint()` (:2512)
+```cpp
+g.drawVerticalLine(42 + folderTreeWidth, 0.0f, bounds.getHeight()); // after "Mis Archivos" sidebar (P83: sigue al ancho arrastrable)
+```
+- Cambio de 1 línea; sin impacto en el audio ni en otros modos (el early-return de
+  modos != Local queda igual).
+
+## Verificación
+1. Build Release 0 errores / 0 warnings (-j 2); auto-relaunch + pgrep.
+2. QA: arrastrar el borde del árbol → la divisoria oscura acompaña al borde en todo
+   momento, sin línea fantasma en el medio.

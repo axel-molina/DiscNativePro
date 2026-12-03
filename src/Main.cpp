@@ -4,6 +4,7 @@
 #include "ui/AppLookAndFeel.h"
 #include "services/StemSeparationService.h"
 #include "services/UpdateService.h"
+#include "services/YouTubeAudioDownloader.h"
 
 #if JUCE_MAC
     #include "services/MacSparkleUpdater.h"
@@ -153,6 +154,9 @@ public:
         // P67: fuentes embebidas antes de que el registro de CoreText muera en
         // el teardown estático de exit() (mismo patrón que ORT arriba).
         AppFonts::shutdown();
+        // P80: la caché temporal de YouTube es desechable; al cerrar se borra
+        // por completo. La carpeta de Descargas (audio guardado) se conserva.
+        YouTubeAudioDownloader::getInstance().clearCache();
         mainWindow = nullptr;
     }
 

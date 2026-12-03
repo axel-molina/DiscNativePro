@@ -907,6 +907,12 @@ void DeckPlayer::play()
 {
     if (loaded.load())
     {
+        // P84: tras llegar al fin, el cursor queda parked en la duración y el
+        // check de fin re-apagaba el transporte. Comportamiento estándar DJ:
+        // play desde el final reinicia desde el principio.
+        const double dur = trackDurationSeconds.load();
+        if (dur > 0.0 && getPosition() >= dur - 1e-4)
+            setPosition(0.0);
         playing.store(true);
     }
 }

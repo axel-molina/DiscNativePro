@@ -198,18 +198,19 @@ void MidiMappingManager::initialiseDefaultDefinitions()
     add("pad_roll_d2", "Loop Roll (mantener, Deck 2)", "Loop Roll (hold, Deck 2)", MidiActionCategory::Pads, 1, MidiMessageType::NoteOn, 9, 6);
     add("pad_slip_d2", "Slip Mode (Deck 2)", "Slip Mode (Deck 2)", MidiActionCategory::Pads, 1, MidiMessageType::NoteOn, 9, 7);
 
-    // P22: stems (toggle binario de ganancia + master on/off)
-    add("pad_stems_active_d1", "Stems ON/OFF (Deck 1)", "Stems ON/OFF (Deck 1)", MidiActionCategory::Pads, 0, MidiMessageType::NoteOn, 8, 100);
-    add("pad_stem_vocals_d1", "Stem Vocals (Deck 1)", "Stem Vocals (Deck 1)", MidiActionCategory::Pads, 0, MidiMessageType::NoteOn, 8, 101);
-    add("pad_stem_drums_d1", "Stem Drums (Deck 1)", "Stem Drums (Deck 1)", MidiActionCategory::Pads, 0, MidiMessageType::NoteOn, 8, 102);
-    add("pad_stem_bass_d1", "Stem Bass (Deck 1)", "Stem Bass (Deck 1)", MidiActionCategory::Pads, 0, MidiMessageType::NoteOn, 8, 103);
-    add("pad_stem_other_d1", "Stem Other (Deck 1)", "Stem Other (Deck 1)", MidiActionCategory::Pads, 0, MidiMessageType::NoteOn, 8, 104);
+    // P22 / P82b: stems (toggle binario de ganancia + master on/off).
+    // Categoría propia "Stems" para que no se mezclen con los pads en Ajustes.
+    add("pad_stems_active_d1", "Stems ON/OFF (Deck 1)", "Stems ON/OFF (Deck 1)", MidiActionCategory::Stems, 0, MidiMessageType::NoteOn, 8, 100);
+    add("pad_stem_vocals_d1", "Stem Vocals (Deck 1)", "Stem Vocals (Deck 1)", MidiActionCategory::Stems, 0, MidiMessageType::NoteOn, 8, 101);
+    add("pad_stem_drums_d1", "Stem Drums (Deck 1)", "Stem Drums (Deck 1)", MidiActionCategory::Stems, 0, MidiMessageType::NoteOn, 8, 102);
+    add("pad_stem_bass_d1", "Stem Bass (Deck 1)", "Stem Bass (Deck 1)", MidiActionCategory::Stems, 0, MidiMessageType::NoteOn, 8, 103);
+    add("pad_stem_other_d1", "Stem Other (Deck 1)", "Stem Other (Deck 1)", MidiActionCategory::Stems, 0, MidiMessageType::NoteOn, 8, 104);
 
-    add("pad_stems_active_d2", "Stems ON/OFF (Deck 2)", "Stems ON/OFF (Deck 2)", MidiActionCategory::Pads, 1, MidiMessageType::NoteOn, 9, 100);
-    add("pad_stem_vocals_d2", "Stem Vocals (Deck 2)", "Stem Vocals (Deck 2)", MidiActionCategory::Pads, 1, MidiMessageType::NoteOn, 9, 101);
-    add("pad_stem_drums_d2", "Stem Drums (Deck 2)", "Stem Drums (Deck 2)", MidiActionCategory::Pads, 1, MidiMessageType::NoteOn, 9, 102);
-    add("pad_stem_bass_d2", "Stem Bass (Deck 2)", "Stem Bass (Deck 2)", MidiActionCategory::Pads, 1, MidiMessageType::NoteOn, 9, 103);
-    add("pad_stem_other_d2", "Stem Other (Deck 2)", "Stem Other (Deck 2)", MidiActionCategory::Pads, 1, MidiMessageType::NoteOn, 9, 104);
+    add("pad_stems_active_d2", "Stems ON/OFF (Deck 2)", "Stems ON/OFF (Deck 2)", MidiActionCategory::Stems, 1, MidiMessageType::NoteOn, 9, 100);
+    add("pad_stem_vocals_d2", "Stem Vocals (Deck 2)", "Stem Vocals (Deck 2)", MidiActionCategory::Stems, 1, MidiMessageType::NoteOn, 9, 101);
+    add("pad_stem_drums_d2", "Stem Drums (Deck 2)", "Stem Drums (Deck 2)", MidiActionCategory::Stems, 1, MidiMessageType::NoteOn, 9, 102);
+    add("pad_stem_bass_d2", "Stem Bass (Deck 2)", "Stem Bass (Deck 2)", MidiActionCategory::Stems, 1, MidiMessageType::NoteOn, 9, 103);
+    add("pad_stem_other_d2", "Stem Other (Deck 2)", "Stem Other (Deck 2)", MidiActionCategory::Stems, 1, MidiMessageType::NoteOn, 9, 104);
 
     // -------------------------------------------------------------------------
     // 6. BIBLIOTECA Y NAVEGACIÓN
@@ -218,6 +219,19 @@ void MidiMappingManager::initialiseDefaultDefinitions()
     add("browser_push", "Pulsar Perilla Navegación", "Browse Knob Push (Enter/Toggle)", MidiActionCategory::Browser, -1, MidiMessageType::NoteOn, 7, 65);
     add("browser_load_d1", "Cargar en Deck 1", "Load to Deck 1", MidiActionCategory::Browser, 0, MidiMessageType::NoteOn, 7, 70);
     add("browser_load_d2", "Cargar en Deck 2", "Load to Deck 2", MidiActionCategory::Browser, 1, MidiMessageType::NoteOn, 7, 71);
+
+    // P78: Sampler por controladora (defaults para mapeo genérico).
+    add("toggle_sampler", "Alternar panel Sampler", "Toggle Sampler Panel", MidiActionCategory::Browser, -1, MidiMessageType::NoteOn, 1, 34);
+    for (int i = 0; i < 4; ++i)
+        add("sampler_pad" + juce::String(i + 1),
+            (juce::String("Preen sampler ") + juce::String(i + 1)).toRawUTF8(),
+            (juce::String("Sampler pad ") + juce::String(i + 1)).toRawUTF8(),
+            MidiActionCategory::Pads, 0, MidiMessageType::NoteOn, 8, 48 + i);
+    for (int i = 0; i < 4; ++i)
+        add("sampler_pad" + juce::String(i + 5),
+            (juce::String("Segundo sampler ") + juce::String(i + 5)).toRawUTF8(),
+            (juce::String("Sampler pad ") + juce::String(i + 5)).toRawUTF8(),
+            MidiActionCategory::Pads, 1, MidiMessageType::NoteOn, 9, 48 + i);
 }
 
 const MidiActionDefinition* MidiMappingManager::findAction(const juce::String& id) const

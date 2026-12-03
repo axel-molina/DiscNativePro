@@ -40,15 +40,6 @@ TopBarComponent::TopBarComponent()
     smpButton.setTooltip(LanguageManager::trUtf8("Abrir el panel del Sampler", "Open the Sampler panel"));
     addAndMakeVisible(smpButton);
 
-    wavesButton.setText("ONDA");
-    wavesButton.setCustomColours(juce::Colour::fromRGB(24, 26, 32),
-                                 UiPalette::accentBright,
-                                 UiPalette::accentBright,
-                                 juce::Colour::fromRGB(45, 50, 65));
-    wavesButton.onClick = [this]() { if (onWavesClicked) onWavesClicked(); };
-    wavesButton.setTooltip(LanguageManager::trUtf8("Ondas de precisión a todo el ancho (beatmatch manual)", "Full-width precision waveforms (manual beatmatch)"));
-    addAndMakeVisible(wavesButton);
-
     // 2. Center Brand
     brandLabel.setText("DiscNativePro", juce::dontSendNotification);
     brandLabel.setFont(juce::FontOptions(15.0f, juce::Font::bold));
@@ -83,7 +74,24 @@ TopBarComponent::TopBarComponent()
                                 UiPalette::accentBright,
                                 UiPalette::accentBright,
                                 juce::Colour::fromRGB(37, 40, 51));
-    layoutBadge.setInterceptsMouseClicks(false, false);
+    layoutBadge.onClick = [this]()
+    {
+        juce::PopupMenu menu;
+        menu.addItem(1, LanguageManager::trUtf8("2 Bandejas", "2 Decks"), true, !isWavesActive);
+        menu.addItem(2, LanguageManager::trUtf8("Modo Ondas", "Waves Mode"), true, isWavesActive);
+        menu.showMenuAsync(juce::PopupMenu::Options(),
+                           [this](int result)
+        {
+            if (result == 0)
+                return;
+            const bool wantWaves = (result == 2);
+            if (wantWaves != isWavesActive)
+            {
+                isWavesActive = wantWaves;
+                if (onWavesClicked) onWavesClicked();
+            }
+        });
+    };
     addAndMakeVisible(layoutBadge);
 
     settingsButton.setIcon(LucideIcons::IconType::Settings, 15.0f);
@@ -138,8 +146,8 @@ void TopBarComponent::refreshLanguage()
     fullscreenButton.setTooltip(LanguageManager::trUtf8("Pantalla Completa", "Fullscreen"));
     recButton.setTooltip(LanguageManager::trUtf8("Grabar Sesión (⌘R / Ctrl+R)", "Record Session (⌘R / Ctrl+R)"));
     fxButton.setTooltip(LanguageManager::trUtf8("Panel de Efectos (FX)", "Effects Panel (FX)"));
-    wavesButton.setTooltip(LanguageManager::trUtf8("Ondas de precisión a todo el ancho (beatmatch manual)", "Full-width precision waveforms (manual beatmatch)"));
-    layoutBadge.setText(LanguageManager::trUtf8("2 Bandejas", "2 Decks"));
+    layoutBadge.setText(LanguageManager::trUtf8(isWavesActive ? "Modo Ondas" : "2 Bandejas",
+                                                  isWavesActive ? "Waves Mode" : "2 Decks"));
     updateButton.setText(LanguageManager::trUtf8("ACTUALIZAR", "UPDATE"));
     updateButton.setTooltip(LanguageManager::trUtf8("Nueva versión disponible — clic para ver", "New version available — click to view"));
 }
@@ -188,20 +196,11 @@ void TopBarComponent::setSmpActive(bool active)
 
 void TopBarComponent::setWavesActive(bool active)
 {
-    if (active)
-    {
-        wavesButton.setCustomColours(juce::Colour::fromRGB(30, 41, 59),
-                                     UiPalette::accentBright,
-                                     UiPalette::accentBright,
-                                     UiPalette::accent.withAlpha(0.6f));
-    }
-    else
-    {
-        wavesButton.setCustomColours(juce::Colour::fromRGB(24, 26, 32),
-                                     UiPalette::accentBright,
-                                     UiPalette::accentBright,
-                                     juce::Colour::fromRGB(45, 50, 65));
-    }
+    isWavesActive = active;
+    layoutBadge.setText(LanguageManager::trUtf8(active ? "Modo Ondas" : "2 Bandejas",
+                                                active ? "Waves Mode" : "2 Decks"));
+    layoutBadge.setIcon(active ? LucideIcons::IconType::CircleDot
+                               : LucideIcons::IconType::ChevronDown, 12.0f);
 }
 
 void TopBarComponent::setRecordingState(bool recording, double elapsedSeconds){
@@ -329,10 +328,8 @@ void TopBarComponent::resized()
     fxButton.setBounds(area.removeFromLeft(58).reduced(0, 2));
     area.removeFromLeft(6);
     smpButton.setBounds(area.removeFromLeft(58).reduced(0, 2));
-    area.removeFromLeft(6);
-    wavesButton.setBounds(area.removeFromLeft(58).reduced(0, 2));
 
-    // P48: el badge de distribución va en el cluster izquierdo para no
+    // P48: el badge/selector de distribución va en el cluster izquierdo para no
     // sobrecargar el lado derecho (donde quedan RAM/reloj/update/settings/full).
     area.removeFromLeft(6);
     layoutBadge.setBounds(area.removeFromLeft(95).reduced(0, 3));

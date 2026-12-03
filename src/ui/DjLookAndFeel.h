@@ -23,4 +23,16 @@ public:
                               const juce::Colour& backgroundColour,
                               bool shouldDrawButtonAsHighlighted,
                               bool shouldDrawButtonAsDown) override;
+
+    void drawTableHeaderBackground(juce::Graphics& g, juce::TableHeaderComponent& header) override;
+
+    void drawTableHeaderColumn(juce::Graphics& g, juce::TableHeaderComponent& header,
+                               const juce::String& columnName, int columnId,
+                               int width, int height,
+                               bool isMouseOver, bool isMouseDown, int columnFlags) override;
+
+    void setHoveredBoundaryColumn(int columnId) noexcept { hoveredBoundaryColumn = columnId; }
+
+private:
+    int hoveredBoundaryColumn { -1 };
 };

@@ -22,6 +22,8 @@ public:
 
     bool isAnyDeviceConnected() const { return deviceConnected; }
     juce::StringArray getConnectedDeviceNames() const;
+    // P82: nombres de las controladoras conectadas, para emparejar la salida de audio.
+    const juce::StringArray& getConnectedDevices() const { return connectedDevices; }
     void sendMidiMessage(const juce::MidiMessage& message);
 
     MidiMappingManager& getMappingManager() { return mappingManager; }
@@ -42,6 +44,9 @@ public:
     std::function<void(int delta)> onBrowseRotate;
     std::function<void()> onBrowseClick;
     std::function<void(int deckIndex)> onLoadTrack;
+    // P78: sampler por controladora.
+    std::function<void()> onToggleSampler;
+    std::function<void(int slot)> onSamplerPad; // slot 0..7
     std::function<void(int deckIndex)> onPlayPause;
     std::function<void(int deckIndex)> onCue;
     // P15: action ∈ {"jump_back","jump_fwd","roll_start","roll_release","slip"}

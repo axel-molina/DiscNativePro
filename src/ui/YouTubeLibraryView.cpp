@@ -55,10 +55,23 @@ namespace
             btn.setCornerRadius(3.0f);
             btn.onClick = [this]() {
                 if (videoId.isEmpty()) return;
-                if (YouTubeAudioDownloader::getInstance().getCachedAudioFile(videoId).existsAsFile())
-                    return;
                 if (YouTubeAudioDownloader::getInstance().isDownloading(videoId))
                     return;
+
+                // P80: si el toggle de guardado está activo y el audio ya está en la
+                // caché temporal (P79), copiarlo al disco sin redescargar de YouTube.
+                if (YouTubeService::isSaveDownloadsEnabled())
+                {
+                    auto saved = YouTubeAudioDownloader::saveCachedToDownloads(videoId, trackTitle, trackArtist);
+                    if (saved.existsAsFile())
+                    {
+                        updateState(1.0f, LanguageManager::trUtf8("Guardado", "Saved"), false);
+                        return;
+                    }
+                }
+
+                if (YouTubeAudioDownloader::getInstance().getCachedAudioFile(videoId).existsAsFile())
+                    return; // en caché pero el toggle está off → nada que hacer
 
                 updateState(0.05f, LanguageManager::trUtf8("Descargando...", "Downloading..."), true);
                 YouTubeAudioDownloader::getInstance().downloadAudioAsync(
@@ -363,6 +376,50 @@ void YouTubeLibraryView::performSearch(const juce::String& query)
                                 juce::dontSendNotification);
         }
     });
+}
+
+void YouTubeLibraryView::focusSearchBox()
+{
+    searchBox.grabKeyboardFocus();
+    searchBox.selectAll();
+}
+
+void YouTubeLibraryView::runSearchFromBox()
+{
+    performSearch(searchBox.getText());
+}
+
+void YouTubeLibraryView::navigateResults(int delta)
+{
+    const int numRows = static_cast<int>(searchResults.size());
+    if (numRows <= 0)
+        return;
+    int cur = table.getSelectedRow();
+    if (cur < 0)
+        cur = 0;
+    else
+        cur = juce::jlimit(0, numRows - 1, cur + delta);
+    // selectRow resalta la fila (rowIsSelected) igual que la tabla local;
+    // funciona aunque el foco esté en el buscador porque la rueda llega por MIDI.
+    table.selectRow(cur, false, true);
+    table.scrollToEnsureRowIsOnscreen(cur);
+
+    // P80: prefetchear solo el resaltado para no generar basura: los vecinos
+    // descargaban vídeos que el usuario nunca llega a elegir.
+    if (onPrefetchResult && cur >= 0 && cur < numRows)
+        onPrefetchResult(searchResults[static_cast<size_t>(cur)]);
+}
+
+void YouTubeLibraryView::loadSelectedToDeck(int deckIndex)
+{
+    int row = table.getSelectedRow();
+    if (row < 0 && !searchResults.empty())
+    {
+        row = 0;
+        table.selectRow(0, false, true);
+    }
+    if (row >= 0 && row < static_cast<int>(searchResults.size()) && onLoadTrack)
+        onLoadTrack(deckIndex, searchResults[static_cast<size_t>(row)]);
 }
 
 void YouTubeLibraryView::handlePasteUrl()

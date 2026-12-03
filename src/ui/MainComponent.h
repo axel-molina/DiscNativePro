@@ -43,10 +43,17 @@ private:
     MixerComponent mixer;
     LibraryComponent library;
     ScrollingWaveform precisionWaves; // P48: vista ONDA (oculta por defecto)
+    int wavesHeight { 0 }; // P76: alto de la franja ONDA, calculado una vez en resized()
 
     bool isFxPanelVisible { true };
     bool isSamplerPanelVisible { false };
     bool isWavesViewVisible { false };
+
+    // P82: instantánea del dispositivo de audio antes de seguir a una controladora.
+    juce::String audioDeviceBeforeController;
+    double audioRateBeforeController { 44100.0 };
+    int audioBufferBeforeController { 512 };
+
     juce::Component::SafePointer<juce::DialogWindow> settingsWindow;
     juce::Component::SafePointer<juce::DialogWindow> gridWindow; // P16: editor de beat grid
     juce::Component::SafePointer<juce::DialogWindow> welcomeWindow; // P36: aviso de bienvenida
@@ -62,6 +69,8 @@ private:
     float automixCrossfaderTarget { 0.0f };
     float automixCrossfaderStep { 0.0f };
 
+    void toggleSamplerPanel(); // P78: alterna el panel de samplers (top bar + MIDI)
+    void updateAudioOutputForController(); // P82: salida de audio según controladora MIDI conectada
     void startAutomix(const std::vector<TrackItem>& tracks);
     void stopAutomix();
     void automixAdvance();

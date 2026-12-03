@@ -18,6 +18,11 @@ public:
     // Cache directory: ~/Library/Caches/DiscNativePro/YouTubeAudio/
     juce::File getCacheFolder() const;
 
+    // P80: mantenimiento de la caché temporal. Solo afecta a los .m4a de
+    // getCacheFolder(); los archivos de la carpeta de Descargas son permanentes.
+    static void clearCache();
+    static void enforceCacheLimit(int maxMB = 500);
+
     // Returns the cached file if already downloaded and valid (> 10KB)
     juce::File getCachedAudioFile(const juce::String& videoId) const;
 
@@ -34,15 +39,26 @@ public:
 
     // Downloads YouTube audio in background
     // Callbacks are dispatched safely on the JUCE Message Thread
+    // cacheOnly=true → la descarga queda SOLO en la caché temporal (la usan
+    // los modes automáticos de P79: stopgap, prefetch y audio para cue).
+    // cacheOnly=false → respeta el toggle 'Guardar descargas en disco' (botón Descargar).
     void downloadAudioAsync(const juce::String& videoId,
                             ProgressCallback onProgress,
-                            CompletionCallback onComplete);
+                            CompletionCallback onComplete,
+                            bool cacheOnly = false);
 
     void downloadAudioAsync(const juce::String& videoId,
                             const juce::String& title,
                             const juce::String& artist,
                             ProgressCallback onProgress,
-                            CompletionCallback onComplete);
+                            CompletionCallback onComplete,
+                            bool cacheOnly = false);
+
+    // P80: asegura que el audio (ya en caché) quede copiado en la carpeta de
+    // Descargas permanente. Devuelve el archivo destino, o {} si no se pudo.
+    static juce::File saveCachedToDownloads(const juce::String& videoId,
+                                             const juce::String& title,
+                                             const juce::String& artist);
 
     // Aborts download for a specific video ID if active
     void cancelDownload(const juce::String& videoId);

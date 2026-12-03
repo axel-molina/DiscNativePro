@@ -59,6 +59,9 @@ public:
 
     void loadAudioFile(const juce::File& file, LoadOrigin origin = LoadOrigin::User);
     void loadYouTubeVideo(const struct YouTubeSearchResult& result, LoadOrigin origin = LoadOrigin::User);
+    // P79: precarga el audio en la caché global por videoId (beneficia ambos
+    // decks). No toca el deck ni el estado visible y deduplica con isDownloading.
+    void prefetchYouTubeAudio(const struct YouTubeSearchResult& result);
     bool isVideoModeActive() const { return isVideoMode; }
     bool isVideoPlayingActive() const { return isVideoPlaying; }
     // P55: en modo ONDA el disco (jog wheel) se oculta; el resto del deck sigue.
@@ -98,6 +101,13 @@ private:
     void showLoadLockWarning(std::function<void(DeckComponent&)> forcedLoad);
     void loadAudioFileNow(const juce::File& file, LoadOrigin origin);
     void loadYouTubeVideoNow(const struct YouTubeSearchResult& result, LoadOrigin origin);
+    // P79: loadAudioFileNow() limpia el estado de video al cargar el audio;
+    // en modo híbrido hay que volver a izar imagen, labels y progreso.
+    void restoreHybridVideoUi(const juce::String& videoId,
+                              const juce::String& title,
+                              const juce::String& artist,
+                              double durationSeconds,
+                              const juce::String& durationText);
 
     void refreshJogWheelVisibility();
     void updateLabels();
@@ -116,6 +126,11 @@ private:
     bool isVideoMode { false };
     bool ondaMode { false };
     bool isVideoPlaying { false };
+    // P79: true = audio del video en el deck y WebView muda (cue/PFL/crossfader
+    // gobiernan el sonido); false = stopgap mientras se descarga, el video
+    // suena por sistema y el deck no interviene.
+    bool videoAudioThroughMixer { false };
+    bool hybridAudioSwapInProgress { false }; // P79: transición stopgap→deck, no detener el iframe
     bool isExtractingAudio { false };
     float extractionProgress { 0.0f };
     juce::String extractionStatus;
@@ -132,6 +147,7 @@ private:
     double videoPositionSeconds { 0.0 };
     double videoDurationSeconds { 0.0 };
     juce::uint32 videoLastTickMs { 0 };
+    int videoResyncTick { 0 }; // P79: resincronización con el deck (~1 s), no cada frame
 
     // Header elements (Matching DiscPro DeckHeader.tsx)
     MarqueeLabel titleLabel;

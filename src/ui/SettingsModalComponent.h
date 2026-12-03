@@ -107,6 +107,7 @@ private:
     juce::Label stemsModeLabel;
     juce::ComboBox stemsModeCombo;
     DjButton stemsPrecalcBtn;
+    DjButton stemsDownloadBtn; // P77: descarga del modelo 4-stem si falta
     juce::TextEditor recFolderEditor;
     DjButton recBrowseBtn;
     DjButton recOpenBtn;
@@ -120,6 +121,7 @@ private:
     DjButton downloadsBrowseBtn;
     DjButton downloadsOpenBtn;
     DjButton downloadsResetBtn;
+    DjButton clearYoutubeCacheBtn; // P80: limpieza de la caché temporal de YouTube
     void updateDownloadsFolderUI();
 
     std::unique_ptr<juce::FileChooser> fileChooser;
@@ -131,6 +133,7 @@ private:
     juce::ComboBox masterRoutingCombo;
     juce::Label cueRoutingLabel;
     juce::ComboBox cueRoutingCombo;
+    juce::ToggleButton followControllerAudioToggle; // P82: seguir salida de la controladora
     juce::Label controllerDetectedBadge;
 
     // --- Tab 2: Sonido Controls ---

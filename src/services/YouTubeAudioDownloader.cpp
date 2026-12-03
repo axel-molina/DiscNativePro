@@ -2,6 +2,8 @@
 #include "YouTubeService.h"
 #include "LanguageManager.h"
 
+#include <algorithm>
+
 YouTubeAudioDownloader& YouTubeAudioDownloader::getInstance()
 {
     static YouTubeAudioDownloader instance;
@@ -18,6 +20,64 @@ juce::File YouTubeAudioDownloader::getCacheFolder() const
     auto userAppDir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
     auto cacheDir = userAppDir.getChildFile("Caches/DiscNativePro/YouTubeAudio");
     return cacheDir;
+}
+
+void YouTubeAudioDownloader::clearCache()
+{
+    auto cacheDir = getInstance().getCacheFolder();
+    cacheDir.createDirectory();
+
+    // P80: además del .m4a final, se barren restos de descargas interrumpidas
+    // (.part/.tmp) para que no quede basura tras un cierre brusco.
+    juce::Array<juce::File> files;
+    for (auto* pattern : { "*.m4a", "*.part", "*.tmp" })
+        cacheDir.findChildFiles(files, juce::File::findFiles, false, pattern);
+
+    int deleted = 0;
+    for (const auto& f : files)
+        if (f.deleteFile())
+            ++deleted;
+
+    juce::Logger::writeToLog("YouTubeAudioDownloader: caché limpiada (" + juce::String(deleted) + " archivos)");
+}
+
+void YouTubeAudioDownloader::enforceCacheLimit(int maxMB)
+{
+    auto cacheDir = getInstance().getCacheFolder();
+    if (!cacheDir.isDirectory())
+        return;
+
+    juce::Array<juce::File> files;
+    cacheDir.findChildFiles(files, juce::File::findFiles, false, "*.m4a");
+
+    const juce::int64 limitBytes = (juce::int64) juce::jmax(0, maxMB) * 1024 * 1024;
+    juce::int64 totalBytes = 0;
+    for (const auto& f : files)
+        totalBytes += f.getSize();
+
+    if (totalBytes <= limitBytes)
+        return;
+
+    // P80: LRU por fecha de modificación: el audio recién descargado es el
+    // más nuevo y sobrevive; se podan primero los archivos más antiguos.
+    std::sort(files.begin(), files.end(), [](const juce::File& a, const juce::File& b) {
+        return a.getLastModificationTime() < b.getLastModificationTime();
+    });
+
+    int removed = 0;
+    for (const auto& f : files)
+    {
+        if (totalBytes <= limitBytes)
+            break;
+        if (f.deleteFile())
+        {
+            totalBytes -= f.getSize();
+            ++removed;
+        }
+    }
+
+    juce::Logger::writeToLog("YouTubeAudioDownloader: caché podada a " + juce::String(maxMB)
+                             + " MB (" + juce::String(removed) + " archivos eliminados)");
 }
 
 namespace
@@ -231,16 +291,18 @@ void YouTubeAudioDownloader::cancelDownload(const juce::String& videoId)
 
 void YouTubeAudioDownloader::downloadAudioAsync(const juce::String& videoId,
                                                 ProgressCallback onProgress,
-                                                CompletionCallback onComplete)
+                                                CompletionCallback onComplete,
+                                                bool cacheOnly)
 {
-    downloadAudioAsync(videoId, {}, {}, onProgress, onComplete);
+    downloadAudioAsync(videoId, {}, {}, onProgress, onComplete, cacheOnly);
 }
 
 void YouTubeAudioDownloader::downloadAudioAsync(const juce::String& videoId,
                                                 const juce::String& title,
                                                 const juce::String& artist,
                                                 ProgressCallback onProgress,
-                                                CompletionCallback onComplete)
+                                                CompletionCallback onComplete,
+                                                bool cacheOnly)
 {
     if (videoId.isEmpty())
     {
@@ -300,7 +362,7 @@ void YouTubeAudioDownloader::downloadAudioAsync(const juce::String& videoId,
         cancelFlags[videoId.toStdString()] = cancelFlag;
     }
 
-    juce::Thread::launch([this, videoId, title, artist, cancelFlag, onProgress, onComplete]() {
+    juce::Thread::launch([this, videoId, title, artist, cancelFlag, onProgress, onComplete, cacheOnly]() {
         // Ensure binary path is resolved
         auto binPath = getBinaryPath();
 
@@ -506,10 +568,16 @@ void YouTubeAudioDownloader::downloadAudioAsync(const juce::String& videoId,
             outFile.deleteFile(); // caché previa rota/parcial: fuera
         }
 
+        // P80: el caché temporal no crece sin límite. Se poda justo después de
+        // dejar el .m4a válido en la caché. Este hilo no toca la UI y la poda
+        // solo mira getCacheFolder(), nunca los archivos permanentes.
+        if (success)
+            enforceCacheLimit(500);
+
         juce::File finalResultFile = outFile;
         bool savedToDownloads = false;
 
-        if (success && YouTubeService::isSaveDownloadsEnabled())
+        if (success && !cacheOnly && YouTubeService::isSaveDownloadsEnabled())
         {
             auto dlFolder = YouTubeService::getDownloadsFolder();
             if (!dlFolder.exists())
@@ -574,4 +642,44 @@ void YouTubeAudioDownloader::downloadAudioAsync(const juce::String& videoId,
             });
         }
     });
+}
+
+
+juce::File YouTubeAudioDownloader::saveCachedToDownloads(const juce::String& videoId,
+                                                         const juce::String& title,
+                                                         const juce::String& artist)
+{
+    if (videoId.isEmpty())
+        return {};
+
+    // Solo el archivo de la caché temporal (NO el de Descargas, para no
+    // confundir 'ya descargado' con 'ya en disco').
+    auto cached = getInstance().getCacheFolder().getChildFile(videoId + ".m4a");
+    if (!cached.existsAsFile() || cached.getSize() <= 10000)
+        return {};
+
+    auto dlFolder = YouTubeService::getDownloadsFolder();
+    if (!dlFolder.exists())
+        dlFolder.createDirectory();
+
+    juce::String safeTitle = YouTubeService::sanitizeFilename(title.isNotEmpty() ? title : ("YouTube_" + videoId));
+    juce::String safeArtist = YouTubeService::sanitizeFilename(artist);
+    juce::String finalFileName;
+    if (safeArtist.isNotEmpty() && !safeArtist.equalsIgnoreCase("Artista Local") && !safeArtist.equalsIgnoreCase("Local Artist"))
+        finalFileName = safeArtist + " - " + safeTitle + " [" + videoId + "].m4a";
+    else
+        finalFileName = safeTitle + " [" + videoId + "].m4a";
+
+    auto persistent = dlFolder.getChildFile(finalFileName);
+    if (persistent.existsAsFile() && persistent.getSize() > 10000)
+        return persistent; // ya estaba en disco
+
+    auto tmp = dlFolder.getChildFile(finalFileName + ".part");
+    tmp.deleteFile();
+    if (cached.copyFileTo(tmp) && tmp.getSize() == cached.getSize() && tmp.moveFileTo(persistent)
+        && persistent.existsAsFile() && persistent.getSize() > 10000)
+        return persistent;
+
+    tmp.deleteFile();
+    return {};
 }

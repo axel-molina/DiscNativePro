@@ -1,4 +1,5 @@
 #include "DjLookAndFeel.h"
+#include "UiPalette.h"
 #include <cmath>
 
 DjLookAndFeel::DjLookAndFeel()
@@ -181,4 +182,52 @@ void DjLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& button
 
     g.setColour(baseCol.brighter(0.25f));
     g.drawRoundedRectangle(bounds.reduced(1.0f), corner, 1.0f);
+}
+
+void DjLookAndFeel::drawTableHeaderBackground(juce::Graphics& g, juce::TableHeaderComponent& header)
+{
+    g.fillAll(header.findColour(juce::TableHeaderComponent::backgroundColourId));
+    g.setColour(juce::Colour::fromRGB(32, 36, 48));
+    g.fillRect(0, header.getHeight() - 1, header.getWidth(), 1);
+}
+
+void DjLookAndFeel::drawTableHeaderColumn(juce::Graphics& g, juce::TableHeaderComponent& header,
+                                          const juce::String& columnName, int columnId,
+                                          int width, int height, bool isMouseOver, bool isMouseDown,
+                                          int columnFlags)
+{
+    auto highlightColour = header.findColour(juce::TableHeaderComponent::highlightColourId);
+    if (isMouseDown)
+        g.fillAll(highlightColour);
+    else if (isMouseOver)
+        g.fillAll(highlightColour.withMultipliedAlpha(0.625f));
+
+    juce::Rectangle<int> area(width, height);
+    area.reduce(8, 0);
+
+    const bool sorted = (columnFlags & (juce::TableHeaderComponent::sortedForwards
+                                        | juce::TableHeaderComponent::sortedBackwards)) != 0;
+    if (sorted)
+    {
+        juce::Path sortArrow;
+        sortArrow.addTriangle(0.0f, 0.0f,
+                              0.5f, (columnFlags & juce::TableHeaderComponent::sortedForwards) != 0 ? -0.8f : 0.8f,
+                              1.0f, 0.0f);
+
+        g.setColour(juce::Colours::white.withAlpha(0.85f));
+        g.fillPath(sortArrow, sortArrow.getTransformToScaleToFit(area.removeFromRight(height / 2).reduced(2).toFloat(), true));
+    }
+
+    g.setColour(sorted ? juce::Colours::white
+                       : header.findColour(juce::TableHeaderComponent::textColourId));
+    g.setFont(juce::Font(juce::FontOptions((float) height * 0.5f, juce::Font::bold)));
+    g.drawFittedText(columnName, area, juce::Justification::centredLeft, 1);
+
+    // Divisoria vertical en el borde derecho, salvo en la última columna visible (D2).
+    if (columnId != header.getColumnIdOfIndex(header.getNumColumns(true) - 1, true))
+    {
+        const bool highlighted = columnId == hoveredBoundaryColumn || isMouseDown;
+        g.setColour(highlighted ? UiPalette::accentBright : juce::Colour::fromRGB(38, 43, 56));
+        g.fillRect(width - 1, 3, 1, juce::jmax(1, height - 6));
+    }
 }

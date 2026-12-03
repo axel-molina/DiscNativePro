@@ -22,7 +22,8 @@ enum class MidiActionCategory
     Mixer,
     EQ,
     Pads,
-    Browser
+    Browser,
+    Stems
 };
 
 struct MidiBinding

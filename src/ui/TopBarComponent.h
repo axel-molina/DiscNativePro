@@ -41,7 +41,6 @@ private:
     DjButton recButton;
     DjButton fxButton;
     DjButton smpButton;
-    DjButton wavesButton;
 
     // Center logo (bounds del logo calculadas en resized() para que no se
     // separe del texto del título)
@@ -57,6 +56,7 @@ private:
     DjButton fullscreenButton;
 
     bool isRecording { false };
+    bool isWavesActive { false };
     double currentRecSeconds { 0.0 };
     juce::String timeString;
     juce::String memoryString;

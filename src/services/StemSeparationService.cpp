@@ -81,6 +81,97 @@ bool StemSeparationService::isModelAvailable()
     return modelAvailable.load() == 1;
 }
 
+juce::File StemSeparationService::modelFile()
+{
+    static const juce::String name = "htdemucs_fp32.onnx";
+    // Misma prioridad que OnnxStemEngine::modelFile(): bundle → exe → app support.
+    return OnnxStemEngine::modelFile();
+}
+
+void StemSeparationService::downloadModelIfMissingAsync(
+    const juce::String& url,
+    std::function<void(bool, const juce::String&)> onComplete)
+{
+    if (url.isEmpty())
+    {
+        if (onComplete)
+            juce::MessageManager::callAsync([onComplete]() { onComplete(false, "URL de descarga vacía."); });
+        return;
+    }
+
+    juce::Thread::launch([url, onComplete]()
+    {
+        const juce::String name = "htdemucs_fp32.onnx";
+        const auto destDir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+#if JUCE_MAC
+                                 .getChildFile("Application Support/DiscNativePro/models");
+#else
+                                 .getChildFile("DiscNativePro/models");
+#endif
+        destDir.createDirectory();
+        auto target = destDir.getChildFile(name);
+
+        // Ya existe y tiene tamaño plausible: no redescargar.
+        if (target.existsAsFile() && target.getSize() > 100 * 1024 * 1024)
+        {
+            if (onComplete)
+                juce::MessageManager::callAsync([onComplete]() { onComplete(true, {}); });
+            return;
+        }
+
+        if (target.existsAsFile())
+            target.deleteFile();
+
+        juce::URL dlUrl(url);
+        std::unique_ptr<juce::InputStream> stream(dlUrl.createInputStream(
+            juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
+                .withConnectionTimeoutMs(20000)
+                .withNumRedirectsToFollow(10)
+                .withExtraHeaders("User-Agent: DiscNativePro-ModelDownloader\r\n"
+                                  "Accept: application/octet-stream\r\n")));
+
+        if (stream == nullptr)
+        {
+            if (onComplete)
+                juce::MessageManager::callAsync([onComplete]() { onComplete(false, "No se pudo conectar al servidor de descargas."); });
+            return;
+        }
+
+        std::unique_ptr<juce::FileOutputStream> out(target.createOutputStream());
+        if (out == nullptr || !out->openedOk())
+        {
+            if (onComplete)
+                juce::MessageManager::callAsync([onComplete]() { onComplete(false, "No se pudo escribir el modelo en disco."); });
+            return;
+        }
+
+        constexpr juce::int64 bufferSize = 64 * 1024;
+        juce::HeapBlock<char> buffer((size_t)bufferSize);
+        juce::int64 bytesWritten = 0;
+        while (!stream->isExhausted())
+        {
+            int read = stream->read(buffer.get(), (int)bufferSize);
+            if (read <= 0)
+                break;
+            out->write(buffer.get(), (size_t)read);
+            bytesWritten += read;
+        }
+        out->flush();
+        out.reset();
+
+        const bool ok = target.existsAsFile() && target.getSize() > 100 * 1024 * 1024;
+        if (!ok && target.existsAsFile())
+            target.deleteFile();
+
+        if (onComplete)
+        {
+            const juce::String err = ok ? juce::String()
+                                        : juce::String("La descarga no completó: ") + juce::String(bytesWritten / (1024 * 1024)) + " MB.";
+            juce::MessageManager::callAsync([onComplete, ok, err]() { onComplete(ok, err); });
+        }
+    });
+}
+
 bool StemSeparationService::maybeEnqueue(const juce::File& audioFile)
 {
     if (!audioFile.existsAsFile())

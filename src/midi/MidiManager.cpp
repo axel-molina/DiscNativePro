@@ -737,6 +737,26 @@ bool MidiManager::dispatchMappedAction(const MidiActionDefinition& def, const ju
             return true;
         }
     }
+    // P78: toggle del panel de samplers.
+    else if (id == "toggle_sampler")
+    {
+        if (message.isNoteOn())
+        {
+            if (onToggleSampler) juce::MessageManager::callAsync([this]() { if (onToggleSampler) onToggleSampler(); });
+            return true;
+        }
+    }
+    // P78: pads de sampler (slot 0-3 = ch8 notas 48-51; slot 4-7 = ch9 notas 48-51).
+    else if (id.startsWith("sampler_pad"))
+    {
+        if (message.isNoteOn())
+        {
+            const int slot = id[id.length() - 1] - 49; // '1' = 49 -> 0..7
+            if (slot >= 0 && slot < 8 && onSamplerPad)
+                juce::MessageManager::callAsync([this, slot]() { if (onSamplerPad) onSamplerPad(slot); });
+            return true;
+        }
+    }
 
     return false;
 }
@@ -798,9 +818,13 @@ void MidiManager::handleIncomingMidiMessage(juce::MidiInput* /*source*/, const j
             auto& d = engine.getDeck(deck);
             if (message.isNoteOn())
             {
-                if (!d.isPlaying() && d.isLoaded())
-                    d.play(); // audición en pausa, como JogWheel::mouseDown
-                d.beginScratch();
+                // P81: en pausa NO arrancar play. El jog del plato hace scrub
+                // (seekRelative) cómodo hacia atrás/adelante sin reproducir.
+                // beginScratch solo cuando ya suena (scratch real tipo vinilo).
+                if (d.isPlaying() && d.isLoaded())
+                    d.beginScratch();
+                else
+                    d.endScratch(); // limpia estado si venía de un scratch en play
                 jogTouch[deck] = true;
                 jogLastTickMs[deck] = juce::Time::getMillisecondCounter();
             }

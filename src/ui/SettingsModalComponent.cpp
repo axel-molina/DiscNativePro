@@ -1,6 +1,7 @@
 #include "SettingsModalComponent.h"
 #include "UiTypeScale.h"
 #include "../services/YouTubeService.h"
+#include "../services/YouTubeAudioDownloader.h"
 #include "../services/WaveformTheme.h"
 #include "../services/SecretStore.h"
 #include "../services/FfmpegLocator.h"
@@ -524,6 +525,43 @@ void SettingsModalComponent::setupGeneralTab()
     stemsStatusDescLabel.setColour(juce::Label::textColourId, juce::Colour::fromRGB(150, 155, 170));
     bodyContent.addChildComponent(stemsStatusDescLabel);
 
+    // P77: descarga del modelo 4-stem (htdemucs) si esta build no lo incluye.
+    // El usuario normal nunca lo ve (el modelo va empaquetado); es el fallback
+    // para builds experimentales/CI sin modelos.
+    stemsDownloadBtn.setText(LanguageManager::trUtf8("Descargar modelo 4-stem (171 MB)", "Download 4-stem model (171 MB)"));
+    stemsDownloadBtn.setFontSize(UiType::caption);
+    stemsDownloadBtn.setCornerRadius(3.0f);
+    stemsDownloadBtn.setCustomColours(juce::Colour::fromRGB(26, 28, 36),
+                                      juce::Colour::fromRGB(140, 145, 160),
+                                      juce::Colour::fromRGB(200, 205, 220),
+                                      juce::Colour::fromRGB(40, 44, 58));
+    stemsDownloadBtn.onClick = [this]()
+    {
+        stemsDownloadBtn.setEnabled(false);
+        stemsDownloadBtn.setText(LanguageManager::trUtf8("Descargando modelo...", "Downloading model..."));
+        // URL de release de GitHub (assets). Si no responde, se ofrece elegir
+        // el archivo .onnx local como fallback robusto.
+        const juce::String modelUrl = "https://github.com/axel-molina/DiscNativePro/releases/download/models-v1/htdemucs_fp32.onnx";
+        StemSeparationService::downloadModelIfMissingAsync(modelUrl, [this](bool ok, const juce::String& err)
+        {
+            stemsDownloadBtn.setEnabled(true);
+            if (ok)
+            {
+                stemsDownloadBtn.setText(LanguageManager::trUtf8("Modelo listo ✔", "Model ready ✔"));
+                stemsStatusDescLabel.setText(stemsStatusDescription(), juce::dontSendNotification);
+            }
+            else
+            {
+                stemsDownloadBtn.setText(LanguageManager::trUtf8("Descargar modelo 4-stem (171 MB)", "Download 4-stem model (171 MB)"));
+                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+                                                       juce::String::fromUTF8("Descarga del modelo"),
+                                                       LanguageManager::trUtf8("No se pudo descargar: ", "Download failed: ") + err);
+            }
+        });
+    };
+    stemsDownloadBtn.setVisible(!StemSeparationService::isModelAvailable());
+    bodyContent.addChildComponent(stemsDownloadBtn);
+
     // P25 Fase D: selector de modo de stems (Rápido = 2-stem en vivo, default).
     stemsModeLabel.setText(LanguageManager::trUtf8("Modo de Stems:", "Stems Mode:"), juce::dontSendNotification);
     stemsModeLabel.setFont(juce::FontOptions(UiType::body, juce::Font::plain));
@@ -659,6 +697,23 @@ void SettingsModalComponent::setupGeneralTab()
             onDownloadsFolderChanged();
     };
     bodyContent.addChildComponent(downloadsResetBtn);
+
+    // P80: limpieza de la caché temporal de YouTube (no toca las descargas persistentes).
+    clearYoutubeCacheBtn.setText(juce::String::fromUTF8("Limpiar caché de YouTube"));
+    clearYoutubeCacheBtn.setTooltip(LanguageManager::trUtf8("Elimina los archivos temporales descargados para reproducción", "Removes temporary files downloaded for playback"));
+    clearYoutubeCacheBtn.setFontSize(UiType::caption);
+    clearYoutubeCacheBtn.setCornerRadius(3.0f);
+    clearYoutubeCacheBtn.setCustomColours(juce::Colour::fromRGB(26, 28, 36),
+                                          juce::Colour::fromRGB(140, 145, 160),
+                                          UiPalette::accentBright,
+                                          juce::Colour::fromRGB(40, 44, 58));
+    clearYoutubeCacheBtn.onClick = []() {
+        YouTubeAudioDownloader::getInstance().clearCache();
+        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon,
+                                               juce::String::fromUTF8("Caché de YouTube"),
+                                               juce::String::fromUTF8("Caché limpia"));
+    };
+    bodyContent.addChildComponent(clearYoutubeCacheBtn);
 
     // La línea de versión reservaba su hueco en el layout pero nunca se añadía
     // al árbol de componentes, por lo que quedaba invisible.
@@ -800,11 +855,14 @@ void SettingsModalComponent::refreshLanguage()
     downloadsBrowseBtn.setText(LanguageManager::trUtf8("Examinar...", "Browse..."));
     downloadsOpenBtn.setText(LanguageManager::trUtf8("Abrir Carpeta", "Open Folder"));
     downloadsResetBtn.setText(LanguageManager::trUtf8("Por defecto", "Default"));
+    clearYoutubeCacheBtn.setText(LanguageManager::trUtf8("Limpiar caché de YouTube", "Clear YouTube cache"));
 
     // Bloque Stems (P38: faltaba la re-traducción en caliente)
     stemsSectionLabel.setText(LanguageManager::trUtf8("Stems (Separación de Pistas)", "Stems (Track Separation)"), juce::dontSendNotification);
     stemsStatusDescLabel.setText(stemsStatusDescription(), juce::dontSendNotification);
     stemsModeLabel.setText(LanguageManager::trUtf8("Modo de Stems:", "Stems Mode:"), juce::dontSendNotification);
+    stemsDownloadBtn.setText(LanguageManager::trUtf8("Descargar modelo 4-stem (171 MB)", "Download 4-stem model (171 MB)"));
+    stemsDownloadBtn.setVisible(!StemSeparationService::isModelAvailable());
     {
         const int curStemsMode = stemsModeCombo.getSelectedId();
         stemsModeCombo.clear(juce::dontSendNotification);
@@ -1063,6 +1121,21 @@ void SettingsModalComponent::setupDevicesTab()
         audioEngine.setCueChannelPair(cueRoutingCombo.getSelectedId() == 1 ? 1 : 0);
     };
     bodyContent.addChildComponent(cueRoutingCombo);
+
+    // P82: seguir la salida de audio de la controladora conectada (default OFF)
+    followControllerAudioToggle.setButtonText(LanguageManager::trUtf8(
+        "Seguir la salida de audio de la controladora conectada",
+        "Follow connected controller's audio output"));
+    followControllerAudioToggle.setTooltip(LanguageManager::trUtf8(
+        "Al conectar una controladora, cambia la salida a su dispositivo de audio; al desconectar, restaura la anterior",
+        "On controller connect, switch output to its audio device; restore previous on disconnect"));
+    followControllerAudioToggle.setToggleState(YouTubeService::isFollowControllerAudioEnabled(), juce::dontSendNotification);
+    followControllerAudioToggle.setColour(juce::ToggleButton::textColourId, juce::Colours::white.withAlpha(0.85f));
+    followControllerAudioToggle.onClick = [this]() {
+        const bool enabled = followControllerAudioToggle.getToggleState();
+        YouTubeService::setFollowControllerAudioEnabled(enabled);
+    };
+    bodyContent.addChildComponent(followControllerAudioToggle);
 
     // Status Badge
     controllerDetectedBadge.setText(juce::String::fromUTF8("● Controladora DJ 4 Canales Detectada (Master: Ch 1-2 • Auriculares: Ch 3-4)"), juce::dontSendNotification);
@@ -1880,8 +1953,10 @@ void SettingsModalComponent::setupSearchIndex()
     add(0, "Carpeta de grabaciones de sesión", "Session recordings folder", &recFolderEditor);
     add(0, "Modo de stems (separación de pistas)", "Stems mode (track separation)", &stemsModeCombo);
     add(0, "Precalcular biblioteca en stems", "Precompute library stems", &stemsPrecalcBtn);
+    add(0, "Descargar modelo 4-stem", "Download 4-stem model", &stemsDownloadBtn);
     add(0, "Carpeta de descargas de YouTube", "YouTube downloads folder", &downloadsFolderEditor);
     add(0, "Guardar descargas en disco", "Save downloads to disk", &saveDownloadsToggle);
+    add(0, "Limpiar caché de YouTube", "Clear YouTube cache", &clearYoutubeCacheBtn);
     add(0, "Cartel de bienvenida", "Welcome dialog", &showWelcomeBtn);
 
     // Tab 1: Dispositivos
@@ -2763,6 +2838,7 @@ void SettingsModalComponent::updateTabVisibility()
     stemsModeLabel.setVisible(isGeneral);
     stemsModeCombo.setVisible(isGeneral);
     stemsPrecalcBtn.setVisible(isGeneral);
+    stemsDownloadBtn.setVisible(isGeneral && !StemSeparationService::isModelAvailable());
 
     downloadsSectionLabel.setVisible(isGeneral);
     saveDownloadsToggle.setVisible(isGeneral);
@@ -2771,6 +2847,7 @@ void SettingsModalComponent::updateTabVisibility()
     downloadsBrowseBtn.setVisible(isGeneral);
     downloadsOpenBtn.setVisible(isGeneral);
     downloadsResetBtn.setVisible(isGeneral);
+    clearYoutubeCacheBtn.setVisible(isGeneral);
 
     showWelcomeBtn.setVisible(isGeneral);
     appInfoLabel.setVisible(isGeneral);
@@ -2791,6 +2868,7 @@ void SettingsModalComponent::updateTabVisibility()
     masterRoutingCombo.setVisible(isDevices);
     cueRoutingLabel.setVisible(isDevices);
     cueRoutingCombo.setVisible(isDevices);
+    followControllerAudioToggle.setVisible(isDevices);
     controllerDetectedBadge.setVisible(isDevices);
     if (isDevices)
     {
@@ -3353,6 +3431,9 @@ void SettingsModalComponent::resized()
         stemsSectionLabel.setBounds(gArea.removeFromTop(18));
         gArea.removeFromTop(4);
         stemsStatusDescLabel.setBounds(gArea.removeFromTop(46));
+        gArea.removeFromTop(4);
+        stemsDownloadBtn.setBounds(gArea.removeFromTop(24).removeFromLeft(230));
+        gArea.removeFromTop(6);
 
         auto stemsModeRow = gArea.removeFromTop(24);
         stemsModeRow.removeFromRight(8);
@@ -3382,6 +3463,8 @@ void SettingsModalComponent::resized()
         downloadsBrowseBtn.setBounds(dlRow.removeFromRight(96));
         dlRow.removeFromRight(6);
         downloadsFolderEditor.setBounds(dlRow);
+        gArea.removeFromTop(6);
+        clearYoutubeCacheBtn.setBounds(gArea.removeFromTop(24).removeFromLeft(230));
         gArea.removeFromTop(12);
 
         appInfoLabel.setBounds(gArea.removeFromTop(18));
@@ -3409,6 +3492,9 @@ void SettingsModalComponent::resized()
         auto cRow = dArea.removeFromTop(24);
         cueRoutingLabel.setBounds(cRow.removeFromLeft(220));
         cueRoutingCombo.setBounds(cRow);
+        dArea.removeFromTop(8);
+
+        followControllerAudioToggle.setBounds(dArea.removeFromTop(24).removeFromLeft(360));
         dArea.removeFromTop(8);
 
         controllerDetectedBadge.setBounds(dArea.removeFromTop(20));

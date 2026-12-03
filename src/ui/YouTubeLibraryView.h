@@ -35,7 +35,15 @@ public:
     void updateApiStatus();
     void updateModeButtons();
 
+    // P78: flujo sin mouse por controladora.
+    void focusSearchBox();      // pone el cursor en el buscador para tipear.
+    void runSearchFromBox();    // ejecuta la búsqueda con el texto actual.
+    void navigateResults(int delta); // mueve la selección de resultados (rueda).
+    void loadSelectedToDeck(int deckIndex); // carga el resaltado en el deck.
+
     std::function<void(int deckIndex, const YouTubeSearchResult& video)> onLoadTrack;
+    // P79: prefetch del audio al navegar resultados con la rueda (caché global por videoId).
+    std::function<void(const YouTubeSearchResult&)> onPrefetchResult;
     std::function<void()> onOpenSettings;
 
 private:

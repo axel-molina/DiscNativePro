@@ -41,7 +41,7 @@ private:
 
     MidiMappingManager& mappingMgr;
 
-    // Categoría activa (0 = Todas, 1 = Transporte, 2 = Mezclador, 3 = EQ, 4 = Pads, 5 = Biblioteca)
+    // Categoría activa (0 = Todas, 1 = Transporte, 2 = Mezclador, 3 = EQ, 4 = Pads, 5 = Biblioteca, 6 = Stems)
     int selectedCategoryIndex { 0 };
 
     juce::ComboBox categoryFilterCombo;

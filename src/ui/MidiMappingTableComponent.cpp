@@ -91,6 +91,7 @@ MidiMappingTableComponent::MidiMappingTableComponent(MidiManager& midiMgr)
     categoryFilterCombo.addItem(LanguageManager::trUtf8("Ecualizador y Filtros", "EQ & Filters"), 4);
     categoryFilterCombo.addItem(LanguageManager::trUtf8("Pads y Hot Cues", "Pads & Hot Cues"), 5);
     categoryFilterCombo.addItem(LanguageManager::trUtf8("Biblioteca y Navegación", "Library & Navigation"), 6);
+    categoryFilterCombo.addItem(LanguageManager::trUtf8("Stems", "Stems"), 7);
     categoryFilterCombo.setSelectedId(1, juce::dontSendNotification);
     categoryFilterCombo.setColour(juce::ComboBox::backgroundColourId, juce::Colour::fromRGB(18, 20, 28));
     categoryFilterCombo.setColour(juce::ComboBox::textColourId, juce::Colours::white);
@@ -259,6 +260,7 @@ void MidiMappingTableComponent::refreshLanguage()
     categoryFilterCombo.addItem(LanguageManager::trUtf8("Ecualizador y Filtros", "EQ & Filters"), 4);
     categoryFilterCombo.addItem(LanguageManager::trUtf8("Pads y Hot Cues", "Pads & Hot Cues"), 5);
     categoryFilterCombo.addItem(LanguageManager::trUtf8("Biblioteca y Navegación", "Library & Navigation"), 6);
+    categoryFilterCombo.addItem(LanguageManager::trUtf8("Stems", "Stems"), 7);
     categoryFilterCombo.setSelectedId(curr > 0 ? curr : 1, juce::dontSendNotification);
 
     resetDefaultsBtn.setText(LanguageManager::trUtf8("Restablecer Fábrica", "Reset to Default"));
@@ -288,6 +290,7 @@ void MidiMappingTableComponent::updateFilteredActions()
         if (selectedCategoryIndex == 3) return a.category == MidiActionCategory::EQ;
         if (selectedCategoryIndex == 4) return a.category == MidiActionCategory::Pads;
         if (selectedCategoryIndex == 5) return a.category == MidiActionCategory::Browser;
+        if (selectedCategoryIndex == 6) return a.category == MidiActionCategory::Stems;
         return false;
     };
 

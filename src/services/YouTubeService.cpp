@@ -179,7 +179,7 @@ bool YouTubeService::isSaveDownloadsEnabled()
         if (json.isObject() && json.hasProperty("saveDownloadedTracks"))
             return (bool)json["saveDownloadedTracks"];
     }
-    return false; // Por defecto desactivado
+    return true; // P80: por defecto el botón Descargar guarda en disco (toggle lo puede desactivar)
 }
 
 void YouTubeService::setSaveDownloadsEnabled(bool enabled)
@@ -193,6 +193,33 @@ void YouTubeService::setSaveDownloadsEnabled(bool enabled)
 
     if (auto* obj = json.getDynamicObject())
         obj->setProperty("saveDownloadedTracks", enabled);
+
+    file.replaceWithText(juce::JSON::toString(json));
+}
+
+bool YouTubeService::isFollowControllerAudioEnabled()
+{
+    auto file = getSettingsFile();
+    if (file.existsAsFile())
+    {
+        auto json = juce::JSON::parse(file);
+        if (json.isObject() && json.hasProperty("followControllerAudio"))
+            return (bool)json["followControllerAudio"];
+    }
+    return false; // P82: el comportamiento actual (no seguir a la controladora) es el default
+}
+
+void YouTubeService::setFollowControllerAudioEnabled(bool enabled)
+{
+    auto file = getSettingsFile();
+    juce::var json;
+    if (file.existsAsFile())
+        json = juce::JSON::parse(file);
+    if (!json.isObject())
+        json = juce::var(new juce::DynamicObject());
+
+    if (auto* obj = json.getDynamicObject())
+        obj->setProperty("followControllerAudio", enabled);
 
     file.replaceWithText(juce::JSON::toString(json));
 }

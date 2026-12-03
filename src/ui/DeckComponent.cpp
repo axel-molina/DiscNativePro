@@ -557,14 +557,16 @@ void DeckComponent::loadAudioFileNow(const juce::File& file, LoadOrigin origin)
     {
         isVideoMode = false;
         isVideoPlaying = false;
+        videoAudioThroughMixer = false;
         isExtractingAudio = false;
         extractionProgress = 0.0f;
         loadedVideoId.clear();
         videoPositionSeconds = 0.0;
         videoDurationSeconds = 0.0;
+        videoResyncTick = 0;
         overviewWaveform.setVideoMode(false);
         overviewWaveform.setVideoProgress(0.0, 0.0);
-        if (videoPlayer != nullptr)
+        if (videoPlayer != nullptr && !hybridAudioSwapInProgress)
         {
             videoPlayer->stop();
             videoPlayer->setVisible(false);
@@ -626,6 +628,7 @@ void DeckComponent::loadAudioFileNow(const juce::File& file, LoadOrigin origin)
     else
     {
         loadErrorVisible = true;
+        videoAudioThroughMixer = false;
         extractionStatus = LanguageManager::trUtf8("No se pudo cargar la pista", "Could not load track");
         repaint();
     }
@@ -738,6 +741,23 @@ void DeckComponent::loadYouTubeVideo(const YouTubeSearchResult& result, LoadOrig
     loadYouTubeVideoNow(result, origin);
 }
 
+void DeckComponent::prefetchYouTubeAudio(const YouTubeSearchResult& result)
+{
+    // P79: el caché es global por videoId; un solo deck precarga para ambos.
+    // Sin UI bloqueante, sin tocar el deck y sin cambiar estado visible.
+    auto& downloader = YouTubeAudioDownloader::getInstance();
+    if (result.id.isEmpty()
+        || downloader.getCachedAudioFile(result.id).existsAsFile()
+        || downloader.isDownloading(result.id))
+        return;
+
+    downloader.downloadAudioAsync(
+        result.id, result.title, result.artist,
+        [](float, const juce::String&) {},
+        [](const juce::File&, bool, const juce::String&) {},
+        true); // P80: prefetch automático → solo caché
+}
+
 void DeckComponent::loadYouTubeVideoNow(const YouTubeSearchResult& result, LoadOrigin origin)
 {
     loadErrorVisible = false;
@@ -746,8 +766,12 @@ void DeckComponent::loadYouTubeVideoNow(const YouTubeSearchResult& result, LoadO
 
     if (!audioMode)
     {
-        // Modo Video: reproductor web WKWebView
+        // P79: modo HÍBRIDO — WKWebView es solo la imagen; el audio sale por
+        // DeckPlayer/mixer para que cue, PFL, crossfader y la controladora
+        // manden. Sin audio en caché hay stopgap: el video suena por sistema
+        // mientras se descarga el archivo que alimentará el deck.
         isVideoMode = true;
+        videoAudioThroughMixer = false; // se activa en cuanto el audio esté en el deck
         isVideoPlaying = autoplay;
         isExtractingAudio = false;
         extractionProgress = 0.0f;
@@ -755,9 +779,10 @@ void DeckComponent::loadYouTubeVideoNow(const YouTubeSearchResult& result, LoadO
         videoPositionSeconds = 0.0;
         videoDurationSeconds = result.durationSeconds > 0 ? (double)result.durationSeconds : 0.0;
         videoLastTickMs = juce::Time::getMillisecondCounter();
+        videoResyncTick = 0;
         overviewWaveform.setVideoMode(true);
         overviewWaveform.setVideoProgress(0.0, videoDurationSeconds);
-        deck.stop();
+        // NO deck.stop(): el deck pasa a ser el motor de audio del video.
 
         if (videoPlayer == nullptr)
         {
@@ -793,6 +818,111 @@ void DeckComponent::loadYouTubeVideoNow(const YouTubeSearchResult& result, LoadO
         refreshHotCueButtons();
         resized();
         repaint();
+
+        const double videoDuration = videoDurationSeconds;
+        const juce::String durationText = result.durationText;
+        auto cachedFile = YouTubeAudioDownloader::getInstance().getCachedAudioFile(result.id);
+        if (cachedFile.existsAsFile())
+        {
+            // Audio ya cacheado: WebView muda y el deck es la única fuente de sonido.
+            const double resumeAt = videoPositionSeconds;
+            hybridAudioSwapInProgress = true;
+            loadAudioFileNow(cachedFile, origin);
+            hybridAudioSwapInProgress = false;
+            restoreHybridVideoUi(result.id, displayTitle, displayArtist, videoDuration, durationText);
+            const bool audioReady = deck.isLoaded();
+            videoAudioThroughMixer = audioReady;
+            videoPlayer->setVolume(audioReady ? 0.0f : 1.0f);
+            isVideoPlaying = autoplay;
+            if (audioReady && resumeAt > 0.0)
+                deck.setPosition(resumeAt, false); // el audio sigue al video, no arranca de 0
+            if (autoplay)
+            {
+                engine.ensureAudioDeviceRunning();
+                if (!hybridAudioSwapInProgress && videoPlayer != nullptr)
+                    videoPlayer->play();
+                if (audioReady)
+                    deck.play();
+            }
+            else
+            {
+                deck.pause(); // nunca dejar audio del deck sin imagen en play
+            }
+            return;
+        }
+
+        // Stopgap: audio por sistema hasta que el archivo esté listo para el deck.
+        // Pausa (no stop) para que no suene la pista anterior junto al video.
+        deck.pause();
+        videoPlayer->setVolume(1.0f);
+        isExtractingAudio = true;
+        extractionProgress = 0.05f;
+        extractionStatus = LanguageManager::trUtf8("Descargando audio de YouTube...", "Downloading YouTube audio...");
+
+        YouTubeAudioDownloader::getInstance().downloadAudioAsync(
+            result.id,
+            displayTitle,
+            displayArtist,
+            [safe = juce::Component::SafePointer<DeckComponent>(this), vid = result.id](float progress, const juce::String& status) {
+                if (safe == nullptr || safe->loadedVideoId != vid)
+                    return;
+                safe->extractionProgress = progress;
+                safe->extractionStatus = status;
+                safe->repaint();
+            },
+            [safe = juce::Component::SafePointer<DeckComponent>(this), vid = result.id,
+             displayTitle, displayArtist, durationText, videoDuration, autoplay, origin]
+            (const juce::File& file, bool success, const juce::String& error) {
+                if (safe == nullptr || safe->loadedVideoId != vid)
+                    return;
+                safe->isExtractingAudio = false;
+
+                if (success && file.existsAsFile())
+                {
+                    const bool wasPlaying = safe->isVideoPlaying; // antes de que loadAudioFileNow lo resetee
+                    const double resumeAt = safe->videoPositionSeconds; // posición del iframe en stopgap
+                    safe->hybridAudioSwapInProgress = true;
+                    safe->loadAudioFileNow(file, origin);
+                    safe->hybridAudioSwapInProgress = false;
+                    safe->restoreHybridVideoUi(vid, displayTitle, displayArtist, videoDuration, durationText);
+                    const bool audioReady = safe->deck.isLoaded();
+                    const bool shouldPlay = autoplay || wasPlaying;
+                    safe->videoAudioThroughMixer = audioReady;
+                    safe->isVideoPlaying = shouldPlay;
+                    if (audioReady && resumeAt > 0.0)
+                        safe->deck.setPosition(resumeAt, false); // el audio sigue al video, no arranca de 0
+                    if (safe->videoPlayer != nullptr)
+                    {
+                        // Mudo definitivo solo si el deck tiene el audio cargado.
+                        safe->videoPlayer->setVolume(audioReady ? 0.0f : 1.0f);
+                        // No llamar play() acá: el iframe sigue sonando del stopgap y ya está en play.
+                    }
+                    if (shouldPlay)
+                    {
+                        safe->engine.ensureAudioDeviceRunning();
+                        if (audioReady)
+                            safe->deck.play();
+                    }
+                    else
+                    {
+                        safe->deck.pause();
+                    }
+                }
+                else
+                {
+                    // Falló la extracción: el video sigue sonando por sistema.
+                    safe->videoAudioThroughMixer = false;
+                    if (safe->videoPlayer != nullptr)
+                        safe->videoPlayer->setVolume(1.0f);
+                    safe->loadErrorVisible = true;
+                    safe->extractionStatus = error.isNotEmpty()
+                        ? error
+                        : LanguageManager::trUtf8("Fallo al descargar audio", "Download failed");
+                }
+                safe->repaint();
+            }
+        ,
+        true); // P80: descarga automática (stopgap/audio para cue) → solo caché
         return;
     }
 
@@ -800,6 +930,8 @@ void DeckComponent::loadYouTubeVideoNow(const YouTubeSearchResult& result, LoadO
     loadedVideoId = result.id;
     isVideoMode = false;
     isVideoPlaying = false;
+    videoAudioThroughMixer = false;
+    videoResyncTick = 0;
     if (videoPlayer != nullptr)
     {
         videoPlayer->stop();
@@ -931,8 +1063,40 @@ void DeckComponent::loadYouTubeVideoNow(const YouTubeSearchResult& result, LoadO
                 safe->extractionStatus = error.isNotEmpty() ? error : LanguageManager::trUtf8("Fallo al descargar audio", "Download failed");
             }
             safe->repaint();
-        }
-    );
+        },
+        true); // P80: descarga automática (audio para cue) → solo caché
+}
+
+
+void DeckComponent::restoreHybridVideoUi(const juce::String& videoId,
+                                         const juce::String& title,
+                                         const juce::String& artist,
+                                         double durationSeconds,
+                                         const juce::String& durationText)
+{
+    // loadAudioFileNow() apagó la imagen y repuso los labels de audio: volver
+    // al estado de video sin tocar el deck (que ya tiene el audio cargado).
+    isVideoMode = true;
+    loadedVideoId = videoId;
+    videoDurationSeconds = durationSeconds;
+    overviewWaveform.setVideoMode(true);
+    overviewWaveform.setVideoProgress(videoPositionSeconds, videoDurationSeconds);
+    titleLabel.setText(title, juce::dontSendNotification);
+    artistLabel.setText(artist, juce::dontSendNotification);
+    bpmLabel.setText(formatBpm(128.0), juce::dontSendNotification);
+    pitchBpmLabel.setText(formatBpm(128.0), juce::dontSendNotification);
+    timeRemainingLabel.setText(durationText.isNotEmpty() ? durationText : "--:--", juce::dontSendNotification);
+    keyBadge.setText("YT", juce::dontSendNotification);
+    const auto ytGrey = juce::Colour::fromRGB(142, 149, 165);
+    keyBadge.setColour(juce::Label::textColourId, ytGrey);
+    keyBadge.setColour(juce::Label::backgroundColourId, ytGrey.withAlpha(0.12f));
+    keyBadge.setColour(juce::Label::outlineColourId, ytGrey.withAlpha(0.25f));
+    if (videoPlayer != nullptr)
+        videoPlayer->setVisible(true);
+    refreshJogWheelVisibility();
+    refreshHotCueButtons();
+    resized();
+    repaint();
 }
 
 juce::String DeckComponent::sanitizeTrackString(const juce::String& text)
@@ -1106,8 +1270,10 @@ void DeckComponent::resolveVideoMetadataAsync(const juce::String& videoId)
 
 void DeckComponent::setVideoVolume(float effectiveVolume)
 {
-    if (isVideoMode && videoPlayer != nullptr)
+    if (isVideoMode && videoPlayer != nullptr && !videoAudioThroughMixer)
     {
+        // P79: con audio en el deck el WebView ya está mudo; el fader/crossfader
+        // gobiernan la ganancia del mixer, no el volumen del iframe.
         videoPlayer->setVolume(effectiveVolume);
     }
 }
@@ -1116,6 +1282,12 @@ void DeckComponent::playVideo()
 {
     if (isVideoMode && videoPlayer != nullptr)
     {
+        if (videoAudioThroughMixer)
+        {
+            // P79: el deck manda y la imagen lo sigue (nunca video sin audio).
+            engine.ensureAudioDeviceRunning();
+            deck.play();
+        }
         videoPlayer->play();
         isVideoPlaying = true;
     }
@@ -1125,6 +1297,9 @@ void DeckComponent::pauseVideo()
 {
     if (isVideoMode && videoPlayer != nullptr)
     {
+        // P79: nunca dejar el deck sonando sin imagen cuando el audio va por él.
+        if (videoAudioThroughMixer)
+            deck.pause();
         videoPlayer->pause();
         isVideoPlaying = false;
     }
@@ -1134,14 +1309,25 @@ void DeckComponent::togglePlayPause()
 {
     if (isVideoMode && videoPlayer != nullptr)
     {
-        // Silence any background local audio track in video mode
-        if (deck.isPlaying())
-            deck.pause();
-
-        if (isVideoPlaying)
-            pauseVideo();
+        if (videoAudioThroughMixer)
+        {
+            // playVideo()/pauseVideo() mueven deck e imagen a la vez.
+            if (isVideoPlaying)
+                pauseVideo();
+            else
+                playVideo();
+        }
         else
-            playVideo();
+        {
+            // Stopgap: audio por sistema, el deck no debe sonar.
+            if (deck.isPlaying())
+                deck.pause();
+
+            if (isVideoPlaying)
+                pauseVideo();
+            else
+                playVideo();
+        }
     }
     else
     {
@@ -1164,7 +1350,9 @@ void DeckComponent::triggerCue()
         if (deck.isPlaying())
             deck.pause();
 
-        pauseVideo();
+        videoPlayer->pause();
+        isVideoPlaying = false;
+        // P79: seekVideo() también lleva el audio del deck al inicio en modo híbrido.
         seekVideo(0.0);
     }
     else
@@ -1382,6 +1570,9 @@ void DeckComponent::seekVideo(double seconds)
     videoPositionSeconds = target;
     videoLastTickMs = juce::Time::getMillisecondCounter();
     videoPlayer->seekTo(target);
+    // P79: imagen y audio no pueden separarse: la onda (o el CUE) mueve al deck.
+    if (videoAudioThroughMixer && deck.isLoaded())
+        deck.setPosition(target);
     overviewWaveform.setVideoProgress(videoPositionSeconds, videoDurationSeconds);
 }
 
@@ -1622,6 +1813,40 @@ void DeckComponent::timerCallback()
                 isVideoPlaying = false;
             }
             overviewWaveform.setVideoProgress(videoPositionSeconds, videoDurationSeconds);
+        }
+
+        // P79: con audio por el deck, el transporte del deck manda: si algo
+        // externo (MIDI, SYNC) lo movió, la imagen tiene que seguirlo.
+        if (videoAudioThroughMixer && deck.isLoaded() && videoPlayer != nullptr)
+        {
+            const bool deckPlaying = deck.isPlaying();
+            if (deckPlaying != isVideoPlaying)
+            {
+                if (deckPlaying)
+                    videoPlayer->play();
+                else
+                    videoPlayer->pause();
+                isVideoPlaying = deckPlaying;
+            }
+
+            // El reloj virtual del iframe deriva: resincronizar ~1 s y solo
+            // si la desviación supera 1.5 s (nunca reparar cada frame).
+            if (++videoResyncTick >= 60)
+            {
+                videoResyncTick = 0;
+                const double deckPos = deck.getPosition();
+                if (std::fabs(videoPositionSeconds - deckPos) > 1.5)
+                {
+                    videoPlayer->seekTo(deckPos);
+                    videoPositionSeconds = deckPos;
+                    videoLastTickMs = juce::Time::getMillisecondCounter();
+                    overviewWaveform.setVideoProgress(videoPositionSeconds, videoDurationSeconds);
+                }
+            }
+        }
+        else
+        {
+            videoResyncTick = 0;
         }
     }
     updateLabels();
@@ -1913,7 +2138,9 @@ void DeckComponent::resized()
         if (videoPlayer != nullptr)
         {
             videoPlayer->setBounds(area);
-            videoPlayer->setVisible(isVideoMode);
+            // P76: en ONDA el video (badge rojo YouTube + volumen verde) no se
+            // muestra: el espacio es para las ondas de precisión.
+            videoPlayer->setVisible(isVideoMode && !ondaMode);
         }
         refreshJogWheelVisibility();
     }
@@ -1927,7 +2154,9 @@ void DeckComponent::resized()
         if (videoPlayer != nullptr)
         {
             videoPlayer->setBounds(area);
-            videoPlayer->setVisible(isVideoMode);
+            // P76: en ONDA el video (badge rojo YouTube + volumen verde) no se
+            // muestra: el espacio es para las ondas de precisión.
+            videoPlayer->setVisible(isVideoMode && !ondaMode);
         }
         refreshJogWheelVisibility();
     }

@@ -42,6 +42,10 @@ public:
     static bool isSaveDownloadsEnabled();
     static void setSaveDownloadsEnabled(bool enabled);
 
+    // P82: seguir la salida de audio de la controladora conectada (default: false)
+    static bool isFollowControllerAudioEnabled();
+    static void setFollowControllerAudioEnabled(bool enabled);
+
     // Carpeta local de descargas (por defecto: ~/Music/DiscNativePro/Downloads)
     static juce::File getDefaultDownloadsFolder();
     static juce::File getDownloadsFolder();

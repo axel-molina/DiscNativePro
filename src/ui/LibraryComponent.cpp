@@ -1,4 +1,5 @@
 #include "LibraryComponent.h"
+#include "DjLookAndFeel.h"
 #include "BpmFormat.h"
 #include "DeckComponent.h"
 #include "YouTubeLibraryView.h"
@@ -10,6 +11,7 @@
 #include "../services/LibraryCacheManager.h"
 #include "../services/StemSeparationService.h"
 #include "../services/PlaylistStore.h"
+#include "../audio/AudioEngine.h"
 #include "../audio/SampleTrackGenerator.h"
 #include "../audio/BeatDetector.h"
 #include "../audio/KeyDetector.h"
@@ -20,6 +22,38 @@
 
 namespace
 {
+    constexpr const char* folderTreeWidthProperty = "library.folderTreeWidth";
+
+    // P83: ancho del árbol de carpetas persistido en settings.json (merge sobre
+    // el fichero existente, mismo patrón que los helpers de AudioEngine).
+    int readFolderTreeWidthSetting()
+    {
+        auto file = AudioEngine::getSettingsFile();
+        if (!file.existsAsFile())
+            return 216;
+
+        auto json = juce::JSON::parse(file);
+        if (!json.isObject() || !json.hasProperty(folderTreeWidthProperty))
+            return 216;
+
+        return juce::jlimit(160, 420, (int) (double) json[folderTreeWidthProperty]);
+    }
+
+    void writeFolderTreeWidthSetting(int width)
+    {
+        auto file = AudioEngine::getSettingsFile();
+        juce::var json;
+        if (file.existsAsFile())
+            json = juce::JSON::parse(file);
+        if (!json.isObject())
+            json = juce::var(new juce::DynamicObject());
+
+        if (auto* obj = json.getDynamicObject())
+            obj->setProperty(folderTreeWidthProperty, (double) width);
+
+        file.replaceWithText(juce::JSON::toString(json));
+    }
+
     juce::String formatDuration(double seconds)
     {
         if (seconds <= 0.0)
@@ -884,6 +918,10 @@ LibraryComponent::LibraryComponent(juce::AudioFormatManager& fm)
         if (onLoadYouTubeTrack)
             onLoadYouTubeTrack(deckIndex, video);
     };
+    youtubeView->onPrefetchResult = [this](const YouTubeSearchResult& video) {
+        if (onPrefetchYouTubeTrack)
+            onPrefetchYouTubeTrack(video);
+    };
     youtubeView->onOpenSettings = [this]() {
         if (onOpenSettings) onOpenSettings(5);
     };
@@ -1008,6 +1046,26 @@ LibraryComponent::LibraryComponent(juce::AudioFormatManager& fm)
             true);
     };
     addAndMakeVisible(folderTree);
+
+    // P83: grip del borde derecho del árbol (ancho persistente en settings.json)
+    folderTreeWidth = readFolderTreeWidthSetting();
+    treeEdgeGrip.onMouseDown = [this](const juce::MouseEvent& e) {
+        treeDragStartWidth = folderTreeWidth;
+        treeDragStartX = e.getScreenX();
+    };
+    treeEdgeGrip.onMouseDrag = [this](const juce::MouseEvent& e) {
+        const int newWidth = juce::jlimit(160, 420, treeDragStartWidth + (e.getScreenX() - treeDragStartX));
+        if (newWidth != folderTreeWidth)
+        {
+            folderTreeWidth = newWidth;
+            resized();
+        }
+    };
+    treeEdgeGrip.onMouseUp = [this](const juce::MouseEvent&) {
+        saveTreeWidthSetting();
+    };
+    addAndMakeVisible(treeEdgeGrip);
+
     refreshPlaylists();
     folderTree.onTracksDroppedIntoPlaylist = [this](const juce::String& playlistId, const juce::StringArray& paths) {
         auto& plStore = PlaylistStore::getInstance();
@@ -1046,18 +1104,39 @@ LibraryComponent::LibraryComponent(juce::AudioFormatManager& fm)
     // Setup Table Columns
     table.setModel(this);
     table.setColour(juce::TableListBox::backgroundColourId, juce::Colour::fromRGB(12, 13, 18));
-    table.getHeader().addColumn("#", 1, 38, 30, 48, juce::TableHeaderComponent::notSortable);
-    table.getHeader().addColumn("", 2, 34, 28, 42, juce::TableHeaderComponent::notSortable);
-    table.getHeader().addColumn(juce::String::fromUTF8("TÍTULO"), 3, 200, 110, 350);
-    table.getHeader().addColumn(juce::String::fromUTF8("ARTISTA"), 4, 140, 90, 250);
-    table.getHeader().addColumn(juce::String::fromUTF8("ÁLBUM"), 5, 130, 80, 250);
-    table.getHeader().addColumn(juce::String::fromUTF8("DURACIÓN"), 6, 68, 52, 90);
-    table.getHeader().addColumn("BPM", 7, 62, 50, 80);
-    table.getHeader().addColumn("KEY", 8, 76, 60, 100);
-    table.getHeader().addColumn(juce::String::fromUTF8("VALORACIÓN"), 9, 104, 84, 130);
-    table.getHeader().addColumn("CARGAR", 10, 74, 68, 85, juce::TableHeaderComponent::notSortable);
+
+    // Solo el header recibe el LF: aplicarlo a `table` cambiaría el dibujo de las
+    // estrellas y de los botones 1/2 de CARGAR (CA7).
+    headerLookAndFeel = std::make_unique<DjLookAndFeel>();
+    table.getHeader().setLookAndFeel(headerLookAndFeel.get());
+
+    // D9: ninguna columna incluye el flag `draggable` (no existe `notDraggable`
+    // en la enum de JUCE 8; se omite el bit).
+    const int fixedFlags = juce::TableHeaderComponent::visible
+                         | juce::TableHeaderComponent::resizable
+                         | juce::TableHeaderComponent::appearsOnColumnMenu;
+    const int sortableFlags = juce::TableHeaderComponent::visible
+                            | juce::TableHeaderComponent::resizable
+                            | juce::TableHeaderComponent::sortable;
+
+    table.getHeader().addColumn("#", 1, 38, 28, 55, fixedFlags);
+    table.getHeader().addColumn("", 2, 34, 28, 45, fixedFlags);
+    table.getHeader().addColumn(juce::String::fromUTF8("TÍTULO"), 3, 200, 100, 900, sortableFlags);
+    table.getHeader().addColumn(juce::String::fromUTF8("ARTISTA"), 4, 140, 80, 600, sortableFlags);
+    table.getHeader().addColumn(juce::String::fromUTF8("ÁLBUM"), 5, 130, 70, 500, sortableFlags);
+    table.getHeader().addColumn(juce::String::fromUTF8("DURACIÓN"), 6, 68, 50, 130, sortableFlags);
+    table.getHeader().addColumn("BPM", 7, 62, 48, 120, sortableFlags);
+    table.getHeader().addColumn("KEY", 8, 76, 55, 130, sortableFlags);
+    table.getHeader().addColumn(juce::String::fromUTF8("VALORACIÓN"), 9, 104, 84, 160, sortableFlags);
+    table.getHeader().addColumn(juce::String::fromUTF8("CARGAR"), 10, 74, 68, 110, fixedFlags);
     table.getHeader().setColour(juce::TableHeaderComponent::backgroundColourId, juce::Colour::fromRGB(16, 18, 24));
     table.getHeader().setColour(juce::TableHeaderComponent::textColourId, juce::Colour::fromRGB(142, 149, 165));
+
+    table.getHeader().addMouseListener(this, false);
+    table.getHeader().addListener(this);
+    suppressLayoutSave = true;
+    restoreColumnLayout();
+    suppressLayoutSave = false;
     table.setRowHeight(34);
     table.setMultipleSelectionEnabled(true);
     addAndMakeVisible(table);
@@ -1172,6 +1251,11 @@ LibraryComponent::LibraryComponent(juce::AudioFormatManager& fm)
 LibraryComponent::~LibraryComponent()
 {
     stopTimer();
+    table.getHeader().removeMouseListener(this);
+    table.getHeader().removeListener(this);
+    layoutSaveTimer.stopTimer();
+    saveColumnLayout();
+
     if (folderScanner != nullptr)
         folderScanner->cancelScan();
 
@@ -1184,6 +1268,156 @@ LibraryComponent::~LibraryComponent()
         bpmScanner.reset();
     }
     LanguageManager::getInstance().removeListener(this);
+}
+
+void LibraryComponent::saveColumnLayout()
+{
+    auto file = AudioEngine::getSettingsFile();
+    const bool existed = file.existsAsFile();
+    juce::var json;
+    if (existed)
+        json = juce::JSON::parse(file);
+
+    if (existed && ! json.isObject())
+    {
+        juce::Logger::writeToLog("DiscNativePro: settings.json invalido; no se guardo libraryColumnLayout");
+        return;
+    }
+    if (! json.isObject())
+        json = juce::var(new juce::DynamicObject());
+
+    json.getDynamicObject()->setProperty("libraryColumnLayout", table.getHeader().toString());
+    file.replaceWithText(juce::JSON::toString(json));
+}
+
+void LibraryComponent::restoreColumnLayout()
+{
+    auto file = AudioEngine::getSettingsFile();
+    if (! file.existsAsFile())
+        return;
+
+    const auto json = juce::JSON::parse(file);
+    if (! json.isObject() || ! json.hasProperty("libraryColumnLayout"))
+        return;
+
+    const auto layout = json["libraryColumnLayout"].toString();
+    if (layout.isEmpty())
+        return;
+
+    auto doc = juce::XmlDocument::parse(layout);
+    if (doc == nullptr || doc->getTagName() != "TABLELAYOUT")
+    {
+        juce::Logger::writeToLog("DiscNativePro: libraryColumnLayout descartado (formato invalido)");
+        return;
+    }
+
+    // Valores de la spec §2.4, en el orden de ids 1..10 (D7/B8).
+    static constexpr int limits[10][2] = {
+        { 28, 55 }, { 28, 45 }, { 100, 900 }, { 80, 600 }, { 70, 500 },
+        { 50, 130 }, { 48, 120 }, { 55, 130 }, { 84, 160 }, { 68, 110 }
+    };
+
+    int expectedId = 1;
+    for (auto* col : doc->getChildIterator())
+    {
+        if (expectedId > 10)
+            return;
+
+        const int id = col->getIntAttribute("id");
+        const int width = col->getIntAttribute("width");
+        if (col->getTagName() != "COLUMN" || id != expectedId || ! col->getBoolAttribute("visible", true)
+            || width < limits[expectedId - 1][0] || width > limits[expectedId - 1][1])
+            return;
+        ++expectedId;
+    }
+    if (expectedId != 11)
+        return;
+
+    // restoreFromString borra columnas si el string es corrupto: solo se llama
+    // después de validar, y con suppressLayoutSave activo (R2).
+    table.getHeader().restoreFromString(layout);
+}
+
+void LibraryComponent::tableColumnsResized(juce::TableHeaderComponent*)
+{
+    if (! suppressLayoutSave)
+        layoutSaveTimer.startTimer(300); // D6: una escritura al soltar, no por píxel.
+}
+
+void LibraryComponent::tableColumnsChanged(juce::TableHeaderComponent*) {}
+void LibraryComponent::tableSortOrderChanged(juce::TableHeaderComponent*) {}
+
+void LibraryComponent::tableColumnDraggingChanged(juce::TableHeaderComponent*, int)
+{
+    // D9: el reorder por arrastre está desactivado; no hay nada que persistir.
+}
+
+int LibraryComponent::boundaryColumnFromX(int x) const
+{
+    const auto& header = table.getHeader();
+    if (x < 0 || x >= header.getWidth())
+        return -1;
+
+    int rightEdge = 0;
+    for (int i = 0; i < header.getNumColumns(true); ++i)
+    {
+        const int id = header.getColumnIdOfIndex(i, true);
+        rightEdge += header.getColumnWidth(id);
+        if (std::abs(x - rightEdge) <= 3)
+            return id;
+    }
+    return -1;
+}
+
+void LibraryComponent::mouseMove(const juce::MouseEvent& e)
+{
+    // Component ya es MouseListener: estos overrides también llegan desde el
+    // LibraryComponent. Solo actuar cuando el evento viene del header.
+    if (e.eventComponent != &table.getHeader())
+        return;
+
+    const int col = boundaryColumnFromX(e.x);
+    if (col != hoveredBoundaryColumn)
+    {
+        hoveredBoundaryColumn = col;
+        headerLookAndFeel->setHoveredBoundaryColumn(col);
+        table.getHeader().repaint();
+    }
+}
+
+void LibraryComponent::mouseExit(const juce::MouseEvent& e)
+{
+    if (e.eventComponent != &table.getHeader())
+        return;
+
+    if (hoveredBoundaryColumn != -1)
+    {
+        hoveredBoundaryColumn = -1;
+        headerLookAndFeel->setHoveredBoundaryColumn(-1);
+        table.getHeader().repaint();
+    }
+}
+
+void LibraryComponent::mouseDown(const juce::MouseEvent& e)
+{
+    if (e.eventComponent != &table.getHeader())
+        return;
+
+    const int col = boundaryColumnFromX(e.x);
+    if (col < 0)
+        return; // Cuerpo de la columna: JUCE se encarga del ordenamiento por clic.
+
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (now - lastBoundaryClickMs <= 400.0 && std::abs(e.x - lastBoundaryClickPos.x) <= 5)
+    {
+        static constexpr int defaultWidths[10] = { 38, 34, 200, 140, 130, 68, 62, 76, 104, 74 };
+        table.getHeader().setColumnWidth(col, defaultWidths[col - 1]);
+        lastBoundaryClickMs = 0.0; // Evita que un tercer clic cuente como doble.
+        return;
+    }
+
+    lastBoundaryClickMs = now;
+    lastBoundaryClickPos = { e.x, e.y };
 }
 
 void LibraryComponent::timerCallback()
@@ -1562,7 +1796,11 @@ void LibraryComponent::setLibraryMode(LibraryMode mode)
     {
         youtubeView->setVisible(isYt);
         if (isYt)
+        {
             youtubeView->updateApiStatus();
+            // P78: al entrar a YouTube, foco en el buscador para tipear sin mouse.
+            youtubeView->focusSearchBox();
+        }
     }
 
     if (aiMatchView != nullptr)
@@ -1584,6 +1822,12 @@ void LibraryComponent::setLibraryMode(LibraryMode mode)
 
     resized();
     repaint();
+}
+
+void LibraryComponent::refocusYouTubeSearch()
+{
+    if (youtubeView != nullptr)
+        youtubeView->focusSearchBox();
 }
 
 void LibraryComponent::updateActiveTrackContext(const CurrentTrackContext& ctx)
@@ -1736,6 +1980,11 @@ void LibraryComponent::unsyncFolder(const juce::String& folderPath)
 
     folderTree.updateTree(allTracks);
     filterTracks(searchBox.getText());
+}
+
+void LibraryComponent::saveTreeWidthSetting()
+{
+    writeFolderTreeWidthSetting(folderTreeWidth);
 }
 
 int LibraryComponent::getNumRows()
@@ -2044,7 +2293,7 @@ void LibraryComponent::showTrackContextMenu(int rowNumber)
     const auto& store = PlaylistStore::getInstance();
     auto playlists = store.getPlaylists();
 
-    enum { idEditGrid = 3, idRemove = 1, idNew = 2, idFirstPlaylist = 100 };
+    enum { idEditGrid = 3, idRemove = 1, idNew = 2, idDeleteFile = 4, idFirstPlaylist = 100 };
 
     juce::PopupMenu m;
     // P45 (Notion #21): edición de BPM/beat grid estilo Virtual DJ — aplica
@@ -2056,6 +2305,13 @@ void LibraryComponent::showTrackContextMenu(int rowNumber)
         m.addItem(idRemove,
                   LanguageManager::trUtf8("Quitar de esta playlist", "Remove from this playlist"),
                   true, false);
+
+    // P80: borrar los archivos reales de la biblioteca/descargas del disco.
+    // filteredTracks no incluye la caché temporal de YouTube.
+    m.addSeparator();
+    m.addItem(idDeleteFile,
+              LanguageManager::trUtf8("Eliminar archivo del disco", "Delete file from disk"),
+              true, false);
 
     juce::PopupMenu plMenu;
     std::map<int, juce::String> itemToPlaylist;
@@ -2078,6 +2334,31 @@ void LibraryComponent::showTrackContextMenu(int rowNumber)
             if (result == idEditGrid && onEditTrackGrid)
             {
                 onEditTrackGrid(clickedFile);
+                return;
+            }
+
+            if (result == idDeleteFile)
+            {
+                // Sin confirmación: el usuario lo eligió explícitamente en el menú.
+                for (const auto& t : tracks)
+                {
+                    const auto path = t.file.getFullPathName();
+                    t.file.deleteFile();
+                    knownTrackPaths.erase(path);
+                    allTracks.erase(std::remove_if(allTracks.begin(), allTracks.end(),
+                        [&path](const TrackItem& a) { return a.file.getFullPathName() == path; }),
+                        allTracks.end());
+                }
+                // La misma pista puede estar en varias playlists: quitarla de todas.
+                auto& plStoreDel = PlaylistStore::getInstance();
+                for (const auto& pl : plStoreDel.getPlaylists())
+                    for (const auto& t : tracks)
+                        plStoreDel.removeTrack(pl.id, t.file.getFullPathName());
+                table.deselectAllRows();
+                folderTree.updateTree(allTracks);
+                refreshPlaylists();
+                filterTracks(searchBox.getText());
+                repaint();
                 return;
             }
 
@@ -2228,7 +2509,7 @@ void LibraryComponent::paint(juce::Graphics& g)
         return;
     }
 
-    g.drawVerticalLine(258, 0.0f, bounds.getHeight()); // after "Mis Archivos" sidebar (42 + 216)
+    g.drawVerticalLine(42 + folderTreeWidth, 0.0f, bounds.getHeight()); // after "Mis Archivos" sidebar (P83: sigue al ancho arrastrable)
     g.drawVerticalLine(getWidth() - 250, 0.0f, bounds.getHeight()); // before Automix panel
 }
 
@@ -2247,6 +2528,8 @@ void LibraryComponent::resized()
     railYtBtn.setBounds(railArea.removeFromTop(32).reduced(1, 1));
     railArea.removeFromTop(4);
     railScBtn.setBounds(railArea.removeFromTop(32).reduced(1, 1));
+
+    treeEdgeGrip.setVisible(false);
 
     if (currentMode == LibraryMode::USB)
     {
@@ -2276,9 +2559,11 @@ void LibraryComponent::resized()
         return;
     }
 
-    // 2. "Mis Archivos" Folder Tree Sidebar (216px)
-    auto sidebarArea = area.removeFromLeft(216);
+    // 2. "Mis Archivos" Folder Tree Sidebar (216px por defecto; P83: ancho arrastrable)
+    auto sidebarArea = area.removeFromLeft(folderTreeWidth);
     folderTree.setBounds(sidebarArea);
+    treeEdgeGrip.setVisible(true);
+    treeEdgeGrip.setBounds(sidebarArea.getRight() - 2, sidebarArea.getY(), 5, sidebarArea.getHeight());
 
     // 3. Right Automix Panel (250px)
     auto automixArea = area.removeFromRight(250).reduced(8, 8);
@@ -2715,6 +3000,13 @@ void LibraryComponent::setAutomixRunning(bool running)
 
 void LibraryComponent::navigateBrowser(int delta)
 {
+    // P78: en modo YouTube la rueda navega los resultados de la vista YT.
+    if (currentMode == LibraryMode::YouTube && youtubeView != nullptr)
+    {
+        youtubeView->navigateResults(delta);
+        return;
+    }
+
     if (isBrowsingFolders)
     {
         folderTree.navigateFolders(delta);
@@ -2739,6 +3031,13 @@ void LibraryComponent::navigateBrowser(int delta)
 
 void LibraryComponent::handleBrowseClick()
 {
+    // P78: enter (browser_push) en YouTube dispara la búsqueda del texto actual.
+    if (currentMode == LibraryMode::YouTube && youtubeView != nullptr)
+    {
+        youtubeView->runSearchFromBox();
+        return;
+    }
+
     if (isBrowsingFolders)
     {
         // If current folder has subfolders: expand/collapse it
@@ -2778,6 +3077,13 @@ juce::File LibraryComponent::getSelectedTrackFile() const
 
 void LibraryComponent::loadSelectedTrack(int deckIndex)
 {
+    // P78: load d1/d2 en YouTube carga el resultado resaltado en el deck.
+    if (currentMode == LibraryMode::YouTube && youtubeView != nullptr)
+    {
+        youtubeView->loadSelectedToDeck(deckIndex);
+        return;
+    }
+
     int row = table.getSelectedRow();
     if (row < 0 && !filteredTracks.empty())
     {

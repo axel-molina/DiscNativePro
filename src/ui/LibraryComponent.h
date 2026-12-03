@@ -10,6 +10,8 @@
 #include <vector>
 #include <functional>
 
+class DjLookAndFeel;
+
 struct TrackItem
 {
     juce::String id;
@@ -29,6 +31,7 @@ struct TrackItem
 
 class LibraryComponent : public juce::Component,
                          public juce::TableListBoxModel,
+                         public juce::TableHeaderComponent::Listener,
                          public juce::DragAndDropTarget,
                          public juce::Timer,
                          public LanguageManager::Listener
@@ -52,6 +55,17 @@ public:
     void cellClicked(int rowNumber, int columnId, const juce::MouseEvent& e) override;
     juce::var getDragSourceDescription(const juce::SparseSet<int>& currentlySelectedRows) override;
     void sortOrderChanged(int newSortColumnId, bool isForwards) override;
+
+    // TableHeaderComponent::Listener overrides (persistencia de anchos)
+    void tableColumnsResized(juce::TableHeaderComponent* tableHeader) override;
+    void tableColumnsChanged(juce::TableHeaderComponent* tableHeader) override;
+    void tableSortOrderChanged(juce::TableHeaderComponent* tableHeader) override;
+    void tableColumnDraggingChanged(juce::TableHeaderComponent* tableHeader, int columnIdNowBeingDragged) override;
+
+    // MouseListener sobre el header (hover/doble clic en la divisoria)
+    void mouseDown(const juce::MouseEvent& e) override;
+    void mouseMove(const juce::MouseEvent& e) override;
+    void mouseExit(const juce::MouseEvent& e) override;
 
     // DragAndDropTarget overrides (Automix panel drop zone)
     bool isInterestedInDragSource(const SourceDetails& dragSourceDetails) override;
@@ -107,12 +121,16 @@ public:
     enum class LibraryMode { Local, USB, YouTube, AIMatch, SoundCloud };
     void setLibraryMode(LibraryMode mode);
     LibraryMode getLibraryMode() const { return currentMode; }
+    bool isYouTubeMode() const { return currentMode == LibraryMode::YouTube; }
+    void refocusYouTubeSearch(); // P78: re-enfoca el buscador de YouTube tras cargar
     void updateActiveTrackContext(const CurrentTrackContext& ctx);
 
     std::function<void(int deckIndex, const juce::File& file)> onLoadTrack;
     // P45 (Notion #21): clic derecho → editar BPM/beat grid sin cargar bandeja.
     std::function<void(const juce::File& file)> onEditTrackGrid;
     std::function<void(int deckIndex, const struct YouTubeSearchResult& video)> onLoadYouTubeTrack;
+    // P79: prefetch de audio de YouTube (caché global por videoId, alcanza con un deck).
+    std::function<void(const struct YouTubeSearchResult&)> onPrefetchYouTubeTrack;
     std::function<void(const std::vector<TrackItem>&)> onStartAutomix;
     std::function<void()> onStopAutomix;
     std::function<void()> onSmartAutomix;
@@ -141,11 +159,69 @@ private:
     FolderTreeComponent folderTree;
     juce::String currentSelectedFolder { "Todas las Pistas" };
 
+    // P83: agarre para redimensionar el borde derecho del árbol de carpetas
+    class TreeEdgeGrip : public juce::Component
+    {
+    public:
+        TreeEdgeGrip()
+        {
+            setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+            setAccessible(false);
+        }
+
+        void paint(juce::Graphics& g) override
+        {
+            if (hover || isMouseButtonDown())
+                g.fillAll(juce::Colour::fromRGB(37, 99, 235).withAlpha(0.35f));
+        }
+
+        void mouseEnter(const juce::MouseEvent&) override { hover = true; repaint(); }
+        void mouseExit(const juce::MouseEvent&) override { hover = false; repaint(); }
+        void mouseDown(const juce::MouseEvent& e) override { if (onMouseDown) onMouseDown(e); }
+        void mouseDrag(const juce::MouseEvent& e) override { if (onMouseDrag) onMouseDrag(e); }
+        void mouseUp(const juce::MouseEvent& e) override { if (onMouseUp) onMouseUp(e); }
+
+        std::function<void(const juce::MouseEvent&)> onMouseDown, onMouseDrag, onMouseUp;
+
+    private:
+        bool hover { false };
+    };
+
+    TreeEdgeGrip treeEdgeGrip;
+    int folderTreeWidth { 216 };
+    int treeDragStartWidth { 0 };
+    int treeDragStartX { 0 };
+    void saveTreeWidthSetting();
+
     // 3. Center Table Area
     juce::Label tableHeaderTitle;
     juce::TextEditor searchBox;
     DjButton addBtn;
+
+    // Declarado antes de `table` para que viva más que el header que lo usa.
+    std::unique_ptr<DjLookAndFeel> headerLookAndFeel;
     juce::TableListBox table;
+
+    void saveColumnLayout();
+    void restoreColumnLayout();
+    int boundaryColumnFromX(int x) const;
+
+    // Timer propio: el Timer de LibraryComponent ya se usa para el polling de stems.
+    class LayoutSaveTimer : public juce::Timer
+    {
+    public:
+        explicit LayoutSaveTimer(LibraryComponent& ownerIn) : owner(ownerIn) {}
+        void timerCallback() override { owner.saveColumnLayout(); }
+
+    private:
+        LibraryComponent& owner;
+    };
+
+    LayoutSaveTimer layoutSaveTimer { *this };
+    bool suppressLayoutSave { false };
+    int hoveredBoundaryColumn { -1 };
+    double lastBoundaryClickMs { 0.0 };
+    juce::Point<int> lastBoundaryClickPos;
 
     // 4. Right Automix Panel
     DjButton automixHeader;

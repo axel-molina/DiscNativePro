@@ -43,8 +43,17 @@ const OrtApi* ortApi()
 
 juce::File appSupportDir()
 {
+#if JUCE_MAC
+    // macOS: ~/Library/Application Support/DiscNativePro/models (convención
+    // histórica del proyecto; los datos ya viven ahí).
     return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
         .getChildFile("Application Support/DiscNativePro/models");
+#else
+    // Windows/Linux: userApplicationDataDirectory ya es AppData/Roaming o
+    // ~/.local/share — añadir "Application Support" crearía una ruta rara.
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+        .getChildFile("DiscNativePro/models");
+#endif
 }
 
 // Ventana de fade suave (coseno elevado) con meseta central.

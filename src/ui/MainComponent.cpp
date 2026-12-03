@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "../audio/SamplerBank.h"
 #include "MidiModalComponent.h"
 #include "SettingsModalComponent.h"
 #include "GridEditorComponent.h"
@@ -11,6 +12,16 @@
 #include <algorithm>
 #include <cmath>
 #include "UiPalette.h"
+
+namespace
+{
+// P82: normaliza nombres para emparejar controladora MIDI ↔ dispositivo de audio
+// sin depender de mayúsculas, espacios ni guiones ("DDJ-SB2" -> "ddjsb2").
+juce::String normalizeDeviceToken(const juce::String& name)
+{
+    return name.toLowerCase().retainCharacters("abcdefghijklmnopqrstuvwxyz0123456789");
+}
+}
 
 MainComponent::MainComponent()
     : midiManager(audioEngine),
@@ -37,6 +48,9 @@ MainComponent::MainComponent()
 
         // Start USB MIDI Manager
         safeThis->midiManager.initialise();
+
+        // P82: aplicar también si ya había una controladora conectada al arrancar.
+        safeThis->updateAudioOutputForController();
 
         // Migrar credenciales legacy (settings.json en claro) al almacén seguro del sistema
         AIService::migrateLegacySecrets();
@@ -74,12 +88,7 @@ MainComponent::MainComponent()
     };
 
     // Sampler Panel toggle (8 pads one-shot)
-    topBar.onSmpClicked = [this]() {
-        isSamplerPanelVisible = !isSamplerPanelVisible;
-        topBar.setSmpActive(isSamplerPanelVisible);
-        samplerPanel.setVisible(isSamplerPanelVisible);
-        resized();
-    };
+    topBar.onSmpClicked = [this]() { toggleSamplerPanel(); };
 
     // P48: vista de ondas de precision full-width (mismo patron FX/SMP)
     topBar.onWavesClicked = [this]() {
@@ -173,6 +182,13 @@ MainComponent::MainComponent()
             deck1.loadYouTubeVideo(video);
         else
             deck2.loadYouTubeVideo(video);
+        // P78: re-enfocar el buscador tras cada carga para la siguiente búsqueda.
+        library.refocusYouTubeSearch();
+    };
+
+    // P79: el caché es global por videoId, así que prefetchear con un deck alcanza para ambos.
+    library.onPrefetchYouTubeTrack = [this](const YouTubeSearchResult& video) {
+        deck1.prefetchYouTubeAudio(video);
     };
 
     library.onStartAutomix = [this](const std::vector<TrackItem>& tracks) {
@@ -208,6 +224,13 @@ MainComponent::MainComponent()
     };
 
     // Connect MIDI hardware browser and deck loader
+    // P82: cada (re)conexión MIDI decide qué salida de audio usar.
+    midiManager.onDevicesChanged = [this]() { updateAudioOutputForController(); };
+    midiManager.onToggleSampler = [this]() { toggleSamplerPanel(); };
+    midiManager.onSamplerPad = [this](int slot) {
+        if (slot >= 0 && slot < SamplerBank::numSlots)
+            audioEngine.getSampler().trigger(slot);
+    };
     midiManager.onBrowseRotate = [this](int delta) {
         library.navigateBrowser(delta);
     };
@@ -285,6 +308,90 @@ MainComponent::~MainComponent()
     stopTimer();
     audioEngine.shutdown();
     CoverArtGenerator::clearCache();
+}
+
+void MainComponent::updateAudioOutputForController()
+{
+    auto& dm = audioEngine.getDeviceManager();
+
+    // Restauración común a los dos caminos (toggle apagado / sin controladora).
+    auto restorePreviousDevice = [this, &dm]() {
+        if (audioDeviceBeforeController.isEmpty())
+            return;
+
+        auto setup = dm.getAudioDeviceSetup();
+        setup.outputDeviceName = audioDeviceBeforeController;
+        setup.sampleRate = audioRateBeforeController;
+        setup.bufferSize = audioBufferBeforeController;
+        dm.setAudioDeviceSetup(setup, true);
+        juce::Logger::writeToLog("P82: salida de audio restaurada a " + audioDeviceBeforeController);
+        audioDeviceBeforeController.clear();
+    };
+
+    // Toggle OFF (default): nunca se toma el dispositivo de la controladora.
+    if (!YouTubeService::isFollowControllerAudioEnabled())
+    {
+        restorePreviousDevice();
+        return;
+    }
+
+    const auto& devices = midiManager.getConnectedDevices();
+
+    // Sin controladora: devolver el dispositivo que había antes.
+    if (devices.isEmpty())
+    {
+        restorePreviousDevice();
+        return;
+    }
+
+    // Primera conexión: instantánea del dispositivo en uso antes de cambiarlo.
+    if (audioDeviceBeforeController.isEmpty())
+    {
+        const auto current = dm.getAudioDeviceSetup();
+        audioDeviceBeforeController = current.outputDeviceName;
+        audioRateBeforeController = current.sampleRate;
+        audioBufferBeforeController = current.bufferSize;
+    }
+
+    // Emparejamiento por nombre normalizado: "DDJ-SB2" -> "ddjsb2" cabe en
+    // "DDJ-SB2 Audio" -> "ddjsb2audio".
+    for (const auto& midiName : devices)
+    {
+        const juce::String token = normalizeDeviceToken(midiName);
+        if (token.isEmpty())
+            continue;
+
+        for (auto* type : dm.getAvailableDeviceTypes())
+        {
+            for (const auto& audioName : type->getDeviceNames(false))
+            {
+                if (!normalizeDeviceToken(audioName).contains(token))
+                    continue;
+
+                // Ya está activo (p.ej. el arranque vuelve a llamar tras el callback):
+                // no reabrir el dispositivo ni perder la instantánea guardada.
+                if (dm.getAudioDeviceSetup().outputDeviceName == audioName)
+                {
+                    juce::Logger::writeToLog("P82: salida de audio ya en " + audioName);
+                    return;
+                }
+
+                auto setup = dm.getAudioDeviceSetup();
+                setup.outputDeviceName = audioName;
+                setup.sampleRate = audioRateBeforeController;
+                setup.bufferSize = audioBufferBeforeController;
+                // outputChannels se conserva del setup actual (p.ej. salidas 3-4 del DDJ).
+                dm.setAudioDeviceSetup(setup, true);
+                juce::Logger::writeToLog("P82: salida de audio -> " + audioName
+                                         + " (MIDI: " + midiName + ")");
+                return;
+            }
+        }
+    }
+
+    // Ningún dispositivo de audio coincide: no se aplicó ningún cambio, así que
+    // se descarta la instantánea para no restaurar algo innecesario después.
+    audioDeviceBeforeController.clear();
 }
 
 void MainComponent::timerCallback()
@@ -478,10 +585,15 @@ void MainComponent::resized()
     // todo lo demas va al browser (sin bajar de su minimo de 190 px).
     if (isWavesViewVisible)
     {
-        const int wavesH = juce::jlimit(105, 150, static_cast<int>(area.getHeight()) * 3 / 10);
         const int bottomExtras = (isFxPanelVisible ? 54 : 0) + (isSamplerPanelVisible ? 76 : 0);
         // P75: fila a 260 px (antes 300) → 40 px más para el browser.
-        libHeight = juce::jmax(190, static_cast<int>(area.getHeight()) - wavesH - 6
+        // ONDA: la franja de ondas se calcula UNA sola vez sobre el alto total
+        // (tras la top bar) y se reutiliza al colocar precisionWaves más abajo.
+        // Antes había dos cálculos (wavesH aquí y wavesHeight abajo sobre un
+        // area ya reducido) y la diferencia quedaba como hueco ocioso entre
+        // el sampler y las bandejas.
+        wavesHeight = juce::jlimit(105, 150, static_cast<int>(area.getHeight()) * 3 / 10);
+        libHeight = juce::jmax(190, static_cast<int>(area.getHeight()) - wavesHeight - 6
                                        - 260 - bottomExtras - 8); // 8 = area.reduce(6,4)
     }
     library.setBounds(area.removeFromBottom(libHeight));
@@ -506,7 +618,6 @@ void MainComponent::resized()
     // visual con el usuario).
     if (isWavesViewVisible)
     {
-        const int wavesHeight = juce::jlimit(105, 150, area.getHeight() * 3 / 10);
         precisionWaves.setBounds(area.removeFromTop(wavesHeight));
         area.removeFromTop(6);
         // P75: sin discos, la fila decks+mixer se recorta a 260 px (antes 300)
@@ -525,6 +636,14 @@ void MainComponent::resized()
     area.removeFromLeft(6);
 
     deck2.setBounds(area);
+}
+
+void MainComponent::toggleSamplerPanel()
+{
+    isSamplerPanelVisible = !isSamplerPanelVisible;
+    topBar.setSmpActive(isSamplerPanelVisible);
+    samplerPanel.setVisible(isSamplerPanelVisible);
+    resized();
 }
 
 void MainComponent::startAutomix(const std::vector<TrackItem>& tracks)

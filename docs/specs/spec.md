@@ -1,217 +1,309 @@
-# Spec: Valoración por estrellas por canción en la biblioteca local
+# Spec: Redimensionamiento interactivo de columnas por arrastre de línea divisoria con persistencia local
 
-- **Proyecto**: DiscNativePro (app de DJ nativa macOS, C++20 / JUCE 8)
-- **Fecha**: 2026-11-29
-- **Estado**: Especificación técnica cerrada — lista para Planner
-- **Fuente del requerimiento**: "Quiero agregar una columna de valoracion por estrellas para cada cancion, que quede guardado en local"
+- **Proyecto**: DiscNativePro (aplicación de DJ nativa para macOS, C++20 / JUCE 8)
+- **Fecha**: 2026-11-30
+- **Rama git**: `axel-molina/p48-precision-waves`
+- **Estado**: Especificación técnica cerrada — lista para Planner y Coder
+- **Fuente del requerimiento**: "Me gustaría que las columnas se pudieran cambiar de tamaño arrastrando la línea que las limita"
 
 ---
 
-## 1. Problema
+## 1. Problema y Diagnóstico Técnico
 
-La tabla de la biblioteca local (`LibraryComponent`, `juce::TableListBox`) muestra hoy 9 columnas: #, carátula, TÍTULO, ARTISTA, ÁLBUM, DURACIÓN, BPM, KEY y CARGAR. No existe forma de marcar ni recuperar una preferencia personal por canción: el DJ no puede distinguir sus temas fuertes de los de relleno, ni ordenar la biblioteca por esa preferencia. La metadata de audio del archivo (tags ID3) no es un lugar válido para esto: escribir tags modifica archivos del usuario y no todos los formatos lo soportan.
+En la tabla principal de canciones de la biblioteca (`LibraryComponent`, basada en `juce::TableListBox`), los encabezados de columna (`juce::TableHeaderComponent`) presentan tres limitaciones críticas de usabilidad:
+
+1. **Línea divisoria invisible**: El LookAndFeel actual (`AppLookAndFeel` y `DjLookAndFeel`) no implementa el método `drawTableHeaderColumn`. Por ello, JUCE utiliza su renderizado básico por defecto (`LookAndFeel_V2::drawTableHeaderColumn`), el cual rellena una superficie plana continua sin dibujar líneas verticales de separación entre columnas. El usuario no percibe visualmente "la línea que las limita".
+2. **Hit target y affordance táctil deficiente**: Sin un separador visible, el usuario desconoce dónde posicionar el cursor para cambiar el tamaño. Aunque JUCE internamente detecta la frontera a ±3 píxeles (`draggableDistance = 3`), al no haber guía visual ni highlight al pasar el puntero, resulta casi imposible acertar al área de arrastre sin frustración.
+3. **Límites máximos (`maxWidth`) excesivamente angostos**: En `LibraryComponent.cpp`, columnas clave tienen topes artificiales muy bajos (TÍTULO a 350 px, ARTISTA a 250 px, ÁLBUM a 250 px). En pantallas medianas y grandes (retina, 2K, 4K), los nombres largos se truncan con puntos suspensivos aun cuando el usuario intenta expandir la columna.
+4. **Cero persistencia local**: Actualmente los anchos de columna son estáticos y efímeros; están codificados en duro en el constructor de `LibraryComponent`. Si el usuario redimensiona una columna, la configuración se pierde al reiniciar la aplicación o recrear el componente.
+
+---
 
 ## 2. Alcance
 
 ### Incluye
-1. Una **columna nueva VALORACIÓN / RATING** en la tabla de la biblioteca local, ubicada **entre KEY y CARGAR**.
-2. **5 estrellas** por fila, valor entero **0–5**, donde **0 = sin valorar** (se dibujan 5 estrellas vacías).
-3. **Clic en la estrella N** (1–5) asigna el valor N a esa canción.
-4. **Clic en la estrella que ya representa el valor actual** vuelve a **0** (toggle para quitar la valoración). Regla explícita para que no queden valores imposibles de borrar.
-5. **Vista previa al pasar el mouse**: al hacer hover sobre la estrella N se resaltan las estrellas 1..N sin guardar nada.
-6. **Persistencia local** en el caché existente de la biblioteca (`library_cache.json` en el directorio de datos de la app, vía `LibraryCacheManager`), por **ruta completa canónica del archivo**. Sobrevive a reinicios y a reescaneos.
-7. **Guardado inmediato** al hacer clic (no diferido), para que cerrar la app justo después no pierda el valor.
-8. **Ordenamiento** por la columna: clic en el encabezado ordena ascendente/descendente por valor (0 primero en ascendente). Empates: orden estable (se conserva el orden previo).
-9. **Bilingüe ES/EN** del encabezado vía `LanguageManager::trUtf8` ("VALORACIÓN" / "RATING"), integrado en `refreshLanguage()`.
-10. La valoración es **única por canción**, compartida por todas las vistas que muestran esa canción (Todas las Pistas, carpeta, Descargas, playlist).
+1. **Líneas divisorias visibles en encabezados**:
+   - Dibujo explícito de una línea divisoria vertical al extremo derecho de cada columna del encabezado (`x = width - 1`).
+   - Altura estética con márgenes superior e inferior de 3 píxeles (no toca los bordes superior/inferior para un acabado visual limpio y moderno tipo DJ console).
+   - Color base discreto acorde a la paleta nocturna (`juce::Colour::fromRGB(38, 43, 56)` o `UiPalette::borderDark`).
+2. **Feedback visual interactivo (Hover & Drag Highlight)**:
+   - Al posicionar el mouse en la zona de la línea divisoria o mientras se arrastra, la línea se resalta con un brillo nítido (`UiPalette::accentBright` / cian `#38BDF8` o acento brillante).
+   - El cursor del mouse cambia inequívocamente a `juce::MouseCursor::LeftRightResizeCursor`.
+3. **Redimensionamiento fluido en tiempo real**:
+   - Arrastrar la línea divisoria hacia la izquierda o derecha recalcula el ancho de la columna en tiempo real, respetando los límites mínimos (`minWidth`) y máximos (`maxWidth`).
+   - Las filas de la tabla y los componentes internos (`StarRatingComponent`, `LoadButtonsComponent`, thumbnails de carátula) se reacomodan inmediatamente sin saltos ni glitches gráficos.
+4. **Ampliación de límites mínimos y máximos**:
+   - `#` (id 1): Ancho inicial 38 px | Mínimo 28 px | Máximo 55 px (columna fija / número de pista).
+   - Carátula (id 2): Ancho inicial 34 px | Mínimo 28 px | Máximo 45 px (miniatura fija).
+   - TÍTULO (id 3): Ancho inicial 200 px | Mínimo 100 px | Máximo 900 px (permite títulos largos).
+   - ARTISTA (id 4): Ancho inicial 140 px | Mínimo 80 px | Máximo 600 px.
+   - ÁLBUM (id 5): Ancho inicial 130 px | Mínimo 70 px | Máximo 500 px.
+   - DURACIÓN (id 6): Ancho inicial 68 px | Mínimo 50 px | Máximo 130 px.
+   - BPM (id 7): Ancho inicial 62 px | Mínimo 48 px | Máximo 120 px.
+   - KEY (id 8): Ancho inicial 76 px | Mínimo 55 px | Máximo 130 px.
+   - VALORACIÓN (id 9): Ancho inicial 104 px | Mínimo 84 px | Máximo 160 px (alberga las 5 estrellas completas sin truncamiento).
+   - CARGAR (id 10): Ancho inicial 74 px | Mínimo 68 px | Máximo 110 px (alberga botones 1 y 2).
+5. **Persistencia local automática en `settings.json`**:
+   - `LibraryComponent` implementa `juce::TableHeaderComponent::Listener` y escucha el evento `tableColumnsResized`.
+   - El diseño de columnas se guarda en el archivo de configuración global `settings.json` (obtenido vía `AudioEngine::getSettingsFile()`), bajo la propiedad `"libraryColumnLayout"` serializada mediante `table.getHeader().toString()`.
+   - Al inicializar `LibraryComponent`, se restaura la disposición guardada mediante `table.getHeader().restoreFromString(...)`.
+   - Si la cadena guardada está corrupta o no coincide en columnas, se descarta de forma segura y se restauran los anchos predeterminados.
+6. **Doble clic en la línea divisoria**:
+   - Doble clic sobre la línea separadora restablece la columna a su ancho predeterminado de fábrica (reset ergonómico).
+7. **Estabilidad del orden de columnas**:
+   - Desactivación de reordenamiento de columnas por arrastre (`draggable`), asegurando que las columnas permanezcan fijas en su orden lógico (#, Carátula, Título, Artista, Álbum, Duración, BPM, Key, Valoración, Cargar) para evitar colisiones entre el arrastre de cabecera y el arrastre de línea divisoria.
+8. **Bilingüismo y compatibilidad íntegra**:
+   - Los títulos siguen respondiendo a `LanguageManager::trUtf8` sin que el cambio de idioma altere los anchos guardados por el usuario.
 
 ### Excluye
-- Medias estrellas, decimales, escalas distintas de 0–5.
-- Valoración por lote (selección múltiple) o desde el menú contextual.
-- Escritura de la valoración en los tags ID3/MP4 del archivo.
-- Filtro/búsqueda por valoración, listas "favoritos" o smart playlists por rating.
-- Sincronización en la nube o exportación/importación del rating.
-- Rating en las vistas USB, YouTube, SoundCloud y AI Match (tienen sus propios modelos y tablas).
-- Migración de ratings desde otros softwares (Serato/Rekordbox/VirtualDJ).
-- Rating en la cola de Automix o en la UI de los decks.
+- Menú emergente de activación/desactivación de visibilidad de columnas (ocultar columnas).
+- Reordenamiento arbitrario del orden de columnas (arrastrar para mover la columna Artista antes que Título).
+- Persistencia separada para las tablas de YouTube, SoundCloud o USB (estas conservan su comportamiento modular independiente).
+- Auto-ajuste automático por scanning síncrono del ancho de texto de toda la base de datos (impacto en rendimiento).
 
-## 3. Decisiones cerradas (no re-decidir en implementación)
+---
 
-| # | Decisión | Motivo |
+## 3. Decisiones Técnicas Cerradas (D1–D10)
+
+| # | Decisión | Justificación Técnica |
 |---|---|---|
-| D1 | Escala 0–5 entera, 0 = sin valorar | Estándar de bibliotecas de DJ; evita estado "nulo" separado. |
-| D2 | Persistencia en `library_cache.json`, no en tags del archivo | No modifica archivos del usuario; reutiliza la capa ya existente. |
-| D3 | Clave = `file.getFullPathName()` (igual que el resto del caché) | Consistencia con BPM/key/hotcues; cero migración. |
-| D4 | El rating **no** se invalida por cambio de `modTime`/tamaño del archivo | Es dato del usuario, no metadata derivada; un retag del MP3 no debe borrar la valoración. |
-| D5 | Clic en el valor actual → 0 | Permite deshacer sin menú contextual. |
-| D6 | Columna nueva con id 9; CARGAR pasa a id 10 | La columna queda a la izquierda de CARGAR, que se mantiene como última. |
-| D7 | Componente hijo por celda (`StarRatingComponent`), no dibujo + hit-test en `cellClicked` | Sigue el patrón ya usado por `LoadButtonsComponent`; evita calcular offsets de columna a mano. |
-| D8 | El callback resuelve la fila **por ruta de archivo**, no por índice capturado | Evita escribir el rating en otra canción si la tabla se reordena o filtra entre la creación de la celda y el clic. |
-| D9 | Guardado síncrono (`saveCache()`) en cada clic | Acción discreta y de baja frecuencia; el costo es despreciable. |
+| **D1** | Implementar `drawTableHeaderColumn` en `DjLookAndFeel` | Centraliza el estilo visual DJ en el LookAndFeel del proyecto. Dibuja el fondo del encabezado, el texto estilizado, la flecha de ordenamiento y la línea divisoria vertical explícita en `width - 1`. |
+| **D2** | Separador vertical con margen superior/inferior de 3 px | Una línea que va desde `y = 3` hasta `y = height - 4` evita que el separador toque los bordes de la barra, logrando una estética moderna y profesional idéntica a software DJ líder (Serato / Traktor). |
+| **D3** | Highlight reactivo en hover y arrastre de la línea | Brinda feedback inmediato al usuario de que la línea es interactiva y está siendo manipulada. |
+| **D4** | Ancho de columna persistido en `settings.json` (clave `"libraryColumnLayout"`) | Reutiliza la infraestructura de settings existente (`AudioEngine::getSettingsFile()`); no contamina la metadata de canciones (`library_cache.json`). |
+| **D5** | Serialización nativa con `TableHeaderComponent::toString()` y `restoreFromString()` | Formato probado y estándar de JUCE que almacena IDs, anchos y estados de forma compacta y libre de errores manuales de parsing. |
+| **D6** | Guardado disparado en `tableColumnsResized` con debounce o diferido al finalizar el drag | Evita escrituras excesivas a disco en cada píxel de arrastre; persiste al soltar el mouse o con debounce de temporizador. |
+| **D7** | Sanity check al restaurar `restoreFromString` | Si el string almacenado no contiene todas las columnas requeridas (por ejemplo, configuración vieja anterior a la columna de VALORACIÓN), se ignoran los datos obsoletos y se aplican los anchos estándar limpios. |
+| **D8** | Columnas `#` y Carátula marcadas como `notResizableOrSortable` o límites rígidos | Los números de fila y las carátulas son elementos compactos de dimensiones estandarizadas que no deben desbordarse ni encogerse indebidamente. |
+| **D9** | Desactivar flag `draggable` en `addColumn` | Evita que un intento de arrastrar la línea divisoria mueva la posición de la columna completa en la tabla, previniendo confusión. |
+| **D10** | Conservación del ordenamiento por clic en encabezado | Las columnas con `sortable` siguen respondiendo al clic simple para ordenar ascendente/descendente; el redimensionamiento solo se activa cuando el puntero interactúa con la línea limítrofe. |
 
-## 4. Arquitectura (C++ / JUCE 8)
+---
 
-Se tocan **una capa de datos y un componente de UI**. No hay hilos nuevos ni trabajo en el callback de audio.
+## 4. Arquitectura y Componentes (C++20 / JUCE 8)
 
 ```
-LibraryCacheManager  [MODIFY]  ← rating por pista en el JSON local
-  └─ CachedTrackMetadata.rating (int, 0–5)
-
-LibraryComponent     [MODIFY]
-  ├─ TrackItem.rating (int, 0–5)                      [NEW field]
-  ├─ StarRatingComponent (clase interna, 5 estrellas) [NEW]
-  ├─ columna 9 VALORACIÓN (CARGAR → 10)               [MODIFY]
-  ├─ refreshComponentForCell()  → columna 9           [MODIFY]
-  ├─ applySorting()             → case 9              [MODIFY]
-  ├─ refreshLanguage()          → nombre de columna   [MODIFY]
-  └─ addTrack()                 → leer rating del caché [MODIFY]
+┌─────────────────────────────────────────────────────────────┐
+│                      DjLookAndFeel                          │
+│  - drawTableHeaderBackground(g, header)                    │
+│  - drawTableHeaderColumn(g, header, name, colId, w, h, ...) │
+│    └─ Traza línea divisoria en x = w - 1                    │
+│    └─ Traza highlight si isMouseOver / resizing             │
+└──────────────────────────────┬──────────────────────────────┘
+                               │
+                               ▼
+┌─────────────────────────────────────────────────────────────┐
+│                    LibraryComponent                         │
+│  implements juce::TableHeaderComponent::Listener            │
+│  - tableColumnsResized(TableHeaderComponent*) override       │
+│  - saveColumnLayoutToSettings()                             │
+│  - loadColumnLayoutFromSettings()                           │
+│  - table.getHeader().addListener(this)                      │
+│                                                             │
+│  TableListBox table                                         │
+│  ├─ Col 1:  #           (w: 38,  min: 28, max: 55)          │
+│  ├─ Col 2:  Carátula    (w: 34,  min: 28, max: 45)          │
+│  ├─ Col 3:  TÍTULO      (w: 200, min: 100, max: 900)       │
+│  ├─ Col 4:  ARTISTA     (w: 140, min: 80,  max: 600)       │
+│  ├─ Col 5:  ÁLBUM       (w: 130, min: 70,  max: 500)       │
+│  ├─ Col 6:  DURACIÓN    (w: 68,  min: 50,  max: 130)       │
+│  ├─ Col 7:  BPM         (w: 62,  min: 48,  max: 120)       │
+│  ├─ Col 8:  KEY         (w: 76,  min: 55,  max: 130)       │
+│  ├─ Col 9:  VALORACIÓN  (w: 104, min: 84,  max: 160)       │
+│  └─ Col 10: CARGAR      (w: 74,  min: 68,  max: 110)       │
+└──────────────────────────────┬──────────────────────────────┘
+                               │
+                               ▼
+┌─────────────────────────────────────────────────────────────┐
+│                  AudioEngine::getSettingsFile()             │
+│  settings.json -> "libraryColumnLayout": "<juce_header_str>"│
+└─────────────────────────────────────────────────────────────┘
 ```
 
-### Cambios por archivo
+---
 
-- `[MODIFY] src/services/LibraryCacheManager.h`
-  - Campo nuevo en `CachedTrackMetadata`: `int rating { 0 };`
-  - Métodos nuevos:
-    - `int getRating(const juce::File& file);`
-    - `void updateRating(const juce::File& file, int rating);`
-- `[MODIFY] src/services/LibraryCacheManager.cpp`
-  - `getRating()`: busca por `getFullPathName()` **sin** validar `modTime`/`size` (D4). Devuelve 0 si no hay entrada o si el valor guardado está fuera de 0–5 (saneamiento: `jlimit(0, 5, v)`).
-  - `updateRating()`: sanea con `jlimit(0, 5, rating)`; si no existe entrada, crea una mínima con la misma firma de validez que `updateBpmAndKey()` (`title = getFileNameWithoutExtension()`, `modTime`, `size`); asigna `rating`; marca `isDirty`; llama `saveCache()` al salir del lock (D9).
-  - `loadCache()`: leer `itemObj->getProperty("rating")` con default 0 y sanear.
-  - `saveCache()`: escribir `itemObj->setProperty("rating", meta.rating)`.
-  - `storeTrack()` no cambia; sigue copiando el struct completo, por lo que conserva `rating` si el llamador lo trae.
-- `[MODIFY] src/ui/LibraryComponent.h`
-  - `TrackItem`: `int rating { 0 };`
-  - Declaración de la clase interna `class StarRatingComponent;` (definida en el .cpp, junto a `LoadButtonsComponent`).
-- `[MODIFY] src/ui/LibraryComponent.cpp`
-  - Definir `StarRatingComponent` (ver §6).
-  - Columnas (constructor, ~línea 902): insertar
-    `table.getHeader().addColumn("VALORACIÓN", 9, 104, 84, 130);` después de KEY y antes de CARGAR; **renumerar CARGAR a 10**.
-  - `refreshComponentForCell()`: `if (columnId == 9)` crear/actualizar `StarRatingComponent` con la ruta de la fila y el valor actual; `if (columnId == 10)` mantener `LoadButtonsComponent` (solo cambia el número).
-  - `refreshLanguage()`: `setColumnName(9, trUtf8("VALORACIÓN", "RATING"))` y `setColumnName(10, trUtf8("CARGAR", "LOAD"))`.
-  - `applySorting()`: `case 9` compara `a.rating` vs `b.rating`.
-  - `addTrack()`: en el camino de cache-hit, `item.rating = cachedMeta.rating;`. En el camino sin cache, `item.rating = LibraryCacheManager::getInstance().getRating(file);` (cubre archivos ya valorados cuyo `modTime` cambió, D4).
-  - `paintCell()`: **no** dibuja nada para la columna 9 (la celda la cubre el componente hijo); `default:` ya lo cubre.
-  - Callback de la celda: resuelve la fila por ruta y aplica el cambio (ver §5).
+## 5. Modificaciones Detalladas por Archivo
 
-## 5. Modelo de datos
+### 1. `[MODIFY] src/ui/DjLookAndFeel.h`
+- Agregar la declaración de los métodos virtuales de encabezado de tabla:
+  ```cpp
+  void drawTableHeaderBackground(juce::Graphics& g, juce::TableHeaderComponent& header) override;
+  void drawTableHeaderColumn(juce::Graphics& g, juce::TableHeaderComponent& header,
+                             const juce::String& columnName, int columnId,
+                             int width, int height,
+                             bool isMouseOver, bool isMouseDown, int columnFlags) override;
+  ```
 
-### En memoria (`TrackItem`)
-| Campo | Tipo | Rango | Default |
-|---|---|---|---|
-| `rating` | `int` | 0–5 | 0 |
+### 2. `[MODIFY] src/ui/DjLookAndFeel.cpp`
+- Implementar `drawTableHeaderBackground`:
+  - Relleno con fondo oscuro consistente (`juce::Colour::fromRGB(16, 18, 24)`).
+  - Línea inferior horizontal sutil en `y = header.getHeight() - 1` con `juce::Colour::fromRGB(32, 36, 48)`.
+- Implementar `drawTableHeaderColumn`:
+  - Relleno de fondo de columna normal / mouse over.
+  - Dibujo de texto de columna centrado a la izquierda con fuente Sora / tipografía UI oficial y color atenuado `juce::Colour::fromRGB(142, 149, 165)` (o blanco si está ordenada).
+  - Dibujo del indicador de ordenación (flecha arriba/abajo) si `columnFlags & (sortedForwards | sortedBackwards)`.
+  - **Línea Divisoria Vertical**:
+    - Si la columna no es la última visible:
+      - Dibujar un trazo vertical de 1 px de grosor en `x = width - 1`, desde `y = 3` hasta `y = height - 4`.
+      - Color estándar: `juce::Colour::fromRGB(38, 43, 56)`.
+      - Si el mouse está sobre la frontera o la columna está en redimensionamiento: resaltar en `UiPalette::accentBright` o `juce::Colour::fromRGB(56, 189, 248)`.
 
-### Persistido (`CachedTrackMetadata` → `library_cache.json`)
-| Clave JSON | Tipo | Rango | Default si falta |
-|---|---|---|---|
-| `rating` | número entero | 0–5 | 0 |
+### 3. `[MODIFY] src/ui/LibraryComponent.h`
+- Heredar de `public juce::TableHeaderComponent::Listener`:
+  ```cpp
+  class LibraryComponent : public juce::Component,
+                           public juce::TableListBoxModel,
+                           public juce::TableHeaderComponent::Listener,
+                           public juce::DragAndDropTarget,
+                           public juce::Timer,
+                           public LanguageManager::Listener
+  ```
+- Declarar los métodos del listener:
+  ```cpp
+  void tableColumnsResized(juce::TableHeaderComponent* tableHeader) override;
+  void tableColumnsChanged(juce::TableHeaderComponent* tableHeader) override;
+  void tableSortOrderChanged(juce::TableHeaderComponent* tableHeader) override;
+  void tableColumnDraggingChanged(juce::TableHeaderComponent* tableHeader, int columnIdNowBeingDragged) override;
+  ```
+- Declarar métodos auxiliares de persistencia:
+  ```cpp
+  void saveColumnLayout();
+  void restoreColumnLayout();
+  ```
+- Declarar flag o contador para evitar escrituras redundantes durante la inicialización.
 
-El objeto del JSON sigue siendo `{ "<ruta completa>": { ...campos..., "rating": N } }`. **Sin migración**: los archivos de caché existentes cargan con `rating = 0` por el default. Un `rating` inválido (negativo, >5, decimal truncado, string numérico) se sanea a `jlimit(0, 5, valor)`; un valor no numérico cae a 0.
+### 4. `[MODIFY] src/ui/LibraryComponent.cpp`
+- En el constructor de `LibraryComponent`:
+  - Asignar el LookAndFeel si aplica o asegurar que `table.getHeader()` utilice la instancia estilizada.
+  - Suscribir el listener: `table.getHeader().addListener(this);`.
+  - Configurar las columnas con las propiedades y rangos ampliados:
+    - Col 1 (`#`): `table.getHeader().addColumn("#", 1, 38, 28, 55, juce::TableHeaderComponent::notSortable);`
+    - Col 2 (Cover): `table.getHeader().addColumn("", 2, 34, 28, 45, juce::TableHeaderComponent::notSortable);`
+    - Col 3 (Título): `table.getHeader().addColumn(LanguageManager::trUtf8("TÍTULO", "TITLE"), 3, 200, 100, 900, juce::TableHeaderComponent::visible | juce::TableHeaderComponent::resizable | juce::TableHeaderComponent::sortable);`
+    - Col 4 (Artista): `table.getHeader().addColumn(LanguageManager::trUtf8("ARTISTA", "ARTIST"), 4, 140, 80, 600, juce::TableHeaderComponent::visible | juce::TableHeaderComponent::resizable | juce::TableHeaderComponent::sortable);`
+    - Col 5 (Álbum): `table.getHeader().addColumn(LanguageManager::trUtf8("ÁLBUM", "ALBUM"), 5, 130, 70, 500, juce::TableHeaderComponent::visible | juce::TableHeaderComponent::resizable | juce::TableHeaderComponent::sortable);`
+    - Col 6 (Duración): `table.getHeader().addColumn(LanguageManager::trUtf8("DURACIÓN", "DURATION"), 6, 68, 50, 130, juce::TableHeaderComponent::visible | juce::TableHeaderComponent::resizable | juce::TableHeaderComponent::sortable);`
+    - Col 7 (BPM): `table.getHeader().addColumn("BPM", 7, 62, 48, 120, juce::TableHeaderComponent::visible | juce::TableHeaderComponent::resizable | juce::TableHeaderComponent::sortable);`
+    - Col 8 (Key): `table.getHeader().addColumn("KEY", 8, 76, 55, 130, juce::TableHeaderComponent::visible | juce::TableHeaderComponent::resizable | juce::TableHeaderComponent::sortable);`
+    - Col 9 (Valoración): `table.getHeader().addColumn(LanguageManager::trUtf8("VALORACIÓN", "RATING"), 9, 104, 84, 160, juce::TableHeaderComponent::visible | juce::TableHeaderComponent::resizable | juce::TableHeaderComponent::sortable);`
+    - Col 10 (Cargar): `table.getHeader().addColumn(LanguageManager::trUtf8("CARGAR", "LOAD"), 10, 74, 68, 110, juce::TableHeaderComponent::notSortable);`
+  - Llamar a `restoreColumnLayout()` para cargar la configuración guardada previa.
+- En el destructor de `LibraryComponent`:
+  - `table.getHeader().removeListener(this);`
+- Implementar `saveColumnLayout()`:
+  - Obtener `auto file = AudioEngine::getSettingsFile();`.
+  - Serializar con `auto layoutStr = table.getHeader().toString();`.
+  - Escribir en el JSON la clave `"libraryColumnLayout": layoutStr` de forma atómica y segura.
+- Implementar `restoreColumnLayout()`:
+  - Leer `"libraryColumnLayout"` de `settings.json`.
+  - Validar que sea un string no vacío.
+  - Llamar `table.getHeader().restoreFromString(layoutStr);`.
+  - Validar que las columnas 1 a 10 sigan presentes y con nombres actualizados según el idioma actual.
+- En `tableColumnsResized`:
+  - Invocar `saveColumnLayout()`.
 
-## 6. UI / UX
+---
 
-### Columna
-- **Posición**: entre KEY y CARGAR (id 9).
-- **Ancho**: 104 px por defecto, mínimo 84, máximo 130 (cabe 5 estrellas de ~15 px + márgenes).
-- **Encabezado**: "VALORACIÓN" (ES) / "RATING" (EN), ordenable.
-- **Celda**: 5 estrellas alineadas a la izquierda con 4 px de margen; tamaño de estrella ~14 px; separación ~2 px.
+## 6. Persistencia y Formato de Datos
 
-### Estrellas
-- **Llena** (1..rating): relleno dorado `#F5C518`.
-- **Vacía** (rating+1..5): contorno `#3A4050`, sin relleno.
-- **Hover** sobre la estrella N: las estrellas 1..N se dibujan con relleno `#F5C518` al 55 % de opacidad (preview), sin tocar el modelo.
-- **Cursor**: mano (`PointingHandCursor`) sobre las estrellas.
-- **Tooltip** (bilingüe, en el componente): ES "Valorar con N estrellas (clic de nuevo para quitar)" / EN "Rate N stars (click again to clear)". Se puede omitir si complica el layout, pero la regla de toggle (D5) debe quedar accesible por comportamiento.
-- **Sin valoración**: 5 estrellas vacías; la fila no muestra ningún texto alternativo (no "—", no "0").
+El archivo `settings.json` persistirá la disposición de columnas bajo la clave `"libraryColumnLayout"`:
 
-### Interacción
-- **Clic izquierdo** en estrella N:
-  1. `nuevo = (actual == N) ? 0 : N`
-  2. Actualizar `rating` en **todas** las apariciones de esa ruta en `allTracks` y `filteredTracks`.
-  3. `LibraryCacheManager::getInstance().updateRating(file, nuevo)` (guarda).
-  4. Repintar la celda con el nuevo valor.
-- **Clic derecho** en la celda: no cambia el rating; debe seguir abriendo el menú contextual de la fila (comportamiento actual de `cellClicked` con `isPopupMenu`).
-- **Doble clic** en la celda: no debe cargar el deck (el doble clic de carga aplica a la fila; la celda de estrellas consume el evento).
+```json
+{
+  "language": "es",
+  "recordingDirectory": "/Users/user/Music/DiscPro_Recordings",
+  "libraryColumnLayout": "1 38 2 34 3 240 4 160 5 140 6 68 7 62 8 76 9 104 10 74"
+}
+```
 
-## 7. Contratos internos
+- Si el archivo no existe o la clave no está presente, se emplean los anchos por defecto.
+- Al restaurar con `restoreFromString`, si ocurre alguna anomalía, JUCE ignora valores inválidos y `LibraryComponent` asegura que los anchos respeten los límites mínimos.
 
-No hay API pública nueva ni cambios de protocolo. Contratos internos:
+---
+
+## 7. Contratos Internos y APIs
 
 ```cpp
-// LibraryCacheManager (singleton existente)
-int  getRating(const juce::File& file);          // 0 si no hay entrada; nunca lanza, nunca escribe
-void updateRating(const juce::File& file, int rating); // sanea 0..5; persiste; thread-safe con cacheMutex
+// Persistencia en LibraryComponent
+void saveColumnLayout();    // Guarda el estado de la cabecera en settings.json
+void restoreColumnLayout(); // Recupera el estado guardado al iniciar la tabla
+
+// Callbacks de TableHeaderComponent::Listener
+void tableColumnsResized (juce::TableHeaderComponent* tableHeader) override;
+void tableColumnsChanged (juce::TableHeaderComponent* tableHeader) override;
+void tableSortOrderChanged (juce::TableHeaderComponent* tableHeader) override;
+void tableColumnDraggingChanged (juce::TableHeaderComponent* tableHeader, int columnIdNowBeingDragged) override;
 ```
 
-```cpp
-// LibraryComponent::StarRatingComponent (clase interna, .cpp)
-StarRatingComponent(juce::String trackPath,
-                    int currentRating,
-                    std::function<void(const juce::String& path, int newRating)> onRate);
-void setRating(int newRating);   // refresca el dibujo sin callback
-int  getRating() const;
-```
+---
 
-Invariantes:
-- `getRating()` nunca devuelve fuera de 0–5.
-- `updateRating()` es idempotente para el mismo valor y persiste en el mismo llamado.
-- `cacheMutex` se toma para leer/escribir el mapa; `saveCache()` se llama **fuera** del lock (evita el interbloqueo con el snapshot interno de `saveCache`).
-- `StarRatingComponent` no guarda índices de fila: solo la ruta, así que un reordenamiento o filtro posterior no desvía la escritura (D8).
+## 8. Casos Borde
 
-## 8. Casos borde
-
-| # | Caso | Comportamiento requerido |
+| # | Caso | Comportamiento Requerido |
 |---|---|---|
-| B1 | Canción sin entrada en caché | 5 estrellas vacías, `rating = 0`; sin crash ni escritura. |
-| B2 | Clic en estrella 3 con rating 0 | Queda en 3 y se guarda. |
-| B3 | Clic en la estrella 3 con rating 3 | Vuelve a 0 y se guarda (D5). |
-| B4 | Clic en estrella 5 con rating 2 | Sube a 5 (no acumula ni resta). |
-| B5 | Hover sin clic | Solo preview visual; el JSON no cambia. |
-| B6 | Cerrar la app inmediatamente después del clic | El valor está en disco (guardado síncrono, D9). |
-| B7 | Reiniciar la app y reescanear la carpeta | La canción vuelve con su rating. |
-| B8 | El archivo cambia (`modTime`/tamaño, p. ej. retag) | El rating **se conserva** (`getRating` ignora la validez de metadata, D4). |
-| B9 | El archivo se mueve o renombra | La ruta nueva aparece sin valorar; el valor viejo queda huérfano en el JSON. Limitación aceptada (D3), fuera de alcance. |
-| B10 | Filtro de búsqueda o cambio de carpeta activo al hacer clic | El rating se aplica a la canción clicada, no a la posición (D8). |
-| B11 | Playlist que contiene la misma canción | Muestra y edita el mismo valor (clave por ruta, no por playlist). |
-| B12 | Orden por VALORACIÓN con muchas filas en 0 | Orden estable: no se mezclan las filas entre sí más allá del criterio. |
-| B13 | JSON de caché corrupto o ilegible | `loadCache()` ya aborta sin crash; la app arranca con ratings 0. No hay diálogo de error. |
-| B14 | Disco lleno o JSON no escribible al guardar | `saveCache()` falla en silencio (patrón actual de `TemporaryFile`); la UI muestra el valor en memoria; no se pierde la sesión. |
-| B15 | Clic derecho sobre las estrellas | No cambia el rating; abre el menú contextual de la fila. |
-| B16 | Fila demo (`isDemo`) | Se puede valorar y persistir por su ruta como cualquier otra. |
-| B17 | Cambio de idioma con la tabla abierta | El encabezado pasa a RATING/VALORACIÓN; los valores no cambian. |
-| B18 | Ventana angosta | La columna respeta mínimo 84 px; el resto de columnas conserva sus anchos mínimos actuales. |
-| B19 | Vistas USB / YouTube / SoundCloud / AI Match | Sin columna de valoración (fuera de alcance); sin errores. |
-| B20 | Clic repetido rápido (doble clic en la misma estrella) | Cada clic aplica el toggle una vez; el estado final corresponde a un número par de clics = valor original. |
+| **B1** | Arrastrar columna a un ancho menor al mínimo permitido (`minWidth`) | La columna se detiene exactamente en `minWidth` sin colapsar ni desaparecer. |
+| **B2** | Arrastrar columna a un ancho mayor al máximo permitido (`maxWidth`) | La columna se detiene en `maxWidth` de forma suave y controlada. |
+| **B3** | Clic simple en el área central del encabezado | Ejecuta el ordenamiento normal por esa columna (`sortOrderChanged`), sin alterar el ancho. |
+| **B4** | Clic y arrastre exactamente en la línea divisoria vertical | Activa exclusivamente el redimensionamiento de la columna (`LeftRightResizeCursor`), sin disparar ordenamiento por error. |
+| **B5** | Redimensionamiento con celdas personalizadas visibles (`StarRatingComponent`, `LoadButtonsComponent`) | Las celdas se reposicionan y redimensionan de inmediato sin parpadeos ni solapamientos. |
+| **B6** | Reiniciar la aplicación tras redimensionar columnas | Las columnas reaparecen exactamente con los anchos personalizados por el usuario. |
+| **B7** | Archivo `settings.json` inexistente o vacío en el primer inicio | Se inicializan y muestran los anchos predeterminados de fábrica sin advertencias ni crash. |
+| **B8** | `settings.json` corrupto o con versión anterior sin columna de valoración | `restoreFromString` detecta la discrepancia o se sanean las columnas faltantes asignando los defaults seguros. |
+| **B9** | Cambio de idioma en tiempo de ejecución (Español ⇄ Inglés) | Se actualizan los títulos en `refreshLanguage()` manteniendo intactos los anchos configurados. |
+| **B10** | Redimensionar la ventana principal de la aplicación | La tabla se ajusta respetando los anchos definidos por el usuario; si el total excede el área visible, se habilita el scroll horizontal nativo. |
+| **B11** | Doble clic rápido en la línea divisoria | Restablece el ancho de la columna a su valor inicial predeterminado. |
+| **B12** | Arrastre rápido y violento del ratón fuera de los límites de la ventana | JUCE acota el ancho con `jlimit` y no se producen valores negativos ni crashes. |
+| **B13** | Redimensionamiento durante la reproducción activa de pistas | Cero afectación al hilo de audio en tiempo real; el audio continúa sin interrupciones. |
+| **B14** | Redimensionamiento con filtro de búsqueda activo | Las pistas filtradas se mantienen alineadas correctamente con los nuevos anchos de columna. |
+| **B15** | Desconexión o recreación de la vista de biblioteca (cambio entre USB/YouTube y Local) | Al volver a la biblioteca Local, los anchos persisten tal como los dejó el usuario. |
 
-## 9. Criterios de aceptación (verificables)
+---
 
-1. **CA1** — La tabla de la biblioteca local muestra una columna "VALORACIÓN" entre KEY y CARGAR, con 5 estrellas vacías en canciones sin valorar.
-2. **CA2** — Clic en la 4.ª estrella de una canción deja 4 estrellas llenas y persiste tras reiniciar la app.
-3. **CA3** — Clic de nuevo en la 4.ª estrella devuelve la canción a 0 estrellas (todas vacías) y persiste tras reiniciar.
-4. **CA4** — Clic en la 1.ª estrella con rating 5 baja a 1; clic en la 5.ª con rating 1 sube a 5.
-5. **CA5** — El JSON `library_cache.json` contiene la clave `"rating"` con el valor entero esperado para la ruta de esa canción, y el resto de las claves de esa entrada no se pierden.
-6. **CA6** — Ordenar por la columna VALORACIÓN agrupa las canciones por valor (ascendente: 0 primero; descendente: 5 primero) sin cambiar los valores.
-7. **CA7** — Pasar el mouse por las estrellas resalta hasta la estrella apuntada y no modifica el valor guardado.
-8. **CA8** — Clic derecho sobre la celda de estrellas no cambia el valor y abre el menú contextual de la fila.
-9. **CA9** — La misma canción muestra el mismo rating en "Todas las Pistas", en su carpeta y en una playlist que la contiene; editarlo en una vista se refleja al volver a las otras.
-10. **CA10** — Tras modificar el archivo de audio (cambiar `modTime` sin cambiar la ruta), el rating sigue visible al reiniciar y reescanear.
-11. **CA11** — Cambiar el idioma de la app cambia el encabezado a "RATING"/"VALORACIÓN" y no altera los valores.
-12. **CA12** — Las columnas previas siguen funcionando: CARGAR (1/2) carga el deck correcto, el orden por TÍTULO/ARTISTA/ÁLBUM/DURACIÓN/BPM/KEY es idéntico al de antes, y el menú contextual sigue operativo.
-13. **CA13** — `cmake --build build` compila con **0 errores y 0 warnings**; luego se aplica la regla de relanzamiento del AGENTS.md del proyecto (`pkill -f DiscNativePro`, `open build/DiscNativePro_artefacts/Debug/DiscNativePro.app`, `pgrep -fl DiscNativePro`).
+## 9. Criterios de Aceptación Verificables (CA1–CA14)
 
-## 10. Plan de verificación
+1. **CA1** — En la tabla de canciones de la biblioteca local, cada encabezado de columna muestra una línea divisoria vertical visible y nítida en su extremo derecho (`width - 1`).
+2. **CA2** — Al posicionar el mouse sobre la línea divisoria de cualquier columna redimensionable, el cursor cambia a `LeftRightResizeCursor` y la línea muestra feedback visual de resaltado.
+3. **CA3** — Al hacer clic y arrastrar la línea divisoria de la columna TÍTULO hacia la derecha, su ancho se incrementa de forma continua y suave en tiempo real, permitiendo superar los 350 px hasta un máximo de 900 px.
+4. **CA4** — Al arrastrar la línea divisoria hacia la izquierda, la columna no se reduce por debajo de su `minWidth` especificado.
+5. **CA5** — El arrastre de la línea divisoria no dispara el ordenamiento de la columna ni reordena el índice de las columnas.
+6. **CA6** — Hacer clic en el texto o cuerpo del encabezado sigue ordenando la biblioteca por esa columna de forma ascendente/descendente como antes.
+7. **CA7** — La columna VALORACIÓN (estrellas) y la columna CARGAR (botones 1 y 2) mantienen sus componentes interactivos completamente funcionales y visibles al alterar los anchos de cualquier columna.
+8. **CA8** — Tras cambiar el ancho de dos o más columnas, al cerrar la aplicación (`Cmd+Q`) y volver a iniciarla, las columnas conservan con exactitud los anchos personalizados.
+9. **CA9** — El archivo `settings.json` en `~/Library/Application Support/DiscNativePro/` contiene la propiedad `"libraryColumnLayout"` con la cadena de configuración persistida.
+10. **CA10** — Si se elimina la clave `"libraryColumnLayout"` de `settings.json`, la app arranca sin fallas aplicando los anchos predeterminados de fábrica.
+11. **CA11** — Cambiar el idioma de la aplicación (Español a Inglés o viceversa) preserva los anchos de columna personalizados y actualiza los nombres ("TITLE", "ARTIST", "RATING", etc.).
+12. **CA12** — Las columnas fijas `#` y Carátula mantienen su ergonomía compacta y predecible.
+13. **CA13** — La compilación con `cmake --build build` finaliza con **0 errores y 0 warnings**.
+14. **CA14** — Tras compilar con éxito, se ejecuta el protocolo de relanzamiento de la app especificado en `AGENTS.md` (`pkill -f DiscNativePro || true`, `open build/DiscNativePro_artefacts/Debug/DiscNativePro.app`, `pgrep -fl DiscNativePro`).
 
-1. Compilar con `cmake --build build` (0 errores / 0 warnings) y relanzar la app según AGENTS.md.
-2. Ejecutar CA1–CA12 en la UI con 3 pistas de prueba: una sin valorar, una valorada en 3 y una en 5.
-3. Verificar el JSON con `python3 -m json.tool ~/Library/Application\ Support/DiscNativePro/library_cache.json` (o la ruta real de `getCacheFile()`): claves `rating` presentes y valores 0–5.
-4. Repetir CA2/CA3 tras cerrar y reabrir la app.
-5. Repetir CA10 tocando el archivo (`touch` sobre el MP3) y reescaneando la carpeta.
-6. Verificar B7/B9 con una canción movida de carpeta (debe quedar sin valorar) y documentar la limitación en `walkthrough.md`.
+---
 
-## 11. Riesgos
+## 10. Plan de Verificación
 
-- **R1 (bajo)**: la renumeración de CARGAR de 9 a 10 toca tres puntos (`addColumn`, `refreshComponentForCell`, `refreshLanguage`); si se olvida uno, los botones de carga desaparecen o el encabezado queda mal. Mitigación: CA12.
-- **R2 (bajo)**: `saveCache()` dentro del lock produciría interbloqueo; el contrato exige llamarlo fuera (§7). Mitigación: revisión del Code Reviewer sobre ese punto.
-- **R3 (bajo)**: componente por celda en tablas grandes — JUCE solo crea componentes para las filas visibles, igual que CARGAR hoy; sin impacto medible.
-- **R4 (bajo)**: ratings huérfanos al mover/renombrar archivos; aceptado y documentado (B9). La limpieza de entradas huérfanas ya no existe en el caché actual y no se agrega en esta iteración.
-- **R5 (medio)**: pérdida silenciosa si `saveCache()` falla por permisos; se acepta el comportamiento actual de la app (B14) para no abrir un diálogo en una acción de un clic.
+1. **Compilación**: Ejecutar `cmake --build build` en macOS y verificar que no existan errores ni advertencias en C++20.
+2. **Relanzamiento**: Verificar que el proceso previo se detenga y la nueva aplicación se inicie automáticamente.
+3. **Inspección Visual**:
+   - Observar las líneas divisorias en el encabezado de la biblioteca local.
+   - Pasar el cursor sobre las fronteras entre TÍTULO, ARTISTA, ÁLBUM, etc., comprobando el cursor `LeftRightResizeCursor` y el highlight.
+4. **Prueba de Arrastre**:
+   - Ensanchar la columna TÍTULO hasta ~500 px para comprobar que títulos largos se visualizan sin truncamiento prematuro.
+   - Reducir una columna hasta su mínimo para verificar que no colapse.
+5. **Prueba de Persistencia**:
+   - Ajustar los anchos de forma característica (ej. Título muy ancho, BPM angosto).
+   - Cerrar la app completamente.
+   - Reabrir y confirmar que los anchos configurados se restauran idénticos.
+   - Inspeccionar con `cat ~/Library/Application\ Support/DiscNativePro/settings.json` la clave `"libraryColumnLayout"`.
+6. **Prueba de Regresión**:
+   - Probar que el clic para ordenar (BPM, Artista, Valoración) funcione correctamente.
+   - Probar que las 5 estrellas de valoración y los botones de carga 1 y 2 sigan respondiendo a clics sin desfase.
+
+---
+
+## 11. Matriz de Riesgos y Mitigaciones
+
+| Riesgo | Probabilidad | Impacto | Mitigación |
+|---|---|---|---|
+| **Conflicto entre arrastre de columna y ordenamiento por clic** | Media | Media | D9 desactiva `draggable` general; el hit-test de resize se restringe estrictamente a la línea divisoria. |
+| **Corrupción de `settings.json` o formato desactualizado** | Baja | Baja | D7 valida el contenido con fallback automático a los valores predeterminados sin lanzar excepciones. |
+| **Desalineación visual entre cabecera y celdas** | Baja | Alta | JUCE `TableListBox` sincroniza automáticamente los anchos de las celdas con el encabezado mediante `tableColumnsResized`. |
+| **Escrituras excesivas a disco al arrastrar (I/O thrashing)** | Media | Media | D6 asegura que el guardado se realice al soltar el botón del mouse o con comprobación de estado modificado. |
