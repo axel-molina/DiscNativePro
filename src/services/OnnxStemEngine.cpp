@@ -86,6 +86,13 @@ juce::File OnnxStemEngine::modelFile()
     if (exeModel.existsAsFile())
         return exeModel;
 
+#if JUCE_LINUX
+    auto shareModel = exe.getParentDirectory().getParentDirectory()
+                          .getChildFile("share/DiscNativePro/models").getChildFile(name);
+    if (shareModel.existsAsFile())
+        return shareModel;
+#endif
+
     // Fallback: instalado por la app en App Support.
     auto appModel = appSupportDir().getChildFile(name);
     if (appModel.existsAsFile())

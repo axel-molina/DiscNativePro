@@ -60,6 +60,8 @@ private:
     void exportPodcastMp3();
     void updateRecordingFolderUI();
     void updateStemsPrecalcButton();
+    enum class StemsModel { fourStem, twoStem };
+    void startStemsModelDownload(StemsModel which);
     void refreshAiModelOptions();
 
     AudioEngine& audioEngine;
@@ -108,6 +110,7 @@ private:
     juce::ComboBox stemsModeCombo;
     DjButton stemsPrecalcBtn;
     DjButton stemsDownloadBtn; // P77: descarga del modelo 4-stem si falta
+    DjButton stems2DownloadBtn;
     juce::TextEditor recFolderEditor;
     DjButton recBrowseBtn;
     DjButton recOpenBtn;

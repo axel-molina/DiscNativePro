@@ -23,6 +23,11 @@ LINUXDEPLOY="linuxdeploy-x86_64.AppImage"
 # El plugin gtk dejó de publicarse como AppImage: el release "continuous"
 # ya no existe (404). La fuente oficial es este script .sh del repositorio.
 GTK_PLUGIN="linuxdeploy-plugin-gtk.sh"
+REQUIRE_STEM_MODELS="${DISCNATIVEPRO_REQUIRE_STEM_MODELS:-OFF}"
+case "$REQUIRE_STEM_MODELS" in
+  ON|OFF) ;;
+  *) echo "ERROR: DISCNATIVEPRO_REQUIRE_STEM_MODELS debe ser ON u OFF." >&2; exit 1 ;;
+esac
 
 echo "==> Armando AppDir"
 rm -rf "$APPDIR"
@@ -32,8 +37,9 @@ mkdir -p "$APPDIR/usr/bin" \
          "$APPDIR/usr/share/applications" \
          "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 
-EXE="$(find build -type f -name "$APP_NAME" -perm /111 | head -1)"
-if [ -z "$EXE" ]; then
+EXE_DIR="$ROOT/build/DiscNativePro_artefacts/Release"
+EXE="$EXE_DIR/$APP_NAME"
+if [ ! -x "$EXE" ]; then
   echo "ERROR: no se encontró el binario '$APP_NAME' en build/." >&2
   echo "       Compilá primero: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build" >&2
   exit 1
@@ -59,6 +65,33 @@ ORT_PROVIDERS="$(find build -type f -name 'libonnxruntime_providers_shared.so' |
 if [ -n "$ORT_PROVIDERS" ]; then
   cp "$ORT_PROVIDERS" "$APPDIR/usr/bin/"
 fi
+
+# Los paquetes oficiales exigen ambos modelos íntegros; desarrollo permite omitirlos.
+while read -r model size sha; do
+  MODEL="$EXE_DIR/models/$model"
+  if [ ! -f "$MODEL" ]; then
+    if [ "$REQUIRE_STEM_MODELS" = ON ]; then
+      echo "ERROR: falta el modelo obligatorio $MODEL" >&2
+      exit 1
+    fi
+    echo "WARNING: AppImage de desarrollo sin $model" >&2
+    continue
+  fi
+  if [ "$REQUIRE_STEM_MODELS" = ON ]; then
+    if [ "$(wc -c < "$MODEL")" -ne "$size" ]; then
+      echo "ERROR: tamaño inválido para $model" >&2
+      exit 1
+    fi
+    printf '%s  %s\n' "$sha" "$MODEL" | sha256sum -c -
+  fi
+  mkdir -p "$APPDIR/usr/share/DiscNativePro/models"
+  cp "$MODEL" "$APPDIR/usr/share/DiscNativePro/models/$model"
+  cmp "$MODEL" "$APPDIR/usr/share/DiscNativePro/models/$model"
+  echo "    Modelo: $model"
+done <<'MODELS'
+uvr_mdxnet_voc_ft_fp16.onnx 33400054 ba78609ca94d5f8aabfd5b95e07840c99d91fb51a217d9599c5da815d90492c2
+htdemucs_fp32.onnx 171373582 afaab4c0171c65f2d15f45db5dd528402862c8daeaf3ccec4a8c48f56a65328a
+MODELS
 
 cp install/linux/discnativepro.desktop "$APPDIR/usr/share/applications/discnativepro.desktop"
 # linuxdeploy exige resoluciones de icono estándar (la fuente es 1024x1024).
@@ -93,9 +126,19 @@ if [ -z "$GENERATED" ]; then
 fi
 mv "$GENERATED" "$OUTPUT"
 
+if [ "$REQUIRE_STEM_MODELS" = ON ]; then
+  VERIFY_DIR="$(mktemp -d)"
+  trap 'rm -rf "$VERIFY_DIR"' EXIT
+  (cd "$VERIFY_DIR" && env -u APPIMAGE_EXTRACT_AND_RUN "$OUTPUT" --appimage-extract >/dev/null)
+  for model in uvr_mdxnet_voc_ft_fp16.onnx htdemucs_fp32.onnx; do
+    cmp "$EXE_DIR/models/$model" "$VERIFY_DIR/squashfs-root/usr/share/DiscNativePro/models/$model"
+  done
+  rm -rf "$VERIFY_DIR"
+  trap - EXIT
+fi
+
 # El AppImage es autocontenido: se limpian los artefactos intermedios.
 rm -rf "$APPDIR" "$LINUXDEPLOY" "$GTK_PLUGIN"
 
 echo "==> AppImage listo: $OUTPUT ($(du -h "$OUTPUT" | cut -f1))"
-echo "    Recordatorio: los modelos de stems no se empaquetan (gitignored); sin ellos"
-echo "    la separación degrada al modo completo. yt-dlp/ffmpeg se descargan en runtime."
+echo "    yt-dlp/ffmpeg se descargan en runtime."

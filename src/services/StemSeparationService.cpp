@@ -81,6 +81,21 @@ bool StemSeparationService::isModelAvailable()
     return modelAvailable.load() == 1;
 }
 
+void StemSeparationService::resetModelAvailabilityCache()
+{
+    int expected = modelAvailable.load();
+    while (expected != 0)
+    {
+        if (expected == -1)
+        {
+            juce::Thread::sleep(1);
+            expected = modelAvailable.load();
+        }
+        else if (modelAvailable.compare_exchange_strong(expected, 0))
+            return;
+    }
+}
+
 juce::File StemSeparationService::modelFile()
 {
     static const juce::String name = "htdemucs_fp32.onnx";
@@ -90,6 +105,8 @@ juce::File StemSeparationService::modelFile()
 
 void StemSeparationService::downloadModelIfMissingAsync(
     const juce::String& url,
+    const juce::String& name,
+    juce::int64 expectedBytes,
     std::function<void(bool, const juce::String&)> onComplete)
 {
     if (url.isEmpty())
@@ -99,9 +116,8 @@ void StemSeparationService::downloadModelIfMissingAsync(
         return;
     }
 
-    juce::Thread::launch([url, onComplete]()
+    juce::Thread::launch([url, name, expectedBytes, onComplete]()
     {
-        const juce::String name = "htdemucs_fp32.onnx";
         const auto destDir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
 #if JUCE_MAC
                                  .getChildFile("Application Support/DiscNativePro/models");
@@ -111,16 +127,15 @@ void StemSeparationService::downloadModelIfMissingAsync(
         destDir.createDirectory();
         auto target = destDir.getChildFile(name);
 
-        // Ya existe y tiene tamaño plausible: no redescargar.
-        if (target.existsAsFile() && target.getSize() > 100 * 1024 * 1024)
+        if (target.existsAsFile() && target.getSize() == expectedBytes)
         {
+            resetModelAvailabilityCache();
             if (onComplete)
                 juce::MessageManager::callAsync([onComplete]() { onComplete(true, {}); });
             return;
         }
 
-        if (target.existsAsFile())
-            target.deleteFile();
+        juce::TemporaryFile download(target);
 
         juce::URL dlUrl(url);
         std::unique_ptr<juce::InputStream> stream(dlUrl.createInputStream(
@@ -137,7 +152,7 @@ void StemSeparationService::downloadModelIfMissingAsync(
             return;
         }
 
-        std::unique_ptr<juce::FileOutputStream> out(target.createOutputStream());
+        std::unique_ptr<juce::FileOutputStream> out(download.getFile().createOutputStream());
         if (out == nullptr || !out->openedOk())
         {
             if (onComplete)
@@ -153,15 +168,18 @@ void StemSeparationService::downloadModelIfMissingAsync(
             int read = stream->read(buffer.get(), (int)bufferSize);
             if (read <= 0)
                 break;
-            out->write(buffer.get(), (size_t)read);
+            if (!out->write(buffer.get(), (size_t)read))
+                break;
             bytesWritten += read;
         }
         out->flush();
+        const bool written = out->getStatus().wasOk() && bytesWritten == expectedBytes;
         out.reset();
 
-        const bool ok = target.existsAsFile() && target.getSize() > 100 * 1024 * 1024;
-        if (!ok && target.existsAsFile())
-            target.deleteFile();
+        const bool ok = written && download.getFile().getSize() == expectedBytes
+                                && download.overwriteTargetFileWithTemporary();
+        if (ok)
+            resetModelAvailabilityCache();
 
         if (onComplete)
         {

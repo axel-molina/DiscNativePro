@@ -1104,3 +1104,188 @@ status: implemented_offline_verified_native_qa_pending
 Aprobado explícitamente por el usuario en el chat con «procede» el 2026-12-03.
 Build local configurado en Release: relanzar el bundle Release recién compilado,
 no el bundle Debug de las instrucciones genéricas.
+
+---
+
+# P94 — Stems de fábrica en las build oficiales (bloqueo previo al tag v1.5.0)
+
+```yaml
+request_feedback: true
+user_facing: true
+status: implemented_offline_verified_user_qa_approved
+```
+
+## Objetivo y contexto
+Los paquetes oficiales no incluyen ningún modelo de stems (`assets/models/*.onnx` está
+gitignoreado, así que el runner nunca lo tiene, y cada instalador copia listas explícitas de
+archivos). P77 resolvió el 4-stem con un botón de descarga en Ajustes, pero el modo Rápido
+(2 stems) —el **default**— queda en las build oficiales sin modelo y sin vía de recuperación:
+`TwoStemEngine::modelFile()` devuelve vacío e `init()` reporta «modelo 2-stem no incluido en
+esta build» (:344-350). Es el mismo requisito que ya motivó P77: los stems tienen que
+funcionar sin que el usuario corra comandos ni busque archivos.
+
+Decisión del usuario (2026-12-03): **opción B** — empaquetar el modelo 2-stem (33 MB) en las
+build oficiales y que el 4-stem (171 MB) se auto-descargue al elegir Modo Completo. Coste
+aceptado: DMG 31→~62 MB, Setup 9→~42 MB, .deb 45→~76 MB, AppImage 68→~99 MB.
+
+## Cambios propuestos
+
+### 1. CI: bajar el modelo 2-stem antes de configurar (`release.yml`)
+- Nuevo paso «Fetch bundled 2-stem model» en los tres jobs (macOS, Windows, Linux) **antes**
+  de `Configure CMake`: `curl` desde
+  `https://github.com/axel-molina/DiscNativePro/releases/download/models-v1/uvr_mdxnet_voc_ft_fp16.onnx`
+  a `assets/models/`. Debe correr antes del configure porque los bloques
+  `if (EXISTS "${STEMS2_MODEL}")` de `CMakeLists.txt:419-455` se evalúan en configure.
+- Guarda de regresión igual que la de las DLL de ONNX: abortar el job si el archivo no queda
+  con ~33 MB, para no publicar nunca un paquete «sin stems» en silencio.
+- `build-linux.yml` / `build-windows.yml` (builds por push a main) no se tocan: siguen sin
+  modelo y servían solo como smoke test.
+
+### 2. Que el modelo llegue al layout instalado
+- **macOS**: nada. El `.zip` y el DMG copian el `.app` completo y CMake ya mete el modelo en
+  `Contents/Resources/models/`.
+- **Windows**: el paso Inno copia solo archivos explícitos a `dist\`; añadir
+  `dist\models\uvr_mdxnet_voc_ft_fp16.onnx` (+ sumarlo al array `$required` de la guarda) y
+  en `installer/windows/installer.iss` una línea `Source: "..\..\dist\models\...onnx";
+  DestDir: "{app}\models"`. `TwoStemEngine::modelFile()` ya busca `<exe>/models/` (:79-81).
+- **MSIX**: copiar a `msix\models\` en el staging; `makeappx` empaqueta el directorio completo.
+- **Linux**: en el paso `.tar.gz`, copiar el `models/` que deja CMake dentro de `dist/`.
+- **`.deb`**: `install(FILES "${STEMS2_MODEL}" DESTINATION share/DiscNativePro/models)` en el
+  bloque UNIX-NOT-APPLE de `CMakeLists.txt` (el binario vive en `/usr/bin`, así que
+  `<exe>/models` no es una ruta válida ahí).
+- **AppImage**: `installer/linux/build-appimage.sh` copia el exe a `$APPDIR/usr/bin/`; añadir
+  el modelo a `$APPDIR/usr/share/DiscNativePro/models/`.
+- **`TwoStemEngine::modelFile()`**: dos candidatos nuevos después de `<exe>/models` y antes de
+  app-support — `<exe>/../share/DiscNativePro/models/<name>` (AppImage montado) y
+  `/usr/share/DiscNativePro/models/<name>` (`.deb`). Solo se busca si los anteriores fallan,
+  así no cambia nada en macOS/Windows.
+
+### 3. Runtime: auto-descarga del 4-stem y fallback del 2-stem
+- `StemSeparationService::downloadModelIfMissingAsync(url, nombreArchivo, minBytes, onComplete)`:
+  hoy el nombre está fijado a `"htdemucs_fp32.onnx"` (:104) y el umbral a `> 100 MB` (:115 y
+  :162), que rechazaría un archivo de 33 MB. El destino sigue siendo el mismo directorio de
+  app-support que ya buscan ambos motores.
+- `static void resetModelAvailabilityCache()` → pone `modelAvailable` en 0 para que
+  `isModelAvailable()` (:73-82) reevalúe tras una descarga en vez de devolver el negativo
+  cacheado en el arranque.
+- Extraer el cuerpo del click del botón 4-stem a un método reutilizable
+  `startStemsModelDownload()` y llamarlo también desde `stemsModeCombo.onChange` (:575-580)
+  cuando el usuario elige **Completo** y falta el modelo: avisa del tamaño, descarga en
+  background y refresca `stemsStatusDescLabel`. Sin弹窗 bloqueante ni reinicio.
+- Nuevo `DjButton stems2DownloadBtn` junto al de 4-stem (`SettingsModalComponent.h:110`) con el
+  mismo estilo y flujo, visible solo si `!TwoStemEngine::isModelAvailable()`: cubre una build
+  local sin `assets/models/` o un paquete al que el paso de CI le falló.
+  Visibilidad aplicada en los tres sitios actuales (:562, `refreshLanguage()` :865, sección por
+  pestaña :2841 respetando `isGeneral`) + entrada en el índice del buscador (:1956).
+- `stemsStatusDescription()` (:24-32): informar por separado motor 2-stem y 4-stem y dónde se
+  consigue cada uno.
+
+### 4. Operación externa
+- `gh release upload models-v1 assets/models/uvr_mdxnet_voc_ft_fp16.onnx` (33,400,054 bytes) y
+  verificar que la URL pública responde: de ella dependen tanto el paso de CI como el botón.
+
+### 5. Docs
+- README y manual: las build oficiales traen el modelo 2-stem empaquetado; el 4-stem se baja
+  solo al elegir Modo Completo (o con el botón de Ajustes → Stems). Sustituye el texto actual,
+  que dice que ningún modelo viaja empaquetado.
+
+## Verificación prevista
+1. `cmake --build build -j 2` (Release) con 0 errores; reportar aparte el warning preexistente
+   del linker de libonnxruntime (14.0 vs 13.3), sin declararlo inexistente.
+2. Simular el paso de CI: borrar `assets/models/uvr_mdxnet_voc_ft_fp16.onnx`, descargarlo de
+   `models-v1` y comprobar que el tamaño coincide y que `cmake -B build` vuelve a imprimir
+   «Bundling 2-stem model» y deja el archivo en `Contents/Resources/models/`.
+3. Probar la auto-descarga del 4-stem moviendo el modelo local a un backup: elegir Modo Completo
+   debe escribir `~/Library/Application Support/DiscNativePro/models/htdemucs_fp32.onnx` con
+   171 MB, poner el estado en «listo» y ocultar el botón sin reiniciar.
+4. Probar el botón 2-stem con el modelo ausente: descarga los 33 MB a app-support y
+   `TwoStemEngine::isModelAvailable()` pasa a true sin reiniciar (init es perezoso por pista).
+5. Regresión macOS: con ambos modelos presentes, la app no muestra botones y la fila STEMS
+   aparece al cargar una pista.
+6. El `.deb`/AppImage/Setup no se pueden probar localmente en macOS; se verifica leyendo el log
+   del run de CI de v1.5.0 (tamaños de asset y presencia de `models/` en el staging).
+   Distinguir explícitamente lo verificado de lo que queda pendiente de CI.
+7. Relanzar el bundle Release según AGENTS.md y QA del usuario antes del tag.
+8. Tag `v1.5.0` solo después del QA: commit del batch, push de la rama, fast-forward de `main`
+   sin cambiar de rama (hay otros agentes compilando en este working tree) y push del tag para
+   disparar *Release Binaries*.
+
+## Autorización
+El alcance anterior fue aprobado el 2026-12-03 con la selección «Bundler 2-stem,
+4-stem se auto-descarga». La revisión siguiente sustituye esa distribución y su
+verificación; requiere aprobación explícita antes de modificar código o CI.
+
+## Revisión — ambos modelos incluidos (2026-12-03)
+
+### Objetivo
+El usuario aclaró «aunque pese más la app no importa». Empaquetar tanto
+`uvr_mdxnet_voc_ft_fp16.onnx` (33.400.054 bytes) como `htdemucs_fp32.onnx`
+(171.373.582 bytes): 204.773.636 bytes sin comprimir en total. El tamaño final de
+cada instalador se medirá, no se deduce sumando tamaños comprimidos.
+Ambos modos deben poder separar canciones locales desde el primer inicio sin
+internet ni descargas adicionales. Tener archivos presentes no demuestra por sí
+solo que la inferencia funcione: verificar también separación de audio real.
+
+### Cambios que sustituyen la propuesta anterior
+- [MODIFY] `.github/workflows/release.yml`: obtener ambos modelos desde el release
+  `models-v1` antes de configurar cada plataforma; verificar tamaño exacto y
+  SHA-256 contra los archivos locales conocidos. Abortar si falta o falla alguno.
+  Verificar ambos en el bundle macOS y copiarlos explícitamente al staging de
+  Inno, MSIX y tar.gz. No publicar instaladores oficiales con un modelo ausente.
+- [MODIFY] `installer/windows/installer.iss`: instalar también htdemucs en
+  `{app}/models`, manteniendo el modelo 2-stem ya agregado.
+- [MODIFY] `CMakeLists.txt`: instalar ambos modelos en
+  `share/DiscNativePro/models` para el paquete .deb. Conservar el bundling de
+  macOS/Windows/Linux existente y añadir una validación requerida por el build
+  oficial para que el paquete no omita modelos silenciosamente.
+- [MODIFY] `installer/linux/build-appimage.sh`: incluir ambos modelos en
+  `usr/share/DiscNativePro/models`; el empaquetado oficial falla si falta alguno.
+  Mantener explícita la distinción con los builds de desarrollo/smoke sin modelos.
+- [MODIFY] `src/services/OnnxStemEngine.cpp`: agregar bajo `JUCE_LINUX` la búsqueda
+  `<exe>/../share/DiscNativePro/models/htdemucs_fp32.onnx`, igual que la ruta
+  agregada a TwoStemEngine. Cubre .deb y AppImage sin alterar macOS/Windows.
+- [MODIFY] `src/ui/SettingsModalComponent.cpp`: describir ambos modelos incluidos
+  y mostrar descargas solamente como recuperación cuando falte un archivo.
+  Con ambos presentes, elegir Completo no inicia ninguna descarga.
+- [MODIFY] `README.md`, `docs/manual_usuario.md`: sustituir «4-stem se descarga»
+  por ambos modelos incluidos en los releases oficiales desde 1.5.0; conservar
+  la explicación de recuperación para instalaciones incompletas/builds propias.
+- [MODIFY] `walkthrough.md`: registrar esta revisión y comprobaciones reales,
+  diferenciando presencia de modelos, inferencia, QA nativa y CI pendiente.
+- Sin nuevas subidas de modelos ni edición de la web: ambos modelos ya están en
+  `models-v1`; la web sigue requiriendo aprobación separada.
+
+### Verificación de la revisión
+1. Descargar a una carpeta temporal y comparar SHA-256 con los modelos locales;
+   no borrar ni mover originales o modelos del bundle para esta prueba.
+2. Validar sintaxis del workflow/scripts y comprobar que cada staging oficial
+   exige los dos archivos, no solo que el paso de descarga termina correctamente.
+3. Compilar con `cmake --build build -j 2` en Release, informar errores y warnings
+   reales, y verificar ambos modelos en el bundle con tamaños y hashes correctos.
+4. Relanzar inmediatamente el bundle Release y confirmar el nuevo proceso.
+   Dejar la app completa para el usuario, sin retirar modelos para el QA.
+5. QA offline: cargar una canción local no separada previamente; comprobar voz e
+   instrumental en Rápido y, tras precálculo, voz/batería/bajo/otros en Completo.
+   Verificar ausencia de descargas y de botones de modelos faltantes. Si la GUI
+   no puede automatizarse, declarar esta limitación y esperar prueba del usuario.
+6. Comprobar los paquetes finales y pruebas nativas de Windows/Linux en sus
+   entornos; un log de copia o un tamaño mayor no prueba la separación de audio.
+7. Mantener v1.5.0 sin tag hasta completar el QA local acordado. La aprobación de
+   este cambio no equivale a afirmar que CI o QA multiplataforma ya pasaron.
+
+### Aprobación de la revisión
+Aprobado explícitamente el 2026-12-03: «si, incluiremos ambos modelos en todos los
+instals, procede». La confirmación previa «ya funciona» corresponde al QA local
+realizado por el usuario; no se atribuye a plataformas o modos no especificados.
+
+### Resultado de implementación y comprobaciones locales
+Implementado. Ambos modelos descargados y verificados por SHA-256, incluidos en
+el bundle y en el ZIP local de prueba. Diez escenarios de la guarda CMake y la
+sintaxis YAML/Bash pasaron. Build Release estricto y relanzamiento correctos;
+persiste el aviso preexistente de enlace ONNX/macOS, sin errores de compilación.
+Ambos motores C++ pasaron inferencia con audio sintético y red bloqueada (2-stem
+con CoreML y 4-stem CPU). Evidencia y límites en `walkthrough.md`, revisión P94.
+El usuario confirmó el QA local el 2026-12-03: «ya esta validado, funciona bien
+todo». Se cierra el gate local para publicar v1.5.0. CI y QA nativa Windows/Linux
+se comprobarán en sus entornos; la confirmación no se atribuye a esas plataformas.
+La web sigue sin cambios, pendiente de aprobación separada.

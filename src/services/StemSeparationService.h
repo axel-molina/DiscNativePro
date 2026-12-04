@@ -45,10 +45,12 @@ public:
     // Ruta donde la app busca el modelo 4-stem (htdemucs_fp32.onnx); {} si no existe.
     static juce::File modelFile();
 
-    // Descarga el modelo 4-stem desde la URL de release si falta, con progreso.
-    // onComplete(success, errorMessage). Corre en un hilo en background.
     static void downloadModelIfMissingAsync(const juce::String& url,
+                                            const juce::String& name,
+                                            juce::int64 expectedBytes,
                                             std::function<void(bool, const juce::String&)> onComplete);
+
+    static void resetModelAvailabilityCache();
 
     // Directorio de stems válidos para la pista (los 4 WAVs presentes); "" si no.
     static juce::String stemsDirFor(const juce::File& audioFile);

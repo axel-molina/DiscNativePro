@@ -4465,3 +4465,51 @@ vacío y los nombres largos seguían con elipsis.
 - Estas mediciones validan el sampler con entradas de transporte sintéticas; no equivalen a escuchar la mezcla real ni a probar la interacción nativa.
 
 **Limitación de QA nativa:** Orca no está instalado (`command not found: orca`); System Events informa accesibilidad deshabilitada y deniega la inspección (`osascript no tiene permitido el acceso de ayuda`, -1728). No se modificaron permisos. No se afirma comprobación visual ni escucha real: queda probar en la app un kick en pad 1 a 120 BPM, un pad 5 con otro tempo, cambios de pitch/intervalo, pausa/reanudación y STOP.
+
+
+---
+
+# Implementación — P94: stems de fábrica en las build oficiales
+
+**Requerimiento:** el usuario respondió a la pregunta de alcance del release v1.5.0 con «los stems tienen que funcionar sí o sí» y eligió la opción **B**: empaquetar el modelo 2-stem y auto-descargar el 4-stem. Causa raíz: `assets/models/*.onnx` está gitignoreado y cada instalador copia listas explícitas de archivos, así que **ninguna** build de CI llevaba modelos; el modo Rápido (default) no tenía siquiera vía de descarga (P77 solo cubrió el 4-stem).
+
+**Implementación:**
+- `StemSeparationService.h/.cpp`: `downloadModelIfMissingAsync(url, name, minBytes, onComplete)` reemplaza la firma de 2 argumentos, que tenía el nombre fijado a `htdemucs_fp32.onnx` y el umbral en 100 MB (habría rechazado un archivo de 33 MB). Nuevo `resetModelAvailabilityCache()` para que el negativo cacheado en `isModelAvailable()` se reevalúe tras una descarga; se llama solo cuando el archivo quedó con tamaño válido.
+- `TwoStemEngine::modelFile()`: candidato extra en Linux `<exe>/../share/DiscNativePro/models`, que cubre el `.deb` (`/usr/bin` → `/usr/share/...`) y el AppImage montado (`$APPDIR/usr/bin` → `$APPDIR/usr/share/...`). En macOS/Windows nada cambia; el orden sigue siendo bundle → `<exe>/models` → app-support.
+- `SettingsModalComponent.h/.cpp`: `startStemsModelDownload(StemsModel::fourStem|twoStem)` unifica el flujo que estaba inline en el botón de P77; botón nuevo **"Descargar modelo 2-stem (33 MB)"** visible solo si falta ese modelo, con retraducción en `refreshLanguage()`, visibilidad por pestaña, layout en la misma fila que el de 4-stem (no consume altura extra) y entrada en el índice del buscador de Ajustes. Al elegir **Modo Completo** en el selector, si falta el htdemucs se dispara la descarga automáticamente; el estado de `stemsStatusDescription()` ahora reporta cada motor por separado.
+- `release.yml`: paso **"Fetch bundled 2-stem model"** en los tres jobs antes de `Configure CMake` (los `if (EXISTS ...)` de CMake se resuelven en configure), con guarda de tamaño ≥33 MB. El staging de Windows y MSIX copia `models\uvr_mdxnet_voc_ft_fp16.onnx` y ambos archivos entran en su guarda de regresión; el `.tar.gz` copia el `models/` de los artefactos; `installer.iss` lo instala en `{app}\models`. `build-linux.yml`/`build-windows.yml` (smoke tests por push) se quedan sin modelos a propósito.
+- `CMakeLists.txt`: regla `install(FILES ... DESTINATION share/DiscNativePro/models)` para el `.deb`. No se tocó la lógica de bundling: ya existían los bloques de P25.
+- `README.md` y `docs/manual_usuario.md`: corregido el texto que afirmaba que ningún modelo viaja empaquetado.
+
+**Verificación realizada:**
+- Modelo 2-stem publicado en el release `models-v1` (`gh release upload`); `curl -sI` responde `HTTP/2 200` con `content-length: 33400054`, coincidente con el archivo local. Es la URL que usan tanto el paso de CI como el botón.
+- `cmake -B build -DCMAKE_BUILD_TYPE=Release` + `cmake --build build -j 3`: compilación correcta. El build imprime **"Bundling htdemucs model into app resources"** y **"Bundling 2-stem model into app resources"**; verificado `ls` en `Contents/Resources/models/` (171,373,582 y 33,400,054 bytes) y `CFBundleShortVersionString = 1.5.0`. Único aviso: el preexistente del linker (`libonnxruntime.1.dylib` construido para 14.0 frente al target 13.3).
+- Dos errores propios corregidos durante el build: `StringArray::joinBy` (no existe en JUCE 8; se pasó a concatenación) y un `Label::setText` sin `NotificationType`.
+- `grep` de callers: `downloadModelIfMissingAsync` tiene un solo llamador (el modal de Ajustes), así que el cambio de firma no deja rutas viejas.
+
+**Limitación de QA de esta primera pasada:** no hay automatización de GUI en esta máquina (`orca` no está instalado; mismo caso que P93), y el modal de Ajustes es la única vía para disparar la descarga, así que **la descarga end-to-end no está ejecutada**. La retirada temporal de modelos para probar recuperación se revirtió: la revisión siguiente exige dejar ambos dentro del bundle. No repetir esa retirada sobre la app del usuario. Los paquetes Windows/Linux requieren CI y pruebas en sus plataformas.
+
+## Revisión P94 — ambos modelos de fábrica (2026-12-03)
+
+**Aprobación:** «si, incluiremos ambos modelos en todos los instals, procede». Esta revisión sustituye la distribución anterior: 2-stem y 4-stem se incluyen en todos los instaladores y paquetes oficiales desde v1.5.0. El tamaño adicional fue aceptado expresamente. La confirmación previa «ya funciona» corresponde al uso local del usuario, sin atribuirle plataformas, modos o desconexión de red no especificados.
+
+**Cambios:**
+- `release.yml` descarga ambos assets de `models-v1` antes de configurar cada plataforma y exige tamaño exacto y SHA-256. Valida el staging y los modelos extraídos del ZIP/DMG macOS, MSIX, tar.gz, .deb y AppImage. Inno incluye ambos archivos explícitamente y falla si faltan; también se comprueba que produjo el Setup.
+- `DISCNATIVEPRO_REQUIRE_STEM_MODELS=ON` valida ambos archivos al configurar los builds oficiales. El valor por defecto OFF conserva los builds de desarrollo sin modelos; los workflows de smoke no se modificaron.
+- Windows instala ambos en `models/` junto al ejecutable. Linux portable hace lo mismo; .deb y AppImage usan `share/DiscNativePro/models`, ahora contemplado por ambos motores. Se corrigió la creación del directorio de modelos antes de copiar htdemucs en Windows.
+- Ajustes informa ambos modelos instalados y uso offline. Los botones son recuperación si falta alguno; elegir Completo solo descarga si falta 4-stem. La recuperación comprueba tamaño exacto, escribe un temporal antes del reemplazo y actualiza la disponibilidad sin perder una comprobación concurrente. El callback usa `SafePointer` para no acceder a un modal destruido y oculta el botón al terminar correctamente.
+- README y manual explican ambos modelos incluidos, precálculo por pista en Completo y recuperación excepcional. La web no se modificó.
+
+**Comprobaciones locales:**
+- Descarga nueva de ambos assets a `/tmp/dnp-p94-check.Ov2G8I`, sin mover originales ni modelos de la app. Coinciden con los originales y los archivos del bundle:
+  - `uvr_mdxnet_voc_ft_fp16.onnx`: 33.400.054 bytes; SHA-256 `ba78609ca94d5f8aabfd5b95e07840c99d91fb51a217d9599c5da815d90492c2`.
+  - `htdemucs_fp32.onnx`: 171.373.582 bytes; SHA-256 `afaab4c0171c65f2d15f45db5dd528402862c8daeaf3ccec4a8c48f56a65328a`.
+- Guarda CMake probada aisladamente en 10 casos: modelos válidos; desarrollo sin modelos; y para cada modelo, ausencia, tamaño incorrecto, tamaño correcto con hash incorrecto y directorio en lugar de archivo. Todos devuelven el resultado esperado (`packaging-validation.log`).
+- YAML parseado y 15 bloques Bash del workflow validados con `bash -n`; script AppImage y `git diff --check` correctos. PowerShell no está disponible aquí.
+- `cmake -B build -DCMAKE_BUILD_TYPE=Release -DDISCNATIVEPRO_REQUIRE_STEM_MODELS=ON` y `cmake --build build -j 2`: correctos. Sin errores ni warnings del compilador; persiste el aviso preexistente del linker por ONNX Runtime construido para macOS 14.0 frente al target 13.3. Bundle 1.5.0 relanzado inmediatamente y ambos modelos verificados por hash.
+- ZIP local de prueba creado con `ditto`: **193.387.920 bytes**, con ambos modelos extraídos y verificados por hash (`zip-validation.log`). No es el Universal oficial ni una estimación de los tamaños Windows/Linux.
+- Harness C++ temporal `/tmp/dnp-stems-offline.9XtPpr/stem_tests.cpp`, compilado con ambos motores reales, JUCE/KissFFT y ONNX Runtime locales. Con red denegada y audio sintético estéreo de 8 s a 44,1 kHz, **4-stem CPU pasó**: 4 WAV PCM16, 352.800 frames cada uno, valores finitos y no silenciosos, separación en 17,586 s y cierre correcto. RMSE de la suma frente a la entrada: 0,00321083 (informativo). Evidencia: `four.log`; no valida calidad musical ni aislamiento semántico.
+- El primer intento 2-stem se bloqueó al crear el temporal de CoreML fuera de `/tmp`; es una restricción del harness, no evidencia de fallo en la app. Se mantiene esa evidencia en `two.log`. La repetición con `offline-coreml.sb` permite el temporal normal de macOS además del directorio aislado, con la red todavía denegada: **2-stem pasó** (`two-coreml.log`). Inicialización 2,443 s, procesamiento 0,689 s; 131.072 frames de streaming y 262.144 de flush (393.216 con padding, 352.800 útiles); voz/instrumental finitos y no silenciosos, error máximo de reconstrucción 1,49e-8, flush repetido y reset correctos, cierre sin crash.
+- Tras la revisión final, `build-final.log` confirma compilación correcta con el mismo warning de enlace; app relanzada y proceso confirmado (PID 47540). Los cambios posteriores a esta compilación fueron solo de documentación.
+
+**Cierre de QA local (2026-12-03):** el usuario confirmó «ya esta validado, funciona bien todo». Se acepta la validación manual y se cierra el gate local para publicar v1.5.0. No se presenta como automatización visual ni como prueba de descarga de recuperación end-to-end. Los instaladores oficiales y su funcionamiento nativo en Windows/Linux se verificarán en CI y sus plataformas; ninguna comprobación local equivale a ese QA multiplataforma.

@@ -6,6 +6,7 @@
 #include "../services/SecretStore.h"
 #include "../services/FfmpegLocator.h"
 #include "../services/StemSeparationService.h"
+#include "../services/TwoStemEngine.h"
 #include "../services/LibraryCacheManager.h"
 #include "../services/MixxxPresetCatalog.h"
 #include "../services/MixxxMappingImporter.h"
@@ -19,16 +20,26 @@
 
 namespace
 {
-    // P38: descripción del motor de stems. Fuente única para el texto inicial
-    // y para la re-traducción en caliente (refreshLanguage).
     juce::String stemsStatusDescription()
     {
-        if (StemSeparationService::isModelAvailable())
-            return LanguageManager::trUtf8("Motor de separación embebido. Modo Rápido: voz/instrumental en vivo mientras suena la pista (voz muteada en ~segundos) y caché instantánea en la segunda carga. Modo Completo: 4 stems precalculados (vocals/drums/bass/other) listos al terminar la separación.",
-                                          "Embedded separation engine. Fast mode: live voice/instrumental while the track plays (voice muted within ~seconds) and instant cache on the second load. Full mode: 4 precomputed stems (vocals/drums/bass/other) ready when separation finishes.");
+        const bool four = StemSeparationService::isModelAvailable();
+        const bool two = TwoStemEngine::isModelAvailable();
+        if (four && two)
+            return LanguageManager::trUtf8("Modelos 2-stem y 4-stem instalados. Ambos modos funcionan sin internet. Rápido: voz/instrumental en vivo. Completo: voz, batería, bajo y otros disponibles al terminar el precálculo.",
+                                          "2-stem and 4-stem models installed. Both modes work offline. Fast: live voice/instrumental. Full: vocals, drums, bass and other available after precomputation.");
 
-        return LanguageManager::trUtf8("Motor de separación: no disponible — el modelo no está incluido en esta build.",
-                                      "Separation engine: not available — the model is not included in this build.");
+        juce::String missing;
+        if (!two)
+            missing += LanguageManager::trUtf8("2-stem (Rápido)", "2-stem (Fast)");
+        if (!four)
+        {
+            if (missing.isNotEmpty())
+                missing += LanguageManager::trUtf8(" y ", " and ");
+            missing += LanguageManager::trUtf8("4-stem (Completo)", "4-stem (Full)");
+        }
+        return LanguageManager::trUtf8("Modelos faltantes: ", "Missing models: ") + missing
+            + LanguageManager::trUtf8(". Los instaladores oficiales incluyen ambos; usá los botones de abajo para recuperarlos.",
+                                      ". Official installers include both; use the buttons below to recover them.");
     }
 
     // P29: reporte de importación de mappings (Mixxx / VDJ) en un diálogo.
@@ -526,8 +537,6 @@ void SettingsModalComponent::setupGeneralTab()
     bodyContent.addChildComponent(stemsStatusDescLabel);
 
     // P77: descarga del modelo 4-stem (htdemucs) si esta build no lo incluye.
-    // El usuario normal nunca lo ve (el modelo va empaquetado); es el fallback
-    // para builds experimentales/CI sin modelos.
     stemsDownloadBtn.setText(LanguageManager::trUtf8("Descargar modelo 4-stem (171 MB)", "Download 4-stem model (171 MB)"));
     stemsDownloadBtn.setFontSize(UiType::caption);
     stemsDownloadBtn.setCornerRadius(3.0f);
@@ -535,32 +544,20 @@ void SettingsModalComponent::setupGeneralTab()
                                       juce::Colour::fromRGB(140, 145, 160),
                                       juce::Colour::fromRGB(200, 205, 220),
                                       juce::Colour::fromRGB(40, 44, 58));
-    stemsDownloadBtn.onClick = [this]()
-    {
-        stemsDownloadBtn.setEnabled(false);
-        stemsDownloadBtn.setText(LanguageManager::trUtf8("Descargando modelo...", "Downloading model..."));
-        // URL de release de GitHub (assets). Si no responde, se ofrece elegir
-        // el archivo .onnx local como fallback robusto.
-        const juce::String modelUrl = "https://github.com/axel-molina/DiscNativePro/releases/download/models-v1/htdemucs_fp32.onnx";
-        StemSeparationService::downloadModelIfMissingAsync(modelUrl, [this](bool ok, const juce::String& err)
-        {
-            stemsDownloadBtn.setEnabled(true);
-            if (ok)
-            {
-                stemsDownloadBtn.setText(LanguageManager::trUtf8("Modelo listo ✔", "Model ready ✔"));
-                stemsStatusDescLabel.setText(stemsStatusDescription(), juce::dontSendNotification);
-            }
-            else
-            {
-                stemsDownloadBtn.setText(LanguageManager::trUtf8("Descargar modelo 4-stem (171 MB)", "Download 4-stem model (171 MB)"));
-                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
-                                                       juce::String::fromUTF8("Descarga del modelo"),
-                                                       LanguageManager::trUtf8("No se pudo descargar: ", "Download failed: ") + err);
-            }
-        });
-    };
+    stemsDownloadBtn.onClick = [this]() { startStemsModelDownload(StemsModel::fourStem); };
     stemsDownloadBtn.setVisible(!StemSeparationService::isModelAvailable());
     bodyContent.addChildComponent(stemsDownloadBtn);
+
+    stems2DownloadBtn.setText(LanguageManager::trUtf8("Descargar modelo 2-stem (33 MB)", "Download 2-stem model (33 MB)"));
+    stems2DownloadBtn.setFontSize(UiType::caption);
+    stems2DownloadBtn.setCornerRadius(3.0f);
+    stems2DownloadBtn.setCustomColours(juce::Colour::fromRGB(26, 28, 36),
+                                       juce::Colour::fromRGB(140, 145, 160),
+                                       juce::Colour::fromRGB(200, 205, 220),
+                                       juce::Colour::fromRGB(40, 44, 58));
+    stems2DownloadBtn.onClick = [this]() { startStemsModelDownload(StemsModel::twoStem); };
+    stems2DownloadBtn.setVisible(!TwoStemEngine::isModelAvailable());
+    bodyContent.addChildComponent(stems2DownloadBtn);
 
     // P25 Fase D: selector de modo de stems (Rápido = 2-stem en vivo, default).
     stemsModeLabel.setText(LanguageManager::trUtf8("Modo de Stems:", "Stems Mode:"), juce::dontSendNotification);
@@ -577,6 +574,8 @@ void SettingsModalComponent::setupGeneralTab()
         audioEngine.getDeck(0).setStemsPrecompute4(precompute4);
         audioEngine.getDeck(1).setStemsPrecompute4(precompute4);
         DeckPlayer::saveStemsModeDefault(precompute4);
+        if (precompute4 && !StemSeparationService::isModelAvailable())
+            startStemsModelDownload(StemsModel::fourStem);
     };
     bodyContent.addChildComponent(stemsModeCombo);
 
@@ -761,6 +760,53 @@ void SettingsModalComponent::updateStemsPrecalcButton()
     }
 }
 
+void SettingsModalComponent::startStemsModelDownload(StemsModel which)
+{
+    const bool four = (which == StemsModel::fourStem);
+    auto& btn = four ? stemsDownloadBtn : stems2DownloadBtn;
+    const juce::String idle = four
+        ? LanguageManager::trUtf8("Descargar modelo 4-stem (171 MB)", "Download 4-stem model (171 MB)")
+        : LanguageManager::trUtf8("Descargar modelo 2-stem (33 MB)", "Download 2-stem model (33 MB)");
+    if (!btn.isEnabled())
+        return;
+
+    btn.setEnabled(false);
+    btn.setText(LanguageManager::trUtf8("Descargando modelo...", "Downloading model..."));
+    const juce::String busy = four
+        ? LanguageManager::trUtf8("Descargando el modelo 4-stem (171 MB)… puede tardar unos minutos.",
+                                  "Downloading the 4-stem model (171 MB)… this can take a few minutes.")
+        : LanguageManager::trUtf8("Descargando el modelo 2-stem (33 MB)…",
+                                  "Downloading the 2-stem model (33 MB)…");
+    stemsStatusDescLabel.setText(busy, juce::dontSendNotification);
+
+    const juce::String url = four
+        ? "https://github.com/axel-molina/DiscNativePro/releases/download/models-v1/htdemucs_fp32.onnx"
+        : "https://github.com/axel-molina/DiscNativePro/releases/download/models-v1/uvr_mdxnet_voc_ft_fp16.onnx";
+    const char* const fileName = four ? "htdemucs_fp32.onnx" : "uvr_mdxnet_voc_ft_fp16.onnx";
+    const juce::int64 expectedBytes = four ? 171373582 : 33400054;
+
+    StemSeparationService::downloadModelIfMissingAsync(url, fileName, expectedBytes,
+        [safe = juce::Component::SafePointer<SettingsModalComponent>(this), four, idle](bool ok, const juce::String& err)
+    {
+        if (safe == nullptr)
+            return;
+        auto& b = four ? safe->stemsDownloadBtn : safe->stems2DownloadBtn;
+        b.setEnabled(true);
+        safe->stemsStatusDescLabel.setText(stemsStatusDescription(), juce::dontSendNotification);
+        if (ok)
+        {
+            b.setVisible(false);
+        }
+        else
+        {
+            b.setText(idle);
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+                                                   juce::String::fromUTF8("Descarga del modelo"),
+                                                   LanguageManager::trUtf8("No se pudo descargar: ", "Download failed: ") + err);
+        }
+    });
+}
+
 void SettingsModalComponent::updateDownloadsFolderUI()
 {
     auto dir = YouTubeService::getDownloadsFolder();
@@ -863,6 +909,8 @@ void SettingsModalComponent::refreshLanguage()
     stemsModeLabel.setText(LanguageManager::trUtf8("Modo de Stems:", "Stems Mode:"), juce::dontSendNotification);
     stemsDownloadBtn.setText(LanguageManager::trUtf8("Descargar modelo 4-stem (171 MB)", "Download 4-stem model (171 MB)"));
     stemsDownloadBtn.setVisible(!StemSeparationService::isModelAvailable());
+    stems2DownloadBtn.setText(LanguageManager::trUtf8("Descargar modelo 2-stem (33 MB)", "Download 2-stem model (33 MB)"));
+    stems2DownloadBtn.setVisible(!TwoStemEngine::isModelAvailable());
     {
         const int curStemsMode = stemsModeCombo.getSelectedId();
         stemsModeCombo.clear(juce::dontSendNotification);
@@ -1954,6 +2002,7 @@ void SettingsModalComponent::setupSearchIndex()
     add(0, "Modo de stems (separación de pistas)", "Stems mode (track separation)", &stemsModeCombo);
     add(0, "Precalcular biblioteca en stems", "Precompute library stems", &stemsPrecalcBtn);
     add(0, "Descargar modelo 4-stem", "Download 4-stem model", &stemsDownloadBtn);
+    add(0, "Descargar modelo 2-stem", "Download 2-stem model", &stems2DownloadBtn);
     add(0, "Carpeta de descargas de YouTube", "YouTube downloads folder", &downloadsFolderEditor);
     add(0, "Guardar descargas en disco", "Save downloads to disk", &saveDownloadsToggle);
     add(0, "Limpiar caché de YouTube", "Clear YouTube cache", &clearYoutubeCacheBtn);
@@ -2839,6 +2888,7 @@ void SettingsModalComponent::updateTabVisibility()
     stemsModeCombo.setVisible(isGeneral);
     stemsPrecalcBtn.setVisible(isGeneral);
     stemsDownloadBtn.setVisible(isGeneral && !StemSeparationService::isModelAvailable());
+    stems2DownloadBtn.setVisible(isGeneral && !TwoStemEngine::isModelAvailable());
 
     downloadsSectionLabel.setVisible(isGeneral);
     saveDownloadsToggle.setVisible(isGeneral);
@@ -3432,7 +3482,10 @@ void SettingsModalComponent::resized()
         gArea.removeFromTop(4);
         stemsStatusDescLabel.setBounds(gArea.removeFromTop(46));
         gArea.removeFromTop(4);
-        stemsDownloadBtn.setBounds(gArea.removeFromTop(24).removeFromLeft(230));
+        auto stemsDlRow = gArea.removeFromTop(24);
+        stemsDownloadBtn.setBounds(stemsDlRow.removeFromLeft(230));
+        stemsDlRow.removeFromLeft(6);
+        stems2DownloadBtn.setBounds(stemsDlRow.removeFromLeft(224));
         gArea.removeFromTop(6);
 
         auto stemsModeRow = gArea.removeFromTop(24);

@@ -12,6 +12,11 @@ on:
 permissions:
   contents: write
 
+env:
+  STEM_MODELS: |-
+    uvr_mdxnet_voc_ft_fp16.onnx 33400054 ba78609ca94d5f8aabfd5b95e07840c99d91fb51a217d9599c5da815d90492c2
+    htdemucs_fp32.onnx 171373582 afaab4c0171c65f2d15f45db5dd528402862c8daeaf3ccec4a8c48f56a65328a
+
 jobs:
   build-windows:
     name: Windows x64
@@ -28,6 +33,22 @@ jobs:
         run: |
           nuget install Microsoft.Web.WebView2 -Version 1.0.2903.40 -OutputDirectory packages
 
+      - name: Fetch and verify both bundled stem models
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path assets\models | Out-Null
+          foreach ($entry in ($env:STEM_MODELS.Trim() -split '\r?\n')) {
+            $model, $size, $sha = $entry -split '\s+'
+            $dst = "assets\models\$model"
+            Invoke-WebRequest -Uri "https://github.com/axel-molina/DiscNativePro/releases/download/models-v1/$model" -OutFile "$dst.part"
+            if ((Get-Item "$dst.part").Length -ne [long]$size -or
+                (Get-FileHash "$dst.part" -Algorithm SHA256).Hash -ne $sha) {
+              throw "Invalid size or SHA256 for $model"
+            }
+            Move-Item "$dst.part" $dst -Force
+          }
+
       - name: Configure CMake
         shell: pwsh
         run: |
@@ -35,7 +56,7 @@ jobs:
           if ($ver.StartsWith("v")) { $ver = $ver.Substring(1) }
           $projectVersion = (Select-String -Path CMakeLists.txt -Pattern 'project\(DiscNativePro VERSION ([0-9.]+)' | Select-Object -First 1).Matches.Groups[1].Value
           if ($ver -match '^([0-9]+(?:\.[0-9]+){0,2})') { $ver = $Matches[1] } else { $ver = $projectVersion }
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DAPP_VERSION="$ver" -DJUCE_WEBVIEW2_PACKAGE_LOCATION="${{ github.workspace }}/packages"
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DDISCNATIVEPRO_REQUIRE_STEM_MODELS=ON -DAPP_VERSION="$ver" -DJUCE_WEBVIEW2_PACKAGE_LOCATION="${{ github.workspace }}/packages"
 
       - name: Build DiscNativePro (Release)
         run: |
@@ -44,9 +65,10 @@ jobs:
       - name: Build Windows Installer (Inno Setup)
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path dist
-          $exePath = Get-ChildItem -Path "build" -Filter "DiscNativePro.exe" -Recurse | Select-Object -First 1 -ExpandProperty FullName
-          if (-not $exePath) {
+          $exePath = "build\DiscNativePro_artefacts\Release\DiscNativePro.exe"
+          if (-not (Test-Path $exePath -PathType Leaf)) {
             Write-Error "DiscNativePro.exe not found in build directory!"
             exit 1
           }
@@ -68,9 +90,20 @@ jobs:
             }
             Copy-Item $ortPath -Destination "dist\$ortDll"
           }
+          New-Item -ItemType Directory -Force -Path "dist\models" | Out-Null
+          foreach ($entry in ($env:STEM_MODELS.Trim() -split '\r?\n')) {
+            $model, $size, $sha = $entry -split '\s+'
+            Copy-Item (Join-Path $exeDir "models\$model") -Destination "dist\models\$model"
+            if ((Get-Item "dist\models\$model").Length -ne [long]$size -or
+                (Get-FileHash "dist\models\$model" -Algorithm SHA256).Hash -ne $sha) {
+              throw "Invalid bundled model in dist: $model"
+            }
+          }
           # Guarda de regresión: el instalador se arma desde dist\, así que dist\
           # debe llevar todo lo que el loader necesita para arrancar.
-          $required = @("DiscNativePro.exe", "WebView2Loader.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll")
+          $required = @("DiscNativePro.exe", "WebView2Loader.dll", "onnxruntime.dll",
+                        "onnxruntime_providers_shared.dll", "models\uvr_mdxnet_voc_ft_fp16.onnx",
+                        "models\htdemucs_fp32.onnx")
           $missing = $required | Where-Object { -not (Test-Path "dist\$_") }
           if ($missing) {
             Write-Error "Missing files in dist: $($missing -join ', ')"
@@ -92,6 +125,10 @@ jobs:
           if ($ver -match '^([0-9]+(?:\.[0-9]+){0,2})') { $ver = $Matches[1] } else { $ver = $projectVersion }
 
           iscc "/DMyAppVersion=$ver" "installer\windows\installer.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed (exit $LASTEXITCODE)" }
+          if (-not (Test-Path "DiscNativePro-Windows-x64-Setup.exe" -PathType Leaf)) {
+            throw "Inno Setup installer is missing"
+          }
 
       - name: Package MSIX (Microsoft Store)
         shell: pwsh
@@ -105,8 +142,8 @@ jobs:
 
           # 1. Staging: ejecutable + DLL junto al manifest
           New-Item -ItemType Directory -Force -Path msix | Out-Null
-          $exePath = Get-ChildItem -Path "build" -Filter "DiscNativePro.exe" -Recurse | Select-Object -First 1 -ExpandProperty FullName
-          if (-not $exePath) {
+          $exePath = "build\DiscNativePro_artefacts\Release\DiscNativePro.exe"
+          if (-not (Test-Path $exePath -PathType Leaf)) {
             Write-Error "DiscNativePro.exe not found in build directory!"
             exit 1
           }
@@ -126,8 +163,19 @@ jobs:
             }
             Copy-Item $ortPath -Destination "msix\$ortDll"
           }
+          New-Item -ItemType Directory -Force -Path "msix\models" | Out-Null
+          foreach ($entry in ($env:STEM_MODELS.Trim() -split '\r?\n')) {
+            $model, $size, $sha = $entry -split '\s+'
+            Copy-Item (Join-Path $exeDir "models\$model") -Destination "msix\models\$model"
+            if ((Get-Item "msix\models\$model").Length -ne [long]$size -or
+                (Get-FileHash "msix\models\$model" -Algorithm SHA256).Hash -ne $sha) {
+              throw "Invalid bundled model in msix: $model"
+            }
+          }
           # Guarda de regresión: makeappx empaqueta lo que hay en msix\.
-          $required = @("DiscNativePro.exe", "WebView2Loader.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll")
+          $required = @("DiscNativePro.exe", "WebView2Loader.dll", "onnxruntime.dll",
+                        "onnxruntime_providers_shared.dll", "models\uvr_mdxnet_voc_ft_fp16.onnx",
+                        "models\htdemucs_fp32.onnx")
           $missing = $required | Where-Object { -not (Test-Path "msix\$_") }
           if ($missing) {
             Write-Error "Missing files in msix: $($missing -join ', ')"
@@ -215,6 +263,18 @@ jobs:
             Write-Error "MakeAppx pack failed (exit $LASTEXITCODE)"
             exit 1
           }
+          $verifyDir = Join-Path $env:RUNNER_TEMP "verify-msix"
+          & $makeAppx unpack /p DiscNativePro-Windows-x64.msix /d $verifyDir /o
+          if ($LASTEXITCODE -ne 0) { throw "MakeAppx unpack failed (exit $LASTEXITCODE)" }
+          foreach ($entry in ($env:STEM_MODELS.Trim() -split '\r?\n')) {
+            $model, $size, $sha = $entry -split '\s+'
+            $packedModel = Join-Path $verifyDir "models\$model"
+            if ((Get-Item $packedModel).Length -ne [long]$size -or
+                (Get-FileHash $packedModel -Algorithm SHA256).Hash -ne $sha) {
+              throw "Invalid model in final MSIX: $model"
+            }
+          }
+          Remove-Item $verifyDir -Recurse -Force
           Write-Host "MSIX created: $((Get-Item DiscNativePro-Windows-x64.msix).Length) bytes"
 
       - name: Upload Windows Artifact
@@ -266,12 +326,28 @@ jobs:
           sudo apt-get install -y --no-install-recommends libgirepository-2.0-dev \
             || sudo apt-get install -y --no-install-recommends libgirepository1.0-dev
 
+      - name: Fetch and verify both bundled stem models
+        shell: bash
+        run: |
+          mkdir -p assets/models
+          while read -r model size sha; do
+            dst="assets/models/$model"
+            curl -fL --retry 3 -o "$dst.part" \
+              "https://github.com/axel-molina/DiscNativePro/releases/download/models-v1/$model"
+            if [ "$(wc -c < "$dst.part")" -ne "$size" ]; then
+              echo "Invalid size for $model" >&2
+              exit 1
+            fi
+            printf '%s  %s\n' "$sha" "$dst.part" | sha256sum -c -
+            mv "$dst.part" "$dst"
+          done <<< "$STEM_MODELS"
+
       - name: Configure CMake
         run: |
           VER="${GITHUB_REF_NAME}"; VER="${VER#v}"
           PROJECT_VERSION="$(sed -nE 's/^project\(DiscNativePro VERSION ([0-9.]+).*/\1/p' CMakeLists.txt | head -1)"
           if [[ "$VER" =~ ^([0-9]+(\.[0-9]+){0,2}) ]]; then VER="${BASH_REMATCH[1]}"; else VER="$PROJECT_VERSION"; fi
-          cmake -B build -G "Ninja" -DCMAKE_BUILD_TYPE=Release -DAPP_VERSION="$VER"
+          cmake -B build -G "Ninja" -DCMAKE_BUILD_TYPE=Release -DDISCNATIVEPRO_REQUIRE_STEM_MODELS=ON -DAPP_VERSION="$VER"
 
       - name: Build DiscNativePro (Release)
         run: |
@@ -281,7 +357,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          find build -name "DiscNativePro" -type f -perm /111 -exec cp {} dist/ \;
+          BIN_DIR="build/DiscNativePro_artefacts/Release"
+          cp "$BIN_DIR/DiscNativePro" dist/
           # P27: el runtime ONNX vive junto al exe (post-build); sin él la app pierde stems
           find build -name "libonnxruntime.so*" -type f -exec cp {} dist/ \;
           # El loader resuelve el SONAME 'libonnxruntime.so.1', no el nombre versionado
@@ -290,6 +367,11 @@ jobs:
           if [ -n "$ORT_REAL" ]; then
             ln -sf "$(basename "$ORT_REAL")" dist/libonnxruntime.so.1
           fi
+          mkdir -p dist/models
+          while read -r model size sha; do
+            cp "$BIN_DIR/models/$model" "dist/models/$model"
+            cmp "assets/models/$model" "dist/models/$model"
+          done <<< "$STEM_MODELS"
           cp assets/icon.png dist/ 2>/dev/null || true
           cat << 'EOF' > dist/run.sh
           #!/usr/bin/env bash
@@ -298,6 +380,9 @@ jobs:
           EOF
           chmod +x dist/run.sh dist/DiscNativePro
           tar -czvf DiscNativePro-Linux-x64.tar.gz -C dist .
+          while read -r model size sha; do
+            tar -xzOf DiscNativePro-Linux-x64.tar.gz "./models/$model" | cmp - "assets/models/$model"
+          done <<< "$STEM_MODELS"
 
       - name: Package Linux (.deb)
         shell: bash
@@ -306,6 +391,16 @@ jobs:
           cd ..
           find build -name "*.deb" -exec cp {} . \;
           ls -la *.deb
+          for package in ./*.deb; do
+            VERIFY_DIR="$(mktemp -d)"
+            trap 'rm -rf "$VERIFY_DIR"' EXIT
+            dpkg-deb -x "$package" "$VERIFY_DIR"
+            while read -r model size sha; do
+              cmp "assets/models/$model" "$VERIFY_DIR/usr/share/DiscNativePro/models/$model"
+            done <<< "$STEM_MODELS"
+            rm -rf "$VERIFY_DIR"
+          done
+          trap - EXIT
 
       - name: Upload Linux Artifact
         uses: actions/upload-artifact@v4
@@ -323,6 +418,8 @@ jobs:
 
       - name: Package Linux AppImage
         shell: bash
+        env:
+          DISCNATIVEPRO_REQUIRE_STEM_MODELS: "ON"
         run: |
           chmod +x installer/linux/build-appimage.sh
           installer/linux/build-appimage.sh
@@ -342,12 +439,28 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Fetch and verify both bundled stem models
+        shell: bash
+        run: |
+          mkdir -p assets/models
+          while read -r model size sha; do
+            dst="assets/models/$model"
+            curl -fL --retry 3 -o "$dst.part" \
+              "https://github.com/axel-molina/DiscNativePro/releases/download/models-v1/$model"
+            if [ "$(wc -c < "$dst.part")" -ne "$size" ]; then
+              echo "Invalid size for $model" >&2
+              exit 1
+            fi
+            printf '%s  %s\n' "$sha" "$dst.part" | shasum -a 256 -c -
+            mv "$dst.part" "$dst"
+          done <<< "$STEM_MODELS"
+
       - name: Configure CMake
         run: |
           VER="${GITHUB_REF_NAME}"; VER="${VER#v}"
           PROJECT_VERSION="$(sed -nE 's/^project\(DiscNativePro VERSION ([0-9.]+).*/\1/p' CMakeLists.txt | head -1)"
           if [[ "$VER" =~ ^([0-9]+(\.[0-9]+){0,2}) ]]; then VER="${BASH_REMATCH[1]}"; else VER="$PROJECT_VERSION"; fi
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DAPP_VERSION="$VER" -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DDISCNATIVEPRO_REQUIRE_STEM_MODELS=ON -DAPP_VERSION="$VER" -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
 
       - name: Build DiscNativePro (Release)
         run: |
@@ -356,8 +469,8 @@ jobs:
       - name: Verify universal binary (arm64 + x86_64)
         shell: bash
         run: |
-          APP_PATH=$(find build -name "DiscNativePro.app" -maxdepth 4 | head -1)
-          if [ -z "$APP_PATH" ]; then
+          APP_PATH="build/DiscNativePro_artefacts/Release/DiscNativePro.app"
+          if [ ! -d "$APP_PATH" ]; then
             echo "DiscNativePro.app not found in build directory!"
             exit 1
           fi
@@ -378,12 +491,15 @@ jobs:
             exit 1
           fi
           echo "OK: libonnxruntime.1.dylib bundled in Frameworks"
+          while read -r model size sha; do
+            cmp "assets/models/$model" "$APP_PATH/Contents/Resources/models/$model"
+          done <<< "$STEM_MODELS"
 
       - name: Package macOS App (.zip)
         shell: bash
         run: |
-          APP_PATH=$(find build -name "DiscNativePro.app" -maxdepth 4 | head -1)
-          if [ -z "$APP_PATH" ]; then
+          APP_PATH="build/DiscNativePro_artefacts/Release/DiscNativePro.app"
+          if [ ! -d "$APP_PATH" ]; then
             echo "DiscNativePro.app not found in build directory!"
             exit 1
           fi
@@ -396,6 +512,9 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$APP_PATH"
           APP_DIR=$(dirname "$APP_PATH")
           (cd "$APP_DIR" && ditto -c -k --sequesterRsrc --keepParent DiscNativePro.app "$GITHUB_WORKSPACE/DiscNativePro-macOS-Universal.zip")
+          while read -r model size sha; do
+            unzip -p DiscNativePro-macOS-Universal.zip "DiscNativePro.app/Contents/Resources/models/$model" | cmp - "assets/models/$model"
+          done <<< "$STEM_MODELS"
 
       - name: Sign macOS zip (Sparkle EdDSA)
         env:
@@ -426,13 +545,25 @@ jobs:
       - name: Package macOS DMG (drag-to-Applications)
         shell: bash
         run: |
-          APP_PATH=$(find build -name "DiscNativePro.app" -maxdepth 4 | head -1)
-          if [ -z "$APP_PATH" ]; then
+          APP_PATH="build/DiscNativePro_artefacts/Release/DiscNativePro.app"
+          if [ ! -d "$APP_PATH" ]; then
             echo "DiscNativePro.app not found in build directory!"
             exit 1
           fi
           cp -R "$APP_PATH" ./DiscNativePro.app
+          while read -r model size sha; do
+            cmp "assets/models/$model" "DiscNativePro.app/Contents/Resources/models/$model"
+          done <<< "$STEM_MODELS"
           npx -y appdmg@0.6 installer/macos/dmg.json DiscNativePro-macOS.dmg
+          DMG_MOUNT="$(mktemp -d)"
+          trap 'hdiutil detach "$DMG_MOUNT"; rmdir "$DMG_MOUNT"' EXIT
+          hdiutil attach DiscNativePro-macOS.dmg -readonly -nobrowse -mountpoint "$DMG_MOUNT"
+          while read -r model size sha; do
+            cmp "assets/models/$model" "$DMG_MOUNT/DiscNativePro.app/Contents/Resources/models/$model"
+          done <<< "$STEM_MODELS"
+          hdiutil detach "$DMG_MOUNT"
+          rmdir "$DMG_MOUNT"
+          trap - EXIT
           rm -rf ./DiscNativePro.app
           ls -lh DiscNativePro-macOS.dmg
 

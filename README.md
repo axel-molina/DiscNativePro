@@ -27,7 +27,7 @@
   - **Modo Rápido (2 stems)**: voz e instrumental separados al vuelo al cargar la pista, con caché por archivo.
   - **Modo Completo (4 stems)**: VOC/DRM/BAS/OTH precalculados en background, con encolado de carpetas enteras y precálculo de biblioteca.
   - Botón ON/OFF por stem y uno general; estado visible en la biblioteca y en Ajustes.
-  - Los modelos (ONNX, ~200 MB) no viajan en los paquetes de descarga: el 4-stem se baja desde **Ajustes → Stems**; en una build local con `assets/models/` cargado, ambos modelos quedan empaquetados en el `.app`.
+  - Desde **v1.5.0**, todos los instaladores y paquetes oficiales incluyen **ambos modelos**: 2-stem (33 MB) y 4-stem (171 MB). Los dos modos funcionan **sin internet**; el Completo requiere precalcular cada pista. Las descargas de **Ajustes → General → Stems** quedan como recuperación para instalaciones incompletas o builds propias.
 
 - **Integración de Video DJ con YouTube**:
   - Buscador público de alta velocidad (0.2 ms) con miniaturas panorámicas 16:9 y soporte para YouTube API v3.
@@ -126,7 +126,7 @@ No necesitas tener una computadora con Windows ni compilar manualmente:
 3. En la sección inferior **Artifacts**, descarga el archivo comprimido **`DiscNativePro-Windows-x64.zip`**.
 4. Descomprímelo en cualquier PC con Windows y ejecuta directamente **`DiscNativePro.exe`**.
 
-> **El paquete debe contener 4 archivos y el `.exe` no puede moverse solo.** La app carga
+> **El `.exe` debe conservar estos 4 archivos juntos.** Los releases oficiales desde v1.5.0 incluyen además la carpeta `models/`; los artefactos de desarrollo pueden omitirla. La app carga
 > ONNX Runtime de forma estática al arrancar (`onnxruntime.lib`), así que el loader de
 > Windows necesita estas dos DLL **en la misma carpeta** que el ejecutable:
 > ```
@@ -137,7 +137,7 @@ No necesitas tener una computadora con Windows ni compilar manualmente:
 > ```
 > Si falta cualquiera de ellas, Windows muestra un error y la app no abre
 > (`0xc000007b` / `0xc0000135`). Si movés el `.exe` a otra carpeta, mové también las
-> dos DLL de ONNX Runtime.
+> dos DLL de ONNX Runtime y la carpeta `models/` completa (2-stem y 4-stem).
 
 ---
 
@@ -213,8 +213,9 @@ chmod +x DiscNativePro-Linux-x86_64.AppImage
 > Debian 11 ni Ubuntu 20.04). **No** incluye
 > WebKitGTK ni los plugins de GStreamer: para el vídeo de YouTube instalá los
 > paquetes de sistema listados abajo. `yt-dlp`/`ffmpeg` se descargan en
-> tiempo de ejecución y los modelos de stems no van incluidos (igual que en
-> el portable): el 4-stem se baja desde **Ajustes → Stems**.
+> tiempo de ejecución. Desde v1.5.0 incluye **ambos modelos de stems** (2-stem y
+> 4-stem, unos 205 MB sin comprimir) en `usr/share/DiscNativePro/models`; no requieren
+> descarga ni conexión a internet.
 
 > **Dependencias de runtime del binario ya compilado.** El `.tar.gz` no las incluye:
 > ```bash

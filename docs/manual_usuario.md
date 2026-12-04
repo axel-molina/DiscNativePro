@@ -169,12 +169,14 @@ USB, no solo en Mis Archivos):
   → "Precalcular biblioteca".
 - Cada stem tiene botón ON/OFF y el botón STEMS activa/desactiva todo.
 - El estado de separación se ve en la biblioteca (badge) y en Ajustes.
-- Los modelos de separación **no viajan en los paquetes de descarga** (pesan
-  ~200 MB). Si a tu instalación le falta el modelo 4-stem, Ajustes → **Stems
-  (Separación de Pistas)** muestra el botón **"Descargar modelo 4-stem
-  (171 MB)"** y lo guarda en la carpeta de modelos de la app. En una build
-  compilada localmente con los modelos en `assets/models/`, el .app ya los trae
-  incluidos.
+- Desde **v1.5.0**, todos los instaladores y paquetes oficiales incluyen **ambos
+  modelos**: 2-stem (33 MB) y 4-stem (171 MB). Ambos modos funcionan **sin internet**;
+  el Modo Completo necesita precalcular cada pista, pero no descargar el modelo.
+- Solo para instalaciones incompletas o builds propias, **Ajustes → General →
+  Stems (Separación de Pistas)** muestra el botón del modelo faltante: **"Descargar
+  modelo 2-stem (33 MB)"** o **"Descargar modelo 4-stem (171 MB)"**. Si falta el
+  4-stem, elegir Modo Completo también inicia su recuperación. Esta descarga sí
+  requiere internet; al terminar, recargá la pista, sin reiniciar la app.
 
 ## FX
 
@@ -313,10 +315,11 @@ La app detecta cómo fue instalada y gestiona las actualizaciones según el cana
 - **"No se pudo iniciar el extractor yt-dlp" (macOS Apple Silicon)**: defecto
   de lanzamiento del proceso corregido en la versión 1.4.2; actualizá y
   reintentá la descarga.
-- **No veo la fila STEMS**: los paquetes de descarga no incluyen los modelos de
-  separación. Bajalos desde Ajustes → Stems → **"Descargar modelo 4-stem
-  (171 MB)"** y recargá la pista; si el modelo ya estaba, la fila STEMS aparece al
-  cargar.
+- **No veo la fila STEMS**: desde la 1.5.0 ambos modelos vienen incluidos. Entrá a
+  **Ajustes → General → Stems** para comprobar su estado; si falta alguno, usá el
+  botón de recuperación (**"Descargar modelo 2-stem (33 MB)"** o **"Descargar modelo
+  4-stem (171 MB)"**) con internet y recargá la pista al terminar. En Modo Completo,
+  esperá a que termine el precálculo de la pista.
 - **El crossfader central mueve los dos pitch**: eso hace **TEMPO BLEND**, que
   engancha el tempo de ambas bandejas según la posición del fader. Si no lo querés,
   apagá el botón TEMPO BLEND de la columna central (ojo: Automix lo enciende y no

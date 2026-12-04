@@ -21,6 +21,26 @@ endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+option(DISCNATIVEPRO_REQUIRE_STEM_MODELS "Require both verified stem models for official packages" OFF)
+set(STEMS_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/assets/models/htdemucs_fp32.onnx")
+set(STEMS2_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/assets/models/uvr_mdxnet_voc_ft_fp16.onnx")
+if(DISCNATIVEPRO_REQUIRE_STEM_MODELS)
+    set(STEMS_MODEL_SIZE 171373582)
+    set(STEMS_MODEL_SHA256 "afaab4c0171c65f2d15f45db5dd528402862c8daeaf3ccec4a8c48f56a65328a")
+    set(STEMS2_MODEL_SIZE 33400054)
+    set(STEMS2_MODEL_SHA256 "ba78609ca94d5f8aabfd5b95e07840c99d91fb51a217d9599c5da815d90492c2")
+    foreach(MODEL IN ITEMS STEMS_MODEL STEMS2_MODEL)
+        if(NOT EXISTS "${${MODEL}}" OR IS_DIRECTORY "${${MODEL}}")
+            message(FATAL_ERROR "Official packages require ${${MODEL}} before configuring")
+        endif()
+        file(SIZE "${${MODEL}}" MODEL_SIZE)
+        file(SHA256 "${${MODEL}}" MODEL_SHA256)
+        if(NOT MODEL_SIZE EQUAL "${${MODEL}_SIZE}" OR NOT MODEL_SHA256 STREQUAL "${${MODEL}_SHA256}")
+            message(FATAL_ERROR "Invalid size or SHA256 for ${${MODEL}}")
+        endif()
+    endforeach()
+endif()
+
 # App version: CI passes -DAPP_VERSION from release tag (v1.2.0 -> 1.2.0).
 # Local builds derive it from git describe (v1.0.0-3-gabc123 -> 1.0.0-3-gabc123),
 # so the updater compares truthful versions instead of a generic -dev marker.
@@ -280,12 +300,9 @@ target_link_libraries(DiscNativePro
 # -----------------------------------------------------------------------------
 # P23: ONNX Runtime (motor ML de stems, vendorizado en third_party/onnxruntime).
 # La runtime se enlaza y el dylib/dll/so se copia al bundle/junto al exe en el
-# post-build. El modelo (assets/models/htdemucs_fp32.onnx, gitignored) se copia
-# a Resources / junto al exe SOLO si existe; sin modelo la app degrada con
-# gracia (sin separación de stems).
+# post-build. Los modelos son opcionales solo en builds de desarrollo.
 # -----------------------------------------------------------------------------
 set(ORT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime")
-set(STEMS_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/assets/models/htdemucs_fp32.onnx")
 
 if(APPLE)
     target_include_directories(DiscNativePro PRIVATE "${ORT_ROOT}/macos/include")
@@ -385,6 +402,8 @@ elseif(WIN32)
     )
     if (EXISTS "${STEMS_MODEL}")
         add_custom_command(TARGET DiscNativePro POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                "$<TARGET_FILE_DIR:DiscNativePro>/models"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${STEMS_MODEL}"
                 "$<TARGET_FILE_DIR:DiscNativePro>/models/htdemucs_fp32.onnx"
@@ -416,9 +435,7 @@ elseif(UNIX AND NOT APPLE)
     endif()
 endif()
 
-# P25: modelo 2-stem (uvr_mdxnet_voc_ft_fp16.onnx, gitignored) junto al de
-# 4 stems; sin él la app degrada a la separación completa.
-set(STEMS2_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/assets/models/uvr_mdxnet_voc_ft_fp16.onnx")
+# El modelo 2-stem se empaqueta junto al de 4 stems.
 if(APPLE)
     if (EXISTS "${STEMS2_MODEL}")
         add_custom_command(TARGET DiscNativePro POST_BUILD
@@ -574,15 +591,18 @@ endif()
 
 # -----------------------------------------------------------------------------
 # P27: empaquetado Linux (.deb) — binario, runtime ONNX, .desktop e icono.
-# Los modelos ONNX siguen gitignored y NO van al paquete (stems degradan con
-# aviso, igual que el tar.gz). El .so de ONNX va a /usr/lib/DiscNativePro y el
-# INSTALL_RPATH lo incluye.
+# Ambos modelos van a /usr/share/DiscNativePro/models; ONNX a /usr/lib/DiscNativePro.
 # -----------------------------------------------------------------------------
 if(UNIX AND NOT APPLE)
     set_target_properties(DiscNativePro PROPERTIES
         INSTALL_RPATH "$ORIGIN:/usr/lib/DiscNativePro"
     )
     install(TARGETS DiscNativePro RUNTIME DESTINATION bin)
+    foreach(MODEL IN ITEMS "${STEMS_MODEL}" "${STEMS2_MODEL}")
+        if(EXISTS "${MODEL}")
+            install(FILES "${MODEL}" DESTINATION share/DiscNativePro/models)
+        endif()
+    endforeach()
     if(EXISTS "${ORT_ROOT}/linux/lib/libonnxruntime.so.1.31.1")
         install(FILES "${ORT_ROOT}/linux/lib/libonnxruntime.so.1.31.1"
                 RENAME "libonnxruntime.so.1"
