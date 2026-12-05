@@ -36,11 +36,11 @@ struct YouTubeVideoComponent::Pimpl
         }
     }
 
-    void loadVideo(const juce::String& videoId, bool autoplay)
+    void loadVideo(const juce::String& videoId, bool autoplay, int generation)
     {
         if (webView == nil) return;
 
-        juce::String html = buildYouTubeEmbedHtml(videoId, autoplay, "http://localhost:3000");
+        juce::String html = buildYouTubeEmbedHtml(videoId, autoplay, "http://localhost:3000", generation);
 
         NSString* nsHtml = [NSString stringWithUTF8String:html.toRawUTF8()];
         NSURL* baseUrl = [NSURL URLWithString:@"http://localhost:3000"];
@@ -53,6 +53,23 @@ struct YouTubeVideoComponent::Pimpl
         int vol = (int)(juce::jlimit(0.0f, 1.0f, volume0to1) * 100.0f);
         NSString* js = [NSString stringWithFormat:@"setVolume(%d);", vol];
         [webView evaluateJavaScript:js completionHandler:nil];
+    }
+
+    void requestPlaybackState(bool muteAudio, int generation, std::function<void(const juce::var&)> callback)
+    {
+        if (webView == nil)
+        {
+            callback({});
+            return;
+        }
+        NSString* script = [NSString stringWithFormat:@"readPlaybackState(%@,%d);",
+                            muteAudio ? @"true" : @"false", generation];
+        [webView evaluateJavaScript:script completionHandler:^(id result, NSError* error) {
+            if (error == nil && [result isKindOfClass:[NSString class]])
+                callback(juce::JSON::parse(juce::String::fromUTF8([(NSString*)result UTF8String])));
+            else
+                callback({});
+        }];
     }
 
     void play()
@@ -97,8 +114,19 @@ void YouTubeVideoComponent::loadVideo(const juce::String& videoId, const juce::S
 {
     currentVideoId = videoId;
     currentVideoTitle = title;
-    pimpl->loadVideo(videoId, autoplay);
+    currentVolume = 1.0f;
+    pimpl->loadVideo(videoId, autoplay, ++loadGeneration);
     repaint();
+}
+
+void YouTubeVideoComponent::requestPlaybackState(bool muteAudio, std::function<void(const juce::var&)> callback)
+{
+    pimpl->requestPlaybackState(muteAudio, loadGeneration,
+        [safe = juce::Component::SafePointer<YouTubeVideoComponent>(this), generation = loadGeneration,
+         onState = std::move(callback)](const juce::var& state) {
+            if (safe != nullptr && safe->loadGeneration == generation)
+                onState(state);
+        });
 }
 
 void YouTubeVideoComponent::play()
@@ -113,6 +141,7 @@ void YouTubeVideoComponent::pause()
 
 void YouTubeVideoComponent::stop()
 {
+    ++loadGeneration;
     pimpl->stop();
     currentVideoId.clear();
     currentVideoTitle.clear();

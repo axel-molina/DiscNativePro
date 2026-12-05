@@ -10,6 +10,7 @@ struct YouTubeVideoComponent::Pimpl
     std::unique_ptr<juce::WebBrowserComponent> browser;
     juce::String currentVideoId;
     bool currentAutoplay { false };
+    int currentGeneration { 0 };
 
     Pimpl()
     {
@@ -28,6 +29,7 @@ struct YouTubeVideoComponent::Pimpl
                            .withResourceProvider([this](const juce::String& path) -> std::optional<juce::WebBrowserComponent::Resource> {
                                juce::String vid = currentVideoId;
                                bool autoPl = currentAutoplay;
+                               int generation = currentGeneration;
 
                                if (path.contains("v="))
                                {
@@ -39,10 +41,12 @@ struct YouTubeVideoComponent::Pimpl
                                            vid = p.substring(2);
                                        else if (p.startsWith("a="))
                                            autoPl = (p.substring(2) == "1");
+                                       else if (p.startsWith("g="))
+                                           generation = p.substring(2).getIntValue();
                                    }
                                }
 
-                               juce::String html = buildYouTubeEmbedHtml(vid, autoPl, "https://juce.backend");
+                               juce::String html = buildYouTubeEmbedHtml(vid, autoPl, "https://juce.backend", generation);
                                auto rawUtf8 = html.toRawUTF8();
                                auto len = strlen(rawUtf8);
 
@@ -57,34 +61,47 @@ struct YouTubeVideoComponent::Pimpl
 
     ~Pimpl() = default;
 
-    void loadVideo(const juce::String& videoId, bool autoplay)
+    void loadVideo(const juce::String& videoId, bool autoplay, int generation)
     {
         if (!browser) return;
 
         currentVideoId = videoId;
         currentAutoplay = autoplay;
-
-        // Carga bajo origen HTTPS seguro https://juce.backend/player.html
-        browser->goToURL(juce::WebBrowserComponent::getResourceProviderRoot() + "player.html?v=" + videoId + "&a=" + (autoplay ? "1" : "0"));
+        currentGeneration = generation;
+        browser->goToURL(juce::WebBrowserComponent::getResourceProviderRoot() + "player.html?v=" + videoId
+                        + "&a=" + (autoplay ? "1" : "0") + "&g=" + juce::String(generation));
     }
 
     void setVolume(float volume0to1)
     {
         if (!browser) return;
         int vol = (int)(juce::jlimit(0.0f, 1.0f, volume0to1) * 100.0f);
-        browser->evaluateJavascript("try { var msg = '{\"event\":\"command\",\"func\":\"setVolume\",\"args\":[" + juce::String(vol) + "]}'; window.postMessage(msg, '*'); var f = document.querySelector('iframe'); if(f) f.contentWindow.postMessage(msg, '*'); } catch(e){}");
+        browser->evaluateJavascript("setVolume(" + juce::String(vol) + ");");
+    }
+
+    void requestPlaybackState(bool muteAudio, int generation, std::function<void(const juce::var&)> callback)
+    {
+        if (!browser)
+        {
+            callback({});
+            return;
+        }
+        browser->evaluateJavascript("readPlaybackState(" + juce::String(muteAudio ? "true" : "false")
+                                    + "," + juce::String(generation) + ");",
+            [onState = std::move(callback)](juce::WebBrowserComponent::EvaluationResult result) {
+                const auto* value = result.getResult();
+                onState(value != nullptr && value->isString() ? juce::JSON::parse(value->toString()) : juce::var{});
+            });
     }
 
     void play()
     {
-        if (!browser) return;
-        browser->evaluateJavascript("try { var msg = '{\"event\":\"command\",\"func\":\"playVideo\",\"args\":\"\"}'; window.postMessage(msg, '*'); var f = document.querySelector('iframe'); if(f) f.contentWindow.postMessage(msg, '*'); } catch(e){}");
+        if (browser) browser->evaluateJavascript("play();");
     }
 
     void pause()
     {
-        if (!browser) return;
-        browser->evaluateJavascript("try { var msg = '{\"event\":\"command\",\"func\":\"pauseVideo\",\"args\":\"\"}'; window.postMessage(msg, '*'); var f = document.querySelector('iframe'); if(f) f.contentWindow.postMessage(msg, '*'); } catch(e){}");
+        if (browser) browser->evaluateJavascript("pause();");
     }
 
     void stop()
@@ -115,8 +132,19 @@ void YouTubeVideoComponent::loadVideo(const juce::String& videoId, const juce::S
 {
     currentVideoId = videoId;
     currentVideoTitle = title;
-    pimpl->loadVideo(videoId, autoplay);
+    currentVolume = 1.0f;
+    pimpl->loadVideo(videoId, autoplay, ++loadGeneration);
     repaint();
+}
+
+void YouTubeVideoComponent::requestPlaybackState(bool muteAudio, std::function<void(const juce::var&)> callback)
+{
+    pimpl->requestPlaybackState(muteAudio, loadGeneration,
+        [safe = juce::Component::SafePointer<YouTubeVideoComponent>(this), generation = loadGeneration,
+         onState = std::move(callback)](const juce::var& state) {
+            if (safe != nullptr && safe->loadGeneration == generation)
+                onState(state);
+        });
 }
 
 void YouTubeVideoComponent::play()
@@ -131,6 +159,7 @@ void YouTubeVideoComponent::pause()
 
 void YouTubeVideoComponent::stop()
 {
+    ++loadGeneration;
     pimpl->stop();
     currentVideoId.clear();
     currentVideoTitle.clear();

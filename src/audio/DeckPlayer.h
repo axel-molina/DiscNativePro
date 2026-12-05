@@ -36,6 +36,7 @@ public:
 
     bool isPlaying() const { return playing.load(); }
     bool isLoaded() const  { return loaded.load(); }
+    void setExternalAudioActive(bool active) { externalAudioActive.store(active); }
 
     // Navigation & position
     // userInitiated = true cuando el salto lo pide una persona (onda, MIDI,
@@ -212,6 +213,7 @@ private:
 
     std::atomic<bool> loaded { false };
     std::atomic<bool> playing { false };
+    std::atomic<bool> externalAudioActive { false };
     std::atomic<double> trackDurationSeconds { 0.0 };
     std::atomic<double> cuePositionSeconds { 0.0 };
     std::atomic<double> originalBpm { 0.0 };

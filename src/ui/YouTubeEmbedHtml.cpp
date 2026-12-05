@@ -1,6 +1,7 @@
 #include "YouTubeEmbedHtml.h"
 
-juce::String buildYouTubeEmbedHtml(const juce::String& videoId, bool autoplay, const juce::String& originHost)
+juce::String buildYouTubeEmbedHtml(const juce::String& videoId, bool autoplay,
+                                  const juce::String& originHost, int generation)
 {
     juce::String html;
     html << "<!DOCTYPE html><html><head>"
@@ -27,16 +28,42 @@ juce::String buildYouTubeEmbedHtml(const juce::String& videoId, bool autoplay, c
          << "allowfullscreen></iframe>"
          << "<div id='blocker'></div>"
          << "<script>"
-         << "function ytmsg(o){try{var f=document.getElementById('player');"
-         << "if(f&&f.contentWindow)f.contentWindow.postMessage(JSON.stringify(o),'*');}catch(e){}}"
-         << "function play(){ytmsg({event:'command',func:'unMute',args:''});"
-         << "ytmsg({event:'command',func:'playVideo',args:''});}"
-         << "function pause(){ytmsg({event:'command',func:'pauseVideo',args:''});}"
-         << "function setVolume(v){if(v<=0){ytmsg({event:'command',func:'mute',args:''});}"
-         << "else{ytmsg({event:'command',func:'unMute',args:''});"
-         << "ytmsg({event:'command',func:'setVolume',args:[v]});}}"
-         << "function seek(s){ytmsg({event:'command',func:'seekTo',args:[s,true]});}"
-         << "</script></body></html>";
+         << "var player=null,ready=false,volume=100,audioMuted=false,pendingSeek=null;"
+         << "var generation=" << generation << ",videoId=" << juce::JSON::toString(videoId) << ";"
+         << "var wantsPlay=" << (autoplay ? "true" : "false") << ";"
+         << R"JS(
+function ytmsg(func,args){
+    var frame=document.getElementById('player');
+    if(frame&&frame.contentWindow)
+        frame.contentWindow.postMessage(JSON.stringify({event:'command',func:func,args:args||[]}),
+                                        'https://www.youtube.com');
+}
+function applyVolume(){
+    if(audioMuted||volume<=0){ytmsg('mute');}
+    else{ytmsg('setVolume',[volume]);ytmsg('unMute');}
+}
+function play(){wantsPlay=true;ytmsg('playVideo');}
+function pause(){wantsPlay=false;ytmsg('pauseVideo');}
+function setVolume(v){volume=Math.max(0,Math.min(100,v));audioMuted=(volume<=0);applyVolume();}
+function seek(s){pendingSeek=s;ytmsg('seekTo',[s,true]);if(ready)pendingSeek=null;}
+function readPlaybackState(muted,expectedGeneration){
+    if(expectedGeneration!==generation)return null;
+    audioMuted=muted;
+    applyVolume();
+    if(!ready)return null;
+    return JSON.stringify({generation:generation,videoId:videoId,muted:player.isMuted(),
+                           position:player.getCurrentTime(),state:player.getPlayerState()});
+}
+function onYouTubeIframeAPIReady(){
+    player=new YT.Player('player',{events:{onReady:function(){
+        ready=true;
+        applyVolume();
+        if(pendingSeek!==null){player.seekTo(pendingSeek,true);pendingSeek=null;}
+        if(wantsPlay)player.playVideo();else player.pauseVideo();
+    }}});
+}
+)JS"
+         << "</script><script src='https://www.youtube.com/iframe_api'></script></body></html>";
 
     return html;
 }

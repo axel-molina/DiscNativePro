@@ -624,23 +624,20 @@ void YouTubeAudioDownloader::downloadAudioAsync(const juce::String& videoId,
             cancelFlags.erase(videoId.toStdString());
         }
 
-        if (onComplete)
-        {
-            juce::MessageManager::callAsync([this, onComplete, finalResultFile, success, savedToDownloads, videoId, title, artist]() {
+        // P95: el aviso a la biblioteca no depende de que el llamante haya
+        // pasado callback de finalización.
+        juce::MessageManager::callAsync([this, onComplete, finalResultFile, success, savedToDownloads, videoId, title, artist]() {
+            if (success && savedToDownloads && onTrackSavedToDownloads)
+                onTrackSavedToDownloads(finalResultFile, videoId, title, artist);
+
+            if (onComplete)
+            {
                 if (success)
-                {
-                    if (savedToDownloads && onTrackSavedToDownloads)
-                    {
-                        onTrackSavedToDownloads(finalResultFile, videoId, title, artist);
-                    }
                     onComplete(finalResultFile, true, {});
-                }
                 else
-                {
                     onComplete({}, false, LanguageManager::trUtf8("No se pudo obtener el audio de YouTube", "Could not retrieve YouTube audio"));
-                }
-            });
-        }
+            }
+        });
     });
 }
 
@@ -678,8 +675,31 @@ juce::File YouTubeAudioDownloader::saveCachedToDownloads(const juce::String& vid
     tmp.deleteFile();
     if (cached.copyFileTo(tmp) && tmp.getSize() == cached.getSize() && tmp.moveFileTo(persistent)
         && persistent.existsAsFile() && persistent.getSize() > 10000)
+    {
+        // P95: sin este aviso la pista queda en disco pero invisible en la
+        // biblioteca hasta reiniciar. Se llama desde el hilo de mensajes.
+        auto& notify = getInstance().onTrackSavedToDownloads;
+        if (notify)
+            notify(persistent, videoId, title, artist);
         return persistent;
+    }
 
     tmp.deleteFile();
+    return {};
+}
+
+juce::File YouTubeAudioDownloader::getSavedDownloadsFile(const juce::String& videoId)
+{
+    if (videoId.isEmpty())
+        return {};
+
+    const juce::String suffix = "[" + videoId + "].m4a";
+    juce::Array<juce::File> files;
+    YouTubeService::getDownloadsFolder().findChildFiles(files, juce::File::findFiles, false, "*.m4a");
+
+    for (const auto& f : files)
+        if (f.getFileName().endsWith(suffix) && f.getSize() > 10000)
+            return f;
+
     return {};
 }

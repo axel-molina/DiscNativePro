@@ -400,7 +400,7 @@ void DeckPlayer::releaseResources()
 
 void DeckPlayer::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToFill)
 {
-    if (!loaded.load())
+    if (!loaded.load() || externalAudioActive.load())
     {
         bufferToFill.clearActiveBufferRegion();
         return;

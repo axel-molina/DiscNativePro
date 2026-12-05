@@ -58,6 +58,14 @@ namespace
                 if (YouTubeAudioDownloader::getInstance().isDownloading(videoId))
                     return;
 
+                // P95: ya está en Descargas aunque la caché temporal se haya
+                // podado: no hay nada que volver a bajar de YouTube.
+                if (YouTubeAudioDownloader::getSavedDownloadsFile(videoId).existsAsFile())
+                {
+                    updateState(1.0f, LanguageManager::trUtf8("Guardado", "Saved"), false);
+                    return;
+                }
+
                 // P80: si el toggle de guardado está activo y el audio ya está en la
                 // caché temporal (P79), copiarlo al disco sin redescargar de YouTube.
                 if (YouTubeService::isSaveDownloadsEnabled())
@@ -113,12 +121,17 @@ namespace
         void updateState(float progress, const juce::String& text, bool downloading)
         {
             juce::ignoreUnused(progress);
+            // P95: "Guardado" = persistido en Descargas; "Listo" = solo caché
+            // temporal (la extracción automática al cargar el video en bandeja).
+            bool isSaved = !downloading
+                           && YouTubeAudioDownloader::getSavedDownloadsFile(videoId).existsAsFile();
             bool isCached = YouTubeAudioDownloader::getInstance().getCachedAudioFile(videoId).existsAsFile();
 
-            if (isCached)
+            if (isSaved || isCached)
             {
                 btn.setIcon(LucideIcons::IconType::Check, 11.0f);
-                btn.setText(LanguageManager::trUtf8("Listo", "Ready"));
+                btn.setText(isSaved ? LanguageManager::trUtf8("Guardado", "Saved")
+                                    : LanguageManager::trUtf8("Listo", "Ready"));
                 btn.setCustomColours(juce::Colour::fromRGB(16, 185, 129).withAlpha(0.2f),
                                      juce::Colour::fromRGB(52, 211, 153),
                                      juce::Colour::fromRGB(52, 211, 153),

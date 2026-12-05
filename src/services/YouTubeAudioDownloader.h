@@ -60,6 +60,10 @@ public:
                                              const juce::String& title,
                                              const juce::String& artist);
 
+    // P95: archivo ya persistido en Descargas para este videoId, o {} si no está.
+    // Permite distinguir "guardado en disco" de "solo en caché temporal".
+    static juce::File getSavedDownloadsFile(const juce::String& videoId);
+
     // Aborts download for a specific video ID if active
     void cancelDownload(const juce::String& videoId);
 

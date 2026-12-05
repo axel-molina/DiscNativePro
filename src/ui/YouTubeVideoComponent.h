@@ -3,6 +3,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "LucideIcons.h"
 #include <memory>
+#include <functional>
 
 class YouTubeVideoComponent : public juce::Component
 {
@@ -19,6 +20,7 @@ public:
     void stop();
     void seekTo(double seconds);
     void setVolume(float volume0to1); // 0.0f to 1.0f
+    void requestPlaybackState(bool muteAudio, std::function<void(const juce::var&)> callback);
 
     bool isVideoLoaded() const { return currentVideoId.isNotEmpty(); }
     juce::String getVideoId() const { return currentVideoId; }
@@ -29,6 +31,7 @@ private:
     juce::String currentVideoId;
     juce::String currentVideoTitle;
     float currentVolume { 1.0f };
+    int loadGeneration { 0 };
 
     struct Pimpl;
     std::unique_ptr<Pimpl> pimpl;

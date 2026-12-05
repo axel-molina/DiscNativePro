@@ -99,7 +99,10 @@ private:
     // P6: guarda centralizada del Load Lock + carga real separada de la publica.
     bool shouldBlockLoad(LoadOrigin origin) const;
     void showLoadLockWarning(std::function<void(DeckComponent&)> forcedLoad);
-    void loadAudioFileNow(const juce::File& file, LoadOrigin origin);
+    bool loadAudioFileNow(const juce::File& file, LoadOrigin origin);
+    void loadHybridAudio(const juce::File& file, LoadOrigin origin);
+    void updateVideoPlaybackState();
+    void cancelHybridAudioHandoff();
     void loadYouTubeVideoNow(const struct YouTubeSearchResult& result, LoadOrigin origin);
     // P79: loadAudioFileNow() limpia el estado de video al cargar el audio;
     // en modo híbrido hay que volver a izar imagen, labels y progreso.
@@ -131,6 +134,16 @@ private:
     // suena por sistema y el deck no interviene.
     bool videoAudioThroughMixer { false };
     bool hybridAudioSwapInProgress { false }; // P79: transición stopgap→deck, no detener el iframe
+    bool hybridHandoffPending { false };
+    bool hybridHandoffShouldPlay { false };
+    juce::String videoDisplayTitle;
+    juce::String videoDisplayArtist;
+    juce::String videoDurationText;
+    bool videoStateQueryPending { false };
+    int videoLoadGeneration { 0 };
+    int videoTransportRevision { 0 };
+    juce::uint32 hybridHandoffStartedMs { 0 };
+    juce::uint32 videoStateQueryMs { 0 };
     bool isExtractingAudio { false };
     float extractionProgress { 0.0f };
     juce::String extractionStatus;
@@ -140,13 +153,9 @@ private:
     bool loadErrorVisible { false };
     juce::String loadedVideoId;
     std::unique_ptr<class YouTubeVideoComponent> videoPlayer;
-    // ponytail: reloj virtual para modo video — el iframe YT no reporta
-    // posición (control unidireccional), así que se integra el tiempo en el
-    // timer de UI. Puede derivar si la red buferiza; sin puente JS no hay
-    // forma barata de resincronizar.
     double videoPositionSeconds { 0.0 };
     double videoDurationSeconds { 0.0 };
-    juce::uint32 videoLastTickMs { 0 };
+    double videoFramePositionSeconds { 0.0 };
     int videoResyncTick { 0 }; // P79: resincronización con el deck (~1 s), no cada frame
 
     // Header elements (Matching DiscPro DeckHeader.tsx)
