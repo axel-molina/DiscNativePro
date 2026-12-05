@@ -97,6 +97,7 @@ juce_add_gui_app(DiscNativePro
     COMPANY_NAME "DiscPro"
     BUNDLE_ID "com.discpro.discnativepro"
     VERSION "${APP_BUNDLE_VERSION}"
+    NEEDS_CURL TRUE
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png"
 )
 
@@ -580,7 +581,7 @@ elseif(UNIX AND NOT APPLE)
     target_compile_definitions(DiscNativePro
         PRIVATE
             JUCE_WEB_BROWSER=1
-            JUCE_USE_CURL=0
+            JUCE_USE_CURL=1
     )
     target_link_libraries(DiscNativePro
         PRIVATE

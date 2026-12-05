@@ -1056,7 +1056,7 @@ void SettingsModalComponent::refreshLanguage()
     rtmpKeyLabel.setText(LanguageManager::trUtf8("Stream key:", "Stream key:"), juce::dontSendNotification);
     rtmpBitrateLabel.setText(LanguageManager::trUtf8("Bitrate AAC:", "AAC bitrate:"), juce::dontSendNotification);
     installFfmpegBtn.setText(LanguageManager::trUtf8("Instalar ffmpeg", "Install ffmpeg"));
-    installFfmpegBtn.setTooltip(LanguageManager::trUtf8("Descarga ffmpeg para exportar podcasts a MP3", "Downloads ffmpeg to export podcasts as MP3"));
+    installFfmpegBtn.setTooltip(LanguageManager::trUtf8("Instala ffmpeg para emitir audio por RTMP/RTMPS", "Installs ffmpeg for RTMP/RTMPS audio broadcasting"));
     podcastSectionLabel.setText(LanguageManager::trUtf8("Podcast (exportar grabación a MP3)",
                                                         "Podcast (export recording to MP3)"), juce::dontSendNotification);
     podcastDescLabel.setText(LanguageManager::trUtf8("Convierte una grabación de sesión (WAV) a MP3 listo para publicar.",
@@ -1629,20 +1629,7 @@ void SettingsModalComponent::setupTransmitTab()
                                       UiPalette::accentBright,
                                       UiPalette::accentBright,
                                       juce::Colour::fromRGB(45, 50, 65));
-    installFfmpegBtn.onClick = [this]() {
-        installFfmpegBtn.setEnabled(false);
-        ffmpegStatusBadge.setText(LanguageManager::trUtf8("Descargando ffmpeg...", "Downloading ffmpeg..."),
-                                  juce::dontSendNotification);
-        juce::Thread::launch([this]() {
-            const bool ok = FfmpegLocator::ensureInstalled();
-            juce::MessageManager::callAsync([this, ok]() {
-                installFfmpegBtn.setEnabled(true);
-                refreshFfmpegStatus();
-                if (!ok)
-                    ffmpegStatusBadge.setColour(juce::Label::textColourId, juce::Colour::fromRGB(248, 113, 113));
-            });
-        });
-    };
+    installFfmpegBtn.onClick = [this]() { refreshFfmpegStatus(true); };
     bodyContent.addChildComponent(installFfmpegBtn);
 
     ffmpegStatusBadge.setFont(juce::FontOptions(UiType::micro));
@@ -1819,25 +1806,40 @@ void SettingsModalComponent::updateTransmitDestinationUI()
         refreshFfmpegStatus();
 }
 
-void SettingsModalComponent::refreshFfmpegStatus()
+void SettingsModalComponent::refreshFfmpegStatus(bool install)
 {
-    const bool onTransmitTab = (activeTab == 10);
-    const auto ffmpeg = FfmpegLocator::locateFfmpeg();
-    if (ffmpeg.existsAsFile())
-    {
-        ffmpegStatusBadge.setText(LanguageManager::trUtf8("ffmpeg listo: ", "ffmpeg ready: ")
-                                      + ffmpeg.getFullPathName(), juce::dontSendNotification);
-        ffmpegStatusBadge.setColour(juce::Label::textColourId, juce::Colour::fromRGB(74, 222, 128));
-        installFfmpegBtn.setVisible(false);
-    }
-    else
-    {
-        ffmpegStatusBadge.setText(LanguageManager::trUtf8(
-            "ffmpeg no está instalado (necesario para emitir a redes)",
-            "ffmpeg is not installed (required to stream to networks)"), juce::dontSendNotification);
-        ffmpegStatusBadge.setColour(juce::Label::textColourId, juce::Colour::fromRGB(250, 204, 21));
-        installFfmpegBtn.setVisible(onTransmitTab && isRtmpDestination(broadcastDestCombo.getSelectedId()));
-    }
+    if (ffmpegBusy)
+        return;
+    ffmpegBusy = true;
+    installFfmpegBtn.setEnabled(false);
+    ffmpegStatusBadge.setText(install ? LanguageManager::trUtf8("Descargando ffmpeg...", "Downloading ffmpeg...")
+                                      : LanguageManager::trUtf8("Comprobando ffmpeg...", "Checking ffmpeg..."),
+                              juce::dontSendNotification);
+    ffmpegStatusBadge.setColour(juce::Label::textColourId, juce::Colour::fromRGB(140, 145, 160));
+    juce::Component::SafePointer<SettingsModalComponent> safe(this);
+    const bool spanish = LanguageManager::getInstance().isSpanish();
+    juce::Thread::launch([safe, install, spanish]() {
+        juce::File executable;
+        const auto result = install ? FfmpegLocator::ensureInstalled(spanish)
+                                    : FfmpegLocator::checkInstallation(executable, spanish);
+        if (install && result.wasOk())
+            executable = FfmpegLocator::locateFfmpeg();
+        juce::MessageManager::callAsync([safe, result, executable]() {
+            if (safe == nullptr)
+                return;
+            safe->ffmpegBusy = false;
+            safe->installFfmpegBtn.setEnabled(true);
+            safe->installFfmpegBtn.setVisible(result.failed() && safe->activeTab == 10
+                                             && isRtmpDestination(safe->broadcastDestCombo.getSelectedId()));
+            const auto text = result.wasOk()
+                ? LanguageManager::trUtf8("ffmpeg listo: ", "ffmpeg ready: ") + executable.getFullPathName()
+                : result.getErrorMessage();
+            safe->ffmpegStatusBadge.setText(text, juce::dontSendNotification);
+            safe->ffmpegStatusBadge.setTooltip(text);
+            safe->ffmpegStatusBadge.setColour(juce::Label::textColourId,
+                result.wasOk() ? juce::Colour::fromRGB(74, 222, 128) : juce::Colour::fromRGB(248, 113, 113));
+        });
+    });
 }
 
 void SettingsModalComponent::refreshPodcastRecordings()

@@ -55,7 +55,7 @@ private:
     void refreshBroadcastStatus();
     void persistBroadcastConfig();
     void updateTransmitDestinationUI();
-    void refreshFfmpegStatus();
+    void refreshFfmpegStatus(bool install = false);
     void refreshPodcastRecordings();
     void exportPodcastMp3();
     void updateRecordingFolderUI();
@@ -233,6 +233,7 @@ private:
     juce::ComboBox rtmpBitrateCombo;
     DjButton installFfmpegBtn;
     juce::Label ffmpegStatusBadge;
+    bool ffmpegBusy { false };
 
     juce::Label podcastSectionLabel;
     juce::Label podcastDescLabel;
