@@ -4513,3 +4513,186 @@ vacío y los nombres largos seguían con elipsis.
 - Tras la revisión final, `build-final.log` confirma compilación correcta con el mismo warning de enlace; app relanzada y proceso confirmado (PID 47540). Los cambios posteriores a esta compilación fueron solo de documentación.
 
 **Cierre de QA local (2026-12-03):** el usuario confirmó «ya esta validado, funciona bien todo». Se acepta la validación manual y se cierra el gate local para publicar v1.5.0. No se presenta como automatización visual ni como prueba de descarga de recuperación end-to-end. Los instaladores oficiales y su funcionamiento nativo en Windows/Linux se verificarán en CI y sus plataformas; ninguna comprobación local equivale a ese QA multiplataforma.
+
+---
+
+## ffmpeg Linux — instalador nativo y estado validado (2026-12-05)
+
+**Autorización:** plan aprobado explícitamente con «apruebo», sobre la rama
+`axel-molina/hotfix-long-track-freeze`. No se modificaron YouTubeAudioDownloader,
+BroadcastService, el motor de audio, CI, empaquetadores ni la web. Sin commit,
+push, tag ni emisiones externas.
+
+**Cambios:**
+- `FfmpegLocator.h/.cpp`: búsqueda por plataforma y PATH, rechazo de formato o
+  arquitectura incompatibles y archivos sin permiso de ejecución. Validación
+  en worker mediante `-version`, encoder AAC, muxer FLV y salidas RTMP/RTMPS;
+  timeout por proceso y caché para la búsqueda sin lanzar procesos en la UI.
+- Linux x86_64 usa el paquete LGPL estático
+  `ffmpeg-n8.1.3-1018-g945159fc5b-linux64-lgpl-8.1.tar.xz`, release mensual
+  `autobuild-2026-11-30-12-45`, SHA-256
+  `254dbd9798cfd2248168239121a3385f06c6d41919051ebe11a5317c2ac2af5e`.
+  HTTPS obligatorio, límite de descarga de 100 MiB/180 s, staging privado,
+  verificación antes de extraer, selección de binario y licencia, validación
+  antes de publicar con `rename`. Destino de usuario
+  `userApplicationDataDirectory/DiscNativePro/bin/ffmpeg`; no usa sudo.
+  Reutiliza ffmpeg válido existente y conserva licencia/procedencia al instalar.
+- `CMakeLists.txt`: Linux tenía `JUCE_USE_CURL=0`, por lo que WebInputStream
+  rechazaba HTTPS. Se habilitan libcurl y `NEEDS_CURL`; las dependencias de CI y
+  del paquete ya incluían libcurl y no se modificaron. Sin depender del CLI curl.
+- `SettingsModalComponent.h/.cpp`: comprobación asíncrona, estados y errores
+  concretos, reintento y callback con SafePointer. El idioma se captura antes de
+  lanzar el worker: no se accede desde él al registro mutable de LanguageManager.
+- README/manual: requisitos `tar`, `xz`, `sha256sum`/coreutils, alternativa manual,
+  límites de QA y funciones reales de yt-dlp, WebKit/GStreamer, ffmpeg y LAME.
+
+**Comprobaciones realizadas en macOS ARM64:**
+- Build Release correcto con `cmake --build build --config Release -j 2`;
+  0 errores y 0 warnings del compilador. Persiste un warning de enlace previo:
+  ONNX Runtime compilado para macOS 14.0 frente al target 13.3. App relanzada
+  inmediatamente y proceso confirmado, PID 20981. Log:
+  `/tmp/ffmpeg-linux-install-test/build.log`.
+- Harness temporal que incluye el servicio real, enlazado con JUCE local:
+  **19 comprobaciones aprobadas**, 0 fallos (`harness.cpp`, `harness.log` en
+  `/tmp/ffmpeg-linux-install-test`). Valida ffmpeg real de Homebrew; ausencia,
+  truncado, permisos, identificación incorrecta, AAC/FLV/RTMPS ausentes, código
+  de salida fallido, rutas con espacios, timeout acotado, rechazo HTTP, búsqueda
+  validada/caché, reutilización idempotente sin tocar la instalación, idiomas
+  aislados y conservación del archivo anterior ante fallo de rename.
+  Los binarios de capacidades negativas son fixtures nativos, no builds Linux.
+- **2 comprobaciones adicionales** con la descarga real del servicio mediante
+  JUCE: HTTPS con redirecciones aprobado y respuesta 404 rechazada sin archivo
+  publicado (`network.cpp`, `network.log`). El archivo descargado por JUCE
+  coincide con el SHA-256 fijado. Esto prueba el backend macOS, no libcurl Linux.
+- Descarga del asset de 56.481.012 bytes, hash correcto; una alteración de un byte
+  cambia el hash esperado. Inspección/extracción con las opciones del instalador:
+  solo dos archivos regulares, licencia LGPL conservada y ejecutable ELF64
+  x86_64 de 142.358.800 bytes. Rutas con espacios y limpieza del staging de prueba
+  comprobadas. El ejecutable Linux **no se ejecutó** en macOS.
+- `git diff --check` correcto. Se corrigieron durante la revisión el backend
+  HTTPS deshabilitado, la carrera de traducciones y el fallback de copia de
+  `File::replaceFileIn`; el primer build detectó una asignación ambigua de
+  `juce::File`, corregida antes del build final.
+
+**Pendiente, sin atribuir éxito:** Linux nativo Ubuntu 24.04, instalación completa
+sin ffmpeg previo, falta de herramientas, destino no escribible, interrupción
+real de red y extracción fallida; recepción local RTMP/RTMPS, `.deb` y AppImage.
+No hay entorno Linux disponible. Tampoco se pudo automatizar la interfaz nativa
+(Orca no disponible y accesibilidad denegada en esta máquina): probar el modal,
+error/reintento, cierre durante descarga y reapertura sigue pendiente. La descarga
+nueva de evermeet y la emisión macOS completa no se probaron; sí la reutilización
+de Homebrew. Estos resultados **no dan por resuelto el reporte original de
+YouTube en Linux**, cuyo error concreto todavía necesita reproducción.
+
+---
+
+## Fix — audio duplicado al terminar la descarga de YouTube (video híbrido)
+
+**Síntoma (reporte en vivo del usuario):** el video suena por sistema mientras se
+descarga el audio; al completar la descarga suenan las dos fuentes desfasadas.
+
+**Causa:** (1) `play()` del wrapper hacía `unMute` incondicional, así que cualquier
+reanudación reactivaba el iframe ya silenciado; (2) el callback de descarga
+reproducía el deck sin confirmar el silencio del iframe y podía disparar el
+autoplay global de `loadAudioFileNow`; (3) la posición del video se estimaba con
+reloj de pared, no con la del reproductor.
+
+**Corrección:** puente real con la IFrame API (`onReady`/`isMuted`/
+`getCurrentTime`/`getPlayerState`) y `readPlaybackState(mute, generation)`; el
+silencio del iframe es persistente y se reafirma por telemetría.
+`DeckPlayer::setExternalAudioActive` mantiene la salida nativa muda hasta que el
+iframe confirma `muted`; recién ahí se alinea el deck a la posición real y se
+abre la compuerta. Fallo o tope de 3 s → `cancelHybridAudioHandoff` deja el video
+como única fuente. Generación de carga + `SafePointer` descartan callbacks viejos;
+watchdog de 2 s si el WebView no responde. Aplicado en macOS, Windows y Linux.
+
+**Comprobado:** build Release 0 errores / 0 warnings propios; harness Node sobre
+el script real del wrapper (9/9: silencio sobrevive a play/pause/seek, telemetría
+reafirma, generación vieja rechazada, fallback devuelve audio al video); app
+relanzada (PID 31396).
+
+**No comprobado (pendiente de QA en vivo):** escucha real con auriculares/PFL,
+crossfader, MIDI, ambas bandejas, carga con y sin caché, pausa durante la
+descarga, cambio rápido de pista y fallo de descarga. No se afirma resuelto el
+reporte en vivo hasta esa prueba.
+
+---
+
+## P95 — La descarga quedaba en disco pero invisible en la biblioteca
+
+**Reporte:** cargó un video de YouTube en una bandeja, pulsó Descargar, el botón
+quedó en "Listo" y no encontró la canción en la carpeta Descargas
+(`TyuFDbypL9M`, "MIX PREVIA PERREO BOLICHERO VERANO").
+
+**Causa raíz:** el archivo sí se guardó (17.941.472 bytes en
+`~/Music/DiscNativePro/Downloads`). Lo que falló fue el aviso a la biblioteca:
+la ruta rápida P80 `saveCachedToDownloads` (caché → Descargas, la que usa el
+botón cuando el video ya se cargó en una bandeja con `cacheOnly=true`) copiaba
+el archivo y **nunca disparaba `onTrackSavedToDownloads`**. `LibraryComponent`
+solo agrega pistas por ese callback o por el escaneo de arranque, así que la
+canción no entraba al nodo Descargas hasta reiniciar la app. Además el botón
+pisaba el texto "Guardado" con "Listo" siempre que existiera caché, sin
+distinguir disco de caché temporal.
+
+**Cambios (3 archivos, +52 / −15):**
+- `src/services/YouTubeAudioDownloader.h/.cpp`:
+  - `saveCachedToDownloads` dispara `onTrackSavedToDownloads` tras una copia
+    nueva válida (se invoca desde el hilo de mensajes, igual que el callback
+    existente de la ruta completa).
+  - El aviso de la ruta de descarga completa salió del `if (onComplete)`: ya no
+    depende de que el llamante pase callback de finalización.
+  - Nuevo `getSavedDownloadsFile(videoId)`: busca en la carpeta de Descargas un
+    archivo terminado en `[videoId].m4a` con tamaño > 10000.
+- `src/ui/YouTubeLibraryView.cpp`:
+  - `updateState` con tres estados reales: **Guardado** (en Descargas),
+    **Listo** (solo caché temporal), **Descargando/Descargar**. La consulta a
+    Descargas se omite mientras descarga, para no escanear el directorio en
+    cada tick de progreso.
+  - El click sale temprano si la pista ya está persistida: no se vuelve a bajar
+    de YouTube aunque la caché temporal se haya podado.
+
+**Comprobado:** build Release 0 errores / 0 warnings propios (solo el aviso
+preexistente de `libonnxruntime`); app relanzada (PID 36003); la regla de
+matcheo del helper verificada contra los nombres reales del disco, incluidos
+emoji y acentos (`TyuFDbypL9M` → 1, `TmKh7lAwnBI` → 1, id inexistente → 0);
+`git diff` acotado a los 3 archivos previstos.
+
+**No comprobado (pendiente de QA en vivo):** pulsar Descargar con caché caliente
+y con descarga real, y confirmar que la pista aparece en Biblioteca → Descargas
+sin reiniciar, con BPM/key y cargable en ambas bandejas, sin filas duplicadas al
+pulsar varias veces.
+
+---
+
+## Release 1.5.1 — batch de YouTube + ffmpeg nativo en Linux (2026-12-05)
+
+**Alcance aprobado por el usuario:** «Todo el árbol» (opción elegida sobre
+«Solo los fixes de YouTube») y autorización de publicación con «si procede».
+Entra el trabajo de los dos agentes, sin filtrar por autor.
+
+**Contenido:**
+- `e113afe` fix(youtube): una sola fuente de audio en el traspaso híbrido
+  (iframe mudo persistente + telemetría real del IFrame API + compuerta atómica
+  en DeckPlayer + handoff confirmado a la posición real; fallback al video como
+  única fuente) y P95 (la descarga aparece en Biblioteca → Descargas sin
+  reiniciar; botón Guardado vs Listo; no re-descarga lo ya persistido).
+- `80e5741` feat(linux): instalador nativo de ffmpeg x86_64 con SHA-256 y
+  detección fiable de capacidades; `JUCE_USE_CURL=1` / `NEEDS_CURL` para HTTPS
+  en Linux; Ajustes → Transmitir asíncrono con errores y reintento.
+- Commit de release: bump a 1.5.1 y sync de `docs/manual_usuario.md` (sección
+  YouTube / Video: fuente única, estados del botón Descargar, carpeta
+  `~/Music/DiscNativePro/Downloads` y los toggles de Ajustes → General; dos
+  entradas nuevas de Solución de problemas) y `README.md` (modo video híbrido
+  y descargas de YouTube).
+
+**Comprobado en macOS ARM64:** `cmake --build build -j 4` exit 0, sin errores ni
+warnings de `src/` (solo los preexistentes de JUCE/harfbuzz en `_deps` y el aviso
+de enlace de ONNX Runtime). `CFBundleShortVersionString = 1.5.1`; los dos
+modelos bundled con los tamaños exactos (171.373.582 y 33.400.054). App
+relanzada y proceso confirmado (PID 41511). Los dos fixes de YouTube tienen QA
+en vivo del usuario («funciona bien, estoy satisfecho» / «funciona»).
+
+**No comprobado:** escucha nativa en Windows y Linux, instalación real de
+ffmpeg en una distro Linux, y los instaladores de CI hasta que el run del tag
+`v1.5.1` termine. El instalador de ffmpeg se publica con esa limitación ya
+declarada en README y manual.

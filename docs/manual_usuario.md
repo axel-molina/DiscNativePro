@@ -245,6 +245,31 @@ USB, no solo en Mis Archivos):
 - **Grabación**: botón REC de la barra superior; exporta a WAV sin pérdidas
   (24 bits).
 
+### Instalar ffmpeg para transmitir
+
+Entrá a **Ajustes → Transmitir → Instalar ffmpeg** para preparar las transmisiones
+RTMP/RTMPS. macOS mantiene su instalador existente. El soporte de Linux x86_64
+que se describe acá corresponde al código fuente actual y sigue en QA nativa de
+Linux; no confirma su disponibilidad en paquetes publicados.
+
+- **Linux x86_64**: reutiliza un `ffmpeg` del sistema que funcione. Si necesita
+  descargarlo, baja unos **54 MiB** y verifica **SHA-256** antes de instalar.
+- **Requisitos de verificación y extracción**: necesitás `tar`, `xz` y
+  `sha256sum`. En Debian/Ubuntu podés instalarlos desde una terminal con
+  `sudo apt install tar xz-utils coreutils`.
+- **Destino**: `userApplicationDataDirectory/DiscNativePro/bin`; en Linux JUCE
+  suele usar `~/.config`, por lo que normalmente queda en
+  `~/.config/DiscNativePro/bin`. La app **no ejecuta sudo**.
+- **Alternativa manual**: en Debian/Ubuntu ejecutá `sudo apt install ffmpeg` en
+  una terminal para usar el paquete del sistema.
+- **Si falla la instalación**: se muestra el error y se permite reintentar; no
+  se indica que está listo. Revisá la conexión y los requisitos, corregí el
+  problema y reintentá.
+
+Esto no reemplaza las dependencias de YouTube: el **audio** se descarga en AAC
+nativo con `yt-dlp`, sin necesitar `ffmpeg`; el **video en Linux** usa WebKitGTK
+y los plugins de GStreamer. La **exportación MP3** usa LAME incluido, no `ffmpeg`.
+
 ## YouTube / Video
 
 - Cada deck puede reproducir el video del clip de YouTube embebido (modo
@@ -256,6 +281,20 @@ USB, no solo en Mis Archivos):
   Mientras el audio está en descarga, el video suena por el sistema y pasa al
   mixer apenas queda listo. Si la imagen se desfasa más de ~1,5 s, se
   re-sincroniza sola.
+- **Una sola fuente de audio**: el video se silencia antes de que la bandeja
+  empiece a sonar, así que al terminar la descarga no se escucha el audio
+  duplicado ni con eco (corregido en la **1.5.1**). Si el traspaso no se puede
+  confirmar, el video queda como única fuente en vez de sonar dos veces.
+- **Botón Descargar** en los resultados de búsqueda: **Descargar** → **Listo**
+  (el audio está en la caché temporal, por ejemplo porque cargaste el video en
+  una bandeja) → **Guardado** (ya está en la carpeta de Descargas). Desde la
+  **1.5.1**, al pulsarlo la canción aparece al instante en
+  **Biblioteca → Descargas**, sin reiniciar la app; si ya estaba guardada no se
+  vuelve a bajar de YouTube.
+- La carpeta de Descargas de la app es `~/Music/DiscNativePro/Downloads` en
+  macOS — **no** la `~/Downloads` del sistema. Se cambia en
+  **Ajustes → General → Carpeta de descargas de YouTube**, y el guardado se
+  activa con **Guardar descargas en disco** (activado por defecto).
 - En **Modo Ondas** el video no se muestra (solo el indicador del deck).
 
 ## Actualizaciones automáticas
@@ -312,6 +351,15 @@ La app detecta cómo fue instalada y gestiona las actualizaciones según el cana
   avisá con el formato del archivo y la placa de audio.
 - **Descarga de YouTube falla**: revisá conexión; el error ahora se muestra en
   el deck. Un video ya en descarga no se vuelve a pedir (se reutiliza).
+- **El video de YouTube suena duplicado o con eco al terminar la descarga**:
+  corregido en la **1.5.1**. El audio del video y el de la bandeja ya no suenan
+  a la vez: actualizá y volvé a cargar el video.
+- **Descargué una canción de YouTube y no la veo en Descargas**: desde la
+  **1.5.1** aparece al instante en **Biblioteca → Descargas**. Fijate que el
+  botón diga **Guardado** (no **Listo**, que es solo caché temporal) y que
+  **Ajustes → General → Guardar descargas en disco** esté activado. El archivo
+  queda en `~/Music/DiscNativePro/Downloads`, no en la `~/Downloads` de macOS;
+  la carpeta se cambia en **Ajustes → General → Carpeta de descargas de YouTube**.
 - **"No se pudo iniciar el extractor yt-dlp" (macOS Apple Silicon)**: defecto
   de lanzamiento del proceso corregido en la versión 1.4.2; actualizá y
   reintentá la descarga.

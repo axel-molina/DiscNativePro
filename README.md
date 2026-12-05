@@ -33,7 +33,7 @@
   - Buscador público de alta velocidad (0.2 ms) con miniaturas panorámicas 16:9 y soporte para YouTube API v3.
   - Carga directa de canciones y sets a las bandejas mediante drag & drop o botones dedicados.
   - Reproductores nativos embebidos acelerados por hardware (**WebKit** en macOS y **Microsoft Edge WebView2** en Windows) con sincronización de audio, fader de volumen y mezcla de video con el crossfader central.
-  - **Modo video híbrido**: la imagen del navegador va muda y el audio entra por la bandeja, así que CUE, preescucha, faders, hotcues y loops siguen funcionando sobre el video; la imagen se re-sincroniza sola si se desfasa.
+  - **Modo video híbrido**: la imagen del navegador va muda y el audio entra por la bandeja, así que CUE, preescucha, faders, hotcues y loops siguen funcionando sobre el video; la imagen se re-sincroniza sola si se desfasa. Desde **v1.5.1** el traspaso video→mixer es de **una sola fuente**: el video se silencia antes de que suene la bandeja, sin audio duplicado ni eco al terminar la descarga.
   - Flujo **sin mouse**: al entrar a YouTube el buscador toma el foco y la perilla de la controladora busca, recorre los resultados y carga en la bandeja elegida.
 
 - **Biblioteca y Gestión de Archivos**:
@@ -44,6 +44,7 @@
   - **Biblioteca USB**: árbol jerárquico de discos y carpetas, sidebar arrastrable y persistido, orden por columnas y navegación/carga completa desde la controladora.
   - **Automix**: cola reordenable por arrastre con mezcla automática y **AutoMix IA**; panel redimensionable y ocultable, disponible también en la vista USB.
   - Menú contextual para **eliminar archivos del disco** y borrado de la caché temporal de YouTube (tope de 500 MB, se limpia al cerrar).
+  - **Descargas de YouTube**: el botón Descargar distingue **Listo** (caché temporal) de **Guardado** (en disco) y desde **v1.5.1** la pista entra al instante en **Biblioteca → Descargas**, sin reiniciar. La carpeta por defecto es `~/Music/DiscNativePro/Downloads` y se cambia en **Ajustes → General**.
   - Generador procedural de carátulas para pistas sin arte de tapa.
 
 - **Soporte MIDI y Rendimiento**:
@@ -212,8 +213,15 @@ chmod +x DiscNativePro-Linux-x86_64.AppImage
 > (**glibc ≥ 2.39**: Ubuntu 24.04+, Debian 13+, Fedora 40+; no funciona en
 > Debian 11 ni Ubuntu 20.04). **No** incluye
 > WebKitGTK ni los plugins de GStreamer: para el vídeo de YouTube instalá los
-> paquetes de sistema listados abajo. `yt-dlp`/`ffmpeg` se descargan en
-> tiempo de ejecución. Desde v1.5.0 incluye **ambos modelos de stems** (2-stem y
+> paquetes de sistema listados abajo. El audio de YouTube se descarga en AAC
+> nativo con `yt-dlp` (descargado en tiempo de ejecución), sin necesitar `ffmpeg`.
+> `ffmpeg` se usa para transmitir por RTMP/RTMPS; la exportación MP3 usa LAME
+> incluido. **Ajustes → Transmitir → Instalar ffmpeg** incorpora en el código
+> fuente actual la instalación para Linux x86_64 (~54 MiB, verificación SHA-256),
+> todavía en QA nativa de Linux, sin confirmar su disponibilidad en paquetes
+> publicados. Reutiliza un `ffmpeg` del sistema que funcione; requiere `tar`, `xz`
+> y `sha256sum` (coreutils) para verificar y extraer la descarga. Consultá [instalación y alternativas](docs/manual_usuario.md#instalar-ffmpeg-para-transmitir).
+> Desde v1.5.0 incluye **ambos modelos de stems** (2-stem y
 > 4-stem, unos 205 MB sin comprimir) en `usr/share/DiscNativePro/models`; no requieren
 > descarga ni conexión a internet.
 
