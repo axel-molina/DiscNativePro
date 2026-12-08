@@ -4935,3 +4935,27 @@ release y actualización/publicación de la web.
   confirmadas por el usuario e incluidas en la validación de este release.
   Solo la firma y el feed de Sparkle siguen pendientes.
 
+
+## Release 1.5.3 — activación de Sparkle (2026-12-08)
+
+Autorizado con «haz todo lo que esté a tu alcance» tras explicar qué es Sparkle.
+
+- Par de claves EdDSA generado con `third_party/sparkle/bin/generate_keys`: la
+  privada quedó en el Llavero de macOS y la pública es
+  `f4J7V/F1RHz90YmH64bkG9OXYr2PLVLlNDWlPYQntZI=`.
+- Exportación temporal de la privada cargada como secreto `SPARKLE_EDDSA_KEY`
+  del repo (2026-12-08T23:40:57Z) y archivo temporal eliminado. La clave privada
+  no se commiteó ni se imprimió.
+- `.github/workflows/release.yml`: el configure del job macOS ahora pasa
+  `-DSPARKLE_EDDSA_PUBLIC_KEY`, con lo que `CMakeLists.txt` inyecta
+  `SUPublicEDKey` y `SUEnableAutomaticChecks` en el `Info.plist`. Los pasos de
+  firma del ZIP y de actualización del `appcast.xml` ya existían.
+- Bump a 1.5.3; README y manual indican que Sparkle queda activo desde 1.5.3 y
+  que 1.5.2 o anteriores necesitan una actualización manual única.
+- `cmake -B build -DSPARKLE_EDDSA_PUBLIC_KEY=...` + `cmake --build build -j 2`:
+  éxito, 0 errores. Warnings preexistentes de JUCE/HarfBuzz y ONNX sin cambios.
+  `Info.plist` verificado con `CFBundleShortVersionString=1.5.3`,
+  `CFBundleVersion=1.5.3`, `SUPublicEDKey` presente. Release relanzado,
+  PID 57515.
+- La firma efectiva del ZIP, el item del appcast y la instalación desde la app
+  se verifican tras el CI del tag v1.5.3, no con el build local.

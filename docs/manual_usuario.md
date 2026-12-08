@@ -329,9 +329,11 @@ botón ACTUALIZAR de la barra superior y no interrumpe la mezcla.
 La app detecta cómo fue instalada y gestiona las actualizaciones según el canal:
 
 - **macOS (DMG / .app)**: el aviso descarga y abre el paquete nuevo para que
-  reemplaces la app. **Ajustes → Versión → Buscar actualizaciones** conserva la
-  integración manual con Sparkle, pero su firma y feed siguen pendientes en los
-  releases actuales: no se garantiza instalación automática por esa vía.
+  reemplaces la app. **Ajustes → Versión → Buscar actualizaciones** valida el
+  feed firmado de Sparkle (EdDSA) y, desde la versión **1.5.3**, instala la
+  actualización desde la propia app. Las versiones 1.5.2 y anteriores no
+  incluyen la clave pública de Sparkle: hay que actualizarlas una vez a mano
+  desde la web.
 - **Windows (Setup.exe)**: la descarga se completa en segundo plano y se instala
   automáticamente al reiniciar la app ("Se instalará cuando la aplicación se
   reinicie").

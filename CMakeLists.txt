@@ -12,7 +12,7 @@ if(APPLE)
         "Minimum macOS version (floor imposed by vendored ONNX dylibs)" FORCE)
 endif()
 
-project(DiscNativePro VERSION 1.5.2 LANGUAGES C CXX)
+project(DiscNativePro VERSION 1.5.3 LANGUAGES C CXX)
 
 if(APPLE)
     enable_language(OBJCXX)
@@ -58,7 +58,7 @@ if(NOT DEFINED APP_VERSION OR "${APP_VERSION}" STREQUAL "")
         string(REGEX REPLACE "^v" "" APP_VERSION "${GIT_DESCRIBE}")
     else()
         # P70: entre tags (p. ej. v1.4.3-50-g...) o dirty, el describe sigue
-        # reportando el tag anterior. Usar la versión del proyecto (1.5.2)
+        # reportando el tag anterior. Usar la versión del proyecto (1.5.3)
         # para que los builds locales anuncien el release en preparación.
         set(APP_VERSION "${PROJECT_VERSION}")
     endif()

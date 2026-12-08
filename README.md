@@ -67,7 +67,7 @@
 - **Actualizaciones**:
   - Desde **v1.5.2**, aviso no bloqueante en la esquina inferior derecha solo si existe una versión superior a la ejecutada, en lugar del botón ACTUALIZAR de la barra. Permite **Descargar**, **Recordar más tarde** o cerrar; incluye progreso y reintento, en español e inglés.
   - La descarga rechaza operaciones simultáneas y comprueba HTTP, errores de transferencia/escritura y tamaño antes de usar el instalador; elimina archivos incompletos.
-  - Windows (Setup.exe) prepara el instalador para el reinicio; Linux portable mantiene el auto-reemplazo con backup. En macOS, el aviso descarga/abre el paquete; la integración manual con Sparkle depende de firma y feed configurados, todavía pendientes en los releases actuales.
+  - Windows (Setup.exe) prepara el instalador para el reinicio; Linux portable mantiene el auto-reemplazo con backup. En macOS, el aviso descarga/abre el paquete y, desde **v1.5.3**, **Ajustes → Versión → Buscar actualizaciones** valida el feed firmado de Sparkle (EdDSA) e instala la actualización desde la app. Las versiones 1.5.2 y anteriores no incluyen la clave pública: deben actualizarse una vez a mano.
   - Microsoft Store y .deb quedan fuera del aviso y del updater interno; se actualizan por su canal de distribución.
 
 ---

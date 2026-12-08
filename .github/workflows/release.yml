@@ -460,7 +460,7 @@ jobs:
           VER="${GITHUB_REF_NAME}"; VER="${VER#v}"
           PROJECT_VERSION="$(sed -nE 's/^project\(DiscNativePro VERSION ([0-9.]+).*/\1/p' CMakeLists.txt | head -1)"
           if [[ "$VER" =~ ^([0-9]+(\.[0-9]+){0,2}) ]]; then VER="${BASH_REMATCH[1]}"; else VER="$PROJECT_VERSION"; fi
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DDISCNATIVEPRO_REQUIRE_STEM_MODELS=ON -DAPP_VERSION="$VER" -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DDISCNATIVEPRO_REQUIRE_STEM_MODELS=ON -DAPP_VERSION="$VER" -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DSPARKLE_EDDSA_PUBLIC_KEY="f4J7V/F1RHz90YmH64bkG9OXYr2PLVLlNDWlPYQntZI="
 
       - name: Build DiscNativePro (Release)
         run: |

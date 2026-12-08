@@ -2014,3 +2014,32 @@ Después de que v1.5.2 tenga los siete assets publicados:
 Aprobado explícitamente por el usuario mediante «apruebo», incluyendo el release
 v1.5.2, commit/push de todo el lote, integración en main y actualización/publicación
 de la web con el alcance descrito. Ejecución en curso.
+
+# Release 1.5.3 — activar Sparkle (2026-12-08)
+
+```yaml
+request_feedback: true
+user_facing: true
+status: approved_in_progress
+```
+
+## Objetivo
+
+El usuario pidió explicación de Sparkle y luego «haz todo lo que esté a tu
+alcance». Alcance: generar el par EdDSA, cargar el secreto privado, inyectar la
+clave pública en el build de CI, bumpear a 1.5.3 y publicar el release que
+estrena el feed firmado.
+
+## Cambios
+
+- [MODIFY] `.github/workflows/release.yml`: `-DSPARKLE_EDDSA_PUBLIC_KEY` en el
+  configure de macOS.
+- [MODIFY] `CMakeLists.txt`: versión 1.5.3.
+- [MODIFY] `README.md`, `docs/manual_usuario.md`: Sparkle activo desde 1.5.3.
+
+## Verificación
+
+1. Build Release local con la clave inyectada y `SUPublicEDKey` en el plist.
+2. Relanzar la app y confirmar proceso.
+3. Tag v1.5.3; CI verde y siete assets.
+4. `appcast.xml` recibe el item firmado y `sign_update` produce la firma.
