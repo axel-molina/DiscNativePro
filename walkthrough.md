@@ -4874,8 +4874,8 @@ NoteOn de velocidad 0 que usa la DDJ-SB2.
   y canal/nota de outputs importados, y comportamiento Generic/Denon sin cambios.
   La huella SHA256 del mapeo real permanece igual a la previa a las pruebas.
 - Logs: `/tmp/dnp-cue-led-build.log` y `/tmp/dnp-midi-regression.u58P6z/run.log`.
-  Pendiente confirmación física del LED en DDJ-SB2: la captura aislada no verifica
-  el dispositivo USB ni la interacción en la ventana real.
+  Confirmación física posterior del usuario en la DDJ-SB2: el LED CUE se apaga
+  al desactivar CUE y el MIX de auriculares mezcla CUE ↔ MASTER.
   Sin bump, commit, push, release ni cambios web; trabajo concurrente preservado.
 
 ## Release 1.5.2 — validación previa a publicación (2026-12-08)
@@ -4900,8 +4900,11 @@ release y actualización/publicación de la web.
   de identificadores antes del singleton; el primer reintento reveló un fallo
   de orden de destrucción en el ejecutable aislado. No se cambió código de producto.
   El harness Sparkle se enlazó con juce_core usando los flags del build actual.
-- UI nativa interactiva y LED físico no verificados; snapshots y pruebas aisladas
-  no sustituyen esa comprobación. Firma/feed Sparkle siguen pendientes.
+- QA física en la controladora confirmada por el usuario: el MIX de auriculares
+  mezcla CUE ↔ MASTER y apagar CUE apaga el LED del botón en la DDJ-SB2. La QA
+  interactiva de la UI nativa también quedó confirmada. Firma/feed Sparkle
+  siguen pendientes (secreto `SPARKLE_EDDSA_KEY` vacío y falta pasar
+  `SPARKLE_EDDSA_PUBLIC_KEY` al configure).
 - Se preservan fuera del commit `.commandcode/`, `.gitnexus/`, `build-release/`
   e `implementation_plan.md.local-backup`.
 
@@ -4928,6 +4931,7 @@ release y actualización/publicación de la web.
   sin "silencioso", cero errores de consola y sin desbordamiento horizontal en
   1440×900 y 390×844. Fallback probado con la API de GitHub bloqueada y caché
   limpia: ticker v1.5.2 y links v1.5.2.
-- Sigue sin verificarse QA física de LED/CUE y UI nativa interactiva, y la firma
-  y feed de Sparkle continúan pendientes.
+- QA física de LED/CUE y MIX en la DDJ-SB2 y QA interactiva de la UI nativa
+  confirmadas por el usuario e incluidas en la validación de este release.
+  Solo la firma y el feed de Sparkle siguen pendientes.
 
