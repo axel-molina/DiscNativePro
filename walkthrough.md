@@ -4903,4 +4903,31 @@ release y actualización/publicación de la web.
 - UI nativa interactiva y LED físico no verificados; snapshots y pruebas aisladas
   no sustituyen esa comprobación. Firma/feed Sparkle siguen pendientes.
 - Se preservan fuera del commit `.commandcode/`, `.gitnexus/`, `build-release/`
-  e `implementation_plan.md.local-backup`. Publicación y web pendientes de CI.
+  e `implementation_plan.md.local-backup`.
+
+## Release 1.5.2 — publicación y web (2026-12-08)
+
+- CI `Release Binaries` run 48136483290 terminó en `success` con macOS Universal,
+  Windows x64, Linux x64 y Publish Official Release. El primer job macOS se
+  canceló antes de ejecutar pasos por falta de runner hosted; un reintento
+  acotado del job lo completó. macOS compiló universal en ~2 h 55 min.
+- Release `v1.5.2` publicado (draft: no, prerelease: no,
+  `publishedAt=2026-12-08T22:16:58Z`) con los siete assets y tamaños positivos:
+  tar.gz 149.860.649, AppImage 201.513.464, macOS ZIP 162.274.326, macOS DMG
+  161.038.697, Windows Setup 117.707.077, MSIX 145.436.384 y .deb 176.195.990.
+  Los siete responden HTTP 200 en `releases/download/v1.5.2/`.
+- Las notas automáticas solo traían el enlace de comparación; se reemplazaron
+  por un resumen de DDJ-SB2, biblioteca, actualizaciones e instaladores.
+- Web (`DiscNativeProWeb` commit `e601e5a`, `master`): URLs fijas y
+  `FALLBACK_TAG` a v1.5.2; ticker con `ACTUALIZACIONES` y `PREESCUCHA DDJ-SB2`;
+  se eliminó el copy de auto-update silencioso y botón UPDATE en
+  `DownloadSection`, `FeaturesGrid`, `Hero` y `ComparisonTable`.
+- El workflow `deploy.yml` del repo web publicó `gh-pages` (`145b236`).
+  Verificado en vivo `https://discnativepro.dev.ar/`: ticker `V1.5.2 ESTABLE`,
+  todos los links de descarga en `download/v1.5.2`, copy nuevo presente,
+  sin "silencioso", cero errores de consola y sin desbordamiento horizontal en
+  1440×900 y 390×844. Fallback probado con la API de GitHub bloqueada y caché
+  limpia: ticker v1.5.2 y links v1.5.2.
+- Sigue sin verificarse QA física de LED/CUE y UI nativa interactiva, y la firma
+  y feed de Sparkle continúan pendientes.
+

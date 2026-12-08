@@ -1943,7 +1943,7 @@ con la DDJ-SB2. Resultados y límites documentados en walkthrough.md.
 ```yaml
 request_feedback: true
 user_facing: true
-status: approved_in_progress
+status: released_web_published
 ```
 
 ## Objetivo y alcance
