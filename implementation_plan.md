@@ -2002,7 +2002,8 @@ Después de que v1.5.2 tenga los siete assets publicados:
    confirmar proceso. Registrar el warning ONNX preexistente si persiste.
 3. Ejecutar las regresiones aisladas disponibles tras el bump: MIX/LED (42 grupos),
    BPM y updater; comprobar correspondencia con las fuentes finales. La interacción
-   nativa, LED físico y ejecución Windows/Linux no se dan por probadas por fixtures.
+   nativa, el LED físico y el MIX en la DDJ-SB2 quedaron confirmados por el usuario
+   en la controladora; los fixtures por sí solos no prueban hardware.
 4. Confirmar que rama, main y tag publicados contienen el lote completo. Vigilar
    CI y verificar siete assets, tamaños y URLs de descarga antes de darlo por cerrado.
 5. Si se aprueba la web: probar versión/descargas con y sin respuesta de la API,
