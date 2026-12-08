@@ -14,6 +14,7 @@
 #include <memory>
 
 class WelcomeModalComponent;
+class UpdateNotificationComponent;
 
 class MainComponent : public juce::Component,
                       public juce::DragAndDropContainer,
@@ -84,7 +85,7 @@ private:
     void showWelcomeDialog();
 
     // Update notification (GitHub Releases, once per launch)
-    UpdateInfo pendingUpdate;
+    std::unique_ptr<UpdateNotificationComponent> updateNotification;
     void scheduleUpdateCheck();
     // Pantalla completa por modo kiosco: mismo camino para F11 y para el boton.
     void toggleFullScreenMode();

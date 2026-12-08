@@ -17,8 +17,13 @@ aparezca en los próximos inicios; si después querés volver a verlo, usá
 
 - En **Ajustes → Dispositivos** elegís la salida de audio (CoreAudio en macOS,
   WASAPI/Media Foundation en Windows, ALSA/JACK en Linux) y el buffer.
-- Auriculares: cada canal tiene su botón de preescucha (PFL) y su volumen de
-  auriculares en la mesa.
+- **Auriculares**: activá CUE/PFL en los canales que quieras preescuchar. En
+  **Ajustes → Sonido**, el balance CUE/MASTER permite combinar esa señal con el
+  master; el extremo MASTER no requiere activar CUE. Configurá salidas separadas
+  para master y auriculares (en DDJ-SB2, 1/2 y 3/4 respectivamente).
+- **DDJ-SB2**: desde **1.5.2**, la perilla **HEADPHONES MIX** controla el balance
+  CUE/MASTER sin mover el volumen PHONES de la app. **HEADPHONES LEVEL** regula
+  el volumen físico y no genera mensajes en el monitor MIDI; eso es normal.
 - **Seguir la placa de la controladora**: el toggle **"Seguir la salida de audio
   de la controladora conectada"** (Ajustes → Dispositivos, apagado por defecto)
   hace que al enchufar la controladora la salida pase a su propia placa de audio
@@ -32,8 +37,8 @@ aparezca en los próximos inicios; si después querés volver a verlo, usá
   al elegir un resultado salta a la pestaña correspondiente y resalta la
   opción unos segundos.
 - **Idioma**: español / inglés en **Ajustes → General**. El cambio se aplica
-  en caliente a toda la interfaz, incluidos los tooltips y el botón de
-  actualizar (ACTUALIZAR / UPDATE), sin reiniciar la app.
+  en caliente a toda la interfaz, incluidos los tooltips y el aviso de
+  actualización, sin reiniciar la app.
 
 ## Biblioteca
 
@@ -45,6 +50,10 @@ aparezca en los próximos inicios; si después querés volver a verlo, usá
   columna —**TÍTULO, ARTISTA, ÁLBUM, DURACIÓN, BPM, KEY, VALORACIÓN**— se ordena
   haciendo clic en el header: los textos se comparan en forma natural, BPM y
   duración van por número y KEY en orden Camelot.
+- Desde **1.5.2**, cuando termina el análisis de una bandeja, su BPM base se
+  refleja también en la biblioteca y en la cola Automix. Los cambios de pitch
+  no reemplazan el BPM original guardado; esta sincronización no modifica el
+  detector ni garantiza que el tempo estimado sea musicalmente correcto.
 - **Valoración**: columna de 5 estrellas. Clic sobre la estrella N puntúa la
   pista con N (0–5) y se guarda por archivo; el clic derecho no puntúa, abre el
   menú de la fila.
@@ -229,6 +238,11 @@ USB, no solo en Mis Archivos):
   la UI no saltea; CUE es post-fader; tocar el plato con la pista sonando hace
   scratch y, **en pausa, el jog hace scrub sin reproducir** (girar mueve la
   posición y al soltar queda en pausa).
+- **MIX y LEDs de la DDJ-SB2 (1.5.2)**: MIX usa CC5 + CC37 como un único
+  control de 14 bits en el canal 7. MIDI Learn lo guarda como CC5 aunque el
+  monitor muestre primero CC37. El perfil migra la antigua pareja LEVEL/MIX
+  reconocida sin reiniciar todo el mapeo, y conserva asignaciones personalizadas.
+  Los LEDs CUE reciben el mensaje de apagado correcto al desactivar la preescucha.
 - **Importar preset de la comunidad Mixxx**: botón "Importar Mixxx" del modal
   MIDI. Si tu controladora conectada tiene preset oficial de Mixxx (Hercules,
   Pioneer DDJ, Numark, Reloop, Denon y más), la app lo descarga, lo traduce a
@@ -297,13 +311,27 @@ y los plugins de GStreamer. La **exportación MP3** usa LAME incluido, no `ffmpe
   activa con **Guardar descargas en disco** (activado por defecto).
 - En **Modo Ondas** el video no se muestra (solo el indicador del deck).
 
-## Actualizaciones automáticas
+## Actualizaciones
+
+Desde **1.5.2**, si al iniciar hay una versión superior a la que estás ejecutando,
+se muestra un aviso no bloqueante en la esquina inferior derecha. Reemplaza al
+botón ACTUALIZAR de la barra superior y no interrumpe la mezcla.
+
+- **Descargar** inicia la descarga y muestra el progreso. Si falla, el aviso
+  permite **Reintentar**; los archivos incompletos se eliminan.
+- **Recordar más tarde**, la **X** o **Escape** con el aviso enfocado lo ocultan
+  durante esa sesión. Al volver a abrir la app se comprueba de nuevo.
+- Cerrar el aviso no cancela una descarga en curso. No se permiten dos descargas
+  de actualización simultáneas, aunque se inicien desde controles distintos.
+- El aviso cambia entre español e inglés junto con el idioma de la app. Si no
+  hay una versión nueva o la consulta falla, no aparece.
 
 La app detecta cómo fue instalada y gestiona las actualizaciones según el canal:
 
-- **macOS (DMG / .app)**: en **Ajustes → Versión** apretás "Buscar actualizaciones"
-  (motor Sparkle). La versión nueva se descarga y se instala al cerrar la app
-  ("Install on Quit"); al volver a abrirla ya estás actualizado.
+- **macOS (DMG / .app)**: el aviso descarga y abre el paquete nuevo para que
+  reemplaces la app. **Ajustes → Versión → Buscar actualizaciones** conserva la
+  integración manual con Sparkle, pero su firma y feed siguen pendientes en los
+  releases actuales: no se garantiza instalación automática por esa vía.
 - **Windows (Setup.exe)**: la descarga se completa en segundo plano y se instala
   automáticamente al reiniciar la app ("Se instalará cuando la aplicación se
   reinicie").

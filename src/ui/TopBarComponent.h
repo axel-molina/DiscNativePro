@@ -22,7 +22,6 @@ public:
     void setFxActive(bool active);
     void setSmpActive(bool active);
     void setWavesActive(bool active);
-    void setUpdateAvailable(bool available);
 
     std::function<void()> onRecClicked;
     std::function<void()> onFxClicked;
@@ -30,7 +29,6 @@ public:
     std::function<void()> onWavesClicked;
     std::function<void()> onSettingsClicked;
     std::function<void()> onFullscreenClicked;
-    std::function<void()> onUpdateClicked;
 
 private:
     void updateClock();
@@ -51,7 +49,6 @@ private:
     juce::Label ramLabel;
     juce::Label clockLabel;
     DjButton layoutBadge;
-    DjButton updateButton;
     DjButton settingsButton;
     DjButton fullscreenButton;
 

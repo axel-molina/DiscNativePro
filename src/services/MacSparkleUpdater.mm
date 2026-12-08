@@ -24,13 +24,18 @@ SPUStandardUpdaterController* sharedController = nil;
     return [NSURL URLWithString:kAppcastUrl];
 }
 
-// Los updates automáticos (programados) también muestran la alerta estándar
-// con "Install on Quit" — no se instala nada sin intervención del driver.
-- (BOOL)updater:(SPUUpdater*)updater mayPerformAutomaticUpdateCheck:(NSError* __autoreleasing*)error
+// El aviso de inicio pertenece a la ventana principal; Sparkle queda para consultas manuales.
+- (BOOL)updater:(SPUUpdater*)updater mayPerformUpdateCheck:(SPUUpdateCheck)updateCheck error:(NSError* __autoreleasing*)error
 {
     (void) updater;
     (void) error;
-    return YES;
+    return updateCheck == SPUUpdateCheckUpdates;
+}
+
+- (BOOL)updaterShouldPromptForPermissionToCheckForUpdates:(SPUUpdater*)updater
+{
+    (void) updater;
+    return NO;
 }
 
 @end

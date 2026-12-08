@@ -39,6 +39,7 @@
 - **Biblioteca y Gestión de Archivos**:
   - Árbol jerárquico de carpetas con navegación de subdirectorios del sistema de archivos.
   - Soporte de metadatos, duración, BPM y tonalidad musical en notación Camelot.
+  - Desde **v1.5.2**, al terminar el análisis de una bandeja, el BPM base se actualiza también en la biblioteca y en la cola Automix, sin guardar los cambios de pitch como BPM original.
   - Editor de BPM / beat grid por clic derecho, con audición por preview sin necesidad de cargar la pista a una bandeja.
   - Ordenamiento por cualquier columna (texto natural, BPM/duración numéricos, KEY en Camelot) y **valoración por estrellas** (0–5) guardada por archivo.
   - **Biblioteca USB**: árbol jerárquico de discos y carpetas, sidebar arrastrable y persistido, orden por columnas y navegación/carga completa desde la controladora.
@@ -52,7 +53,7 @@
   - Detección de conflictos de mapeo con contador ⚠ y diálogo Reemplazar / Cancelar al aprender.
   - Importación de presets de la comunidad Mixxx y mappings de VirtualDJ.
   - Acciones para el sampler (alternar panel y 8 pads), navegación de biblioteca (local, YouTube y USB) y categoría **Stems** con los 10 ON/OFF aprendibles.
-  - **Pioneer DDJ-SB2**: crossfader de 14 bits (CC31+CC63) sin saltos en la UI, CUE post-fader y scrub con el jog sin que la pista arranque.
+  - **Pioneer DDJ-SB2**: crossfader de 14 bits (CC31+CC63) sin saltos en la UI, CUE post-fader y scrub con el jog sin que la pista arranque. Desde **v1.5.2**, HEADPHONES MIX se interpreta como un solo control de 14 bits (CC5+CC37) para mezclar CUE/MASTER, sin alterar PHONES; LEVEL es volumen de hardware. Corregido el mensaje de apagado de los LEDs CUE y la restauración de mappings personalizados.
   - Medidor de uso de memoria RAM en tiempo real en la barra superior.
   - Selector de dispositivos de audio y configuración de frecuencias de muestreo / tamaño de búfer.
 
@@ -63,9 +64,11 @@
   - Marquesina para títulos y artistas largos en los decks.
   - Opcional: la salida de audio **sigue a la controladora conectada** (toma su placa al enchufarla y vuelve al dispositivo anterior al desconectarla).
 
-- **Actualizaciones Automáticas**:
-  - Auto-update "instalar al reiniciar" según canal de instalación: Sparkle en macOS, staging + instalador silencioso al reiniciar en Windows (Setup.exe) y auto-reemplazo con backup en Linux portable.
-  - En Microsoft Store y .deb el updater interno queda deshabilitado (delega en la Store / apt).
+- **Actualizaciones**:
+  - Desde **v1.5.2**, aviso no bloqueante en la esquina inferior derecha solo si existe una versión superior a la ejecutada, en lugar del botón ACTUALIZAR de la barra. Permite **Descargar**, **Recordar más tarde** o cerrar; incluye progreso y reintento, en español e inglés.
+  - La descarga rechaza operaciones simultáneas y comprueba HTTP, errores de transferencia/escritura y tamaño antes de usar el instalador; elimina archivos incompletos.
+  - Windows (Setup.exe) prepara el instalador para el reinicio; Linux portable mantiene el auto-reemplazo con backup. En macOS, el aviso descarga/abre el paquete; la integración manual con Sparkle depende de firma y feed configurados, todavía pendientes en los releases actuales.
+  - Microsoft Store y .deb quedan fuera del aviso y del updater interno; se actualizan por su canal de distribución.
 
 ---
 

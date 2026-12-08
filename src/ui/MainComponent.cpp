@@ -12,6 +12,214 @@
 #include <algorithm>
 #include <cmath>
 #include "UiPalette.h"
+#include "UiTypeScale.h"
+#include "AppFonts.h"
+
+class UpdateNotificationComponent final : public juce::Component,
+                                          private LanguageManager::Listener
+{
+public:
+    UpdateNotificationComponent()
+    {
+        setVisible(false);
+        setInterceptsMouseClicks(true, true);
+        setMouseClickGrabsKeyboardFocus(false);
+        titleLabel.setFont(juce::Font(juce::FontOptions(AppFonts::sansBold()).withHeight(UiType::heading)));
+        versionLabel.setFont(juce::Font(juce::FontOptions(AppFonts::sansRegular()).withHeight(UiType::body)));
+        statusLabel.setFont(juce::Font(juce::FontOptions(AppFonts::sansRegular()).withHeight(UiType::caption)));
+        for (auto* label : { &titleLabel, &versionLabel, &statusLabel })
+        {
+            label->setBorderSize(juce::BorderSize<int>(0));
+            label->setColour(juce::Label::textColourId, juce::Colour::fromRGB(200, 205, 215));
+            addAndMakeVisible(*label);
+        }
+        titleLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+        statusLabel.setColour(juce::Label::textColourId, UiPalette::accentBright);
+
+        for (auto* button : { &downloadButton, &laterButton, &closeButton })
+        {
+            button->setCornerRadius(6.0f);
+            button->setFontSize(UiType::caption);
+            button->setWantsKeyboardFocus(true);
+            button->setCustomColours(juce::Colour::fromRGB(24, 26, 34),
+                                     juce::Colour::fromRGB(200, 205, 215),
+                                     UiPalette::accentBright,
+                                     juce::Colour::fromRGB(24, 26, 34));
+            addAndMakeVisible(*button);
+        }
+        downloadButton.setCustomColours(UiPalette::accentDim, juce::Colours::white,
+                                        UiPalette::accentBright, UiPalette::accentDim);
+        closeButton.setText(juce::String::fromUTF8("×"));
+        closeButton.setFontSize(20.0f);
+        downloadButton.setExplicitFocusOrder(1);
+        laterButton.setExplicitFocusOrder(2);
+        closeButton.setExplicitFocusOrder(3);
+        downloadButton.onClick = [this] { startDownload(); };
+        laterButton.onClick = [this] { dismiss(); };
+        closeButton.onClick = [this] { dismiss(); };
+        LanguageManager::getInstance().addListener(this);
+        languageChanged();
+    }
+
+    ~UpdateNotificationComponent() override
+    {
+        LanguageManager::getInstance().removeListener(this);
+    }
+
+    void presentUpdate(const UpdateInfo& info)
+    {
+        if (dismissed || downloading)
+            return;
+
+        const bool newer = info.latestVersion.isNotEmpty()
+            && UpdateService::isNewerVersion(info.latestVersion, UpdateService::getCurrentVersion());
+        setVisible(newer);
+        if (!newer)
+            return;
+
+        release = info;
+        downloadFailed = false;
+        languageChanged();
+        toFront(false);
+    }
+
+    void clearAvailability()
+    {
+        if (!downloading)
+            setVisible(false);
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        auto bounds = getLocalBounds().toFloat().reduced(0.5f);
+        g.setColour(juce::Colour::fromRGB(24, 26, 34));
+        g.fillRoundedRectangle(bounds, 10.0f);
+        g.setColour(UiPalette::accent.withAlpha(0.55f));
+        g.drawRoundedRectangle(bounds, 10.0f, 1.0f);
+    }
+
+    void resized() override
+    {
+        titleLabel.setBounds(18, 16, getWidth() - 64, 20);
+        closeButton.setBounds(getWidth() - 40, 10, 30, 30);
+        versionLabel.setBounds(18, 42, getWidth() - 36, 20);
+        statusLabel.setBounds(18, 66, getWidth() - 36, 24);
+        auto actions = getLocalBounds().reduced(16).removeFromBottom(32);
+        downloadButton.setBounds(actions.removeFromLeft(104));
+        actions.removeFromLeft(8);
+        laterButton.setBounds(actions);
+    }
+
+    bool keyPressed(const juce::KeyPress& key) override
+    {
+        if (key != juce::KeyPress::escapeKey)
+            return false;
+        dismiss();
+        return true;
+    }
+
+private:
+    class ActionButton final : public DjButton
+    {
+        void paintButton(juce::Graphics& g, bool highlighted, bool down) override
+        {
+            DjButton::paintButton(g, highlighted, down);
+            if (hasKeyboardFocus(false))
+            {
+                g.setColour(UiPalette::accentBright);
+                g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(2.0f), 5.0f, 1.5f);
+            }
+        }
+    };
+
+    void dismiss()
+    {
+        dismissed = true;
+        setVisible(false);
+    }
+
+    void languageChanged() override
+    {
+        const auto title = LanguageManager::trUtf8("Nueva versión disponible", "New version available");
+        titleLabel.setText(title, juce::dontSendNotification);
+        setTitle(title);
+        versionLabel.setText("DiscNativePro " + release.latestVersion, juce::dontSendNotification);
+        const auto download = downloadFailed ? LanguageManager::trUtf8("Reintentar", "Retry")
+                                             : LanguageManager::trUtf8("Descargar", "Download");
+        const auto later = LanguageManager::trUtf8("Recordar más tarde", "Remind me later");
+        downloadButton.setText(download);
+        downloadButton.setTitle(download);
+        laterButton.setText(later);
+        laterButton.setTitle(later);
+        closeButton.setTitle(LanguageManager::trUtf8("Cerrar y recordar más tarde", "Close and remind me later"));
+        closeButton.setTooltip(closeButton.getTitle());
+        const bool hasLink = release.downloadUrl.isNotEmpty() || release.pageUrl.isNotEmpty();
+        downloadButton.setEnabled(!downloading && hasLink);
+        juce::String status;
+        if (downloading)
+        {
+            status = LanguageManager::trUtf8("Descargando…", "Downloading…");
+            if (progress >= 0.0f)
+                status += " " + juce::String(juce::roundToInt(progress * 100.0f)) + "%";
+        }
+        else if (downloadFailed)
+            status = LanguageManager::trUtf8("No se pudo descargar. Podés reintentar.", "Download failed. Please try again.");
+        else if (!hasLink)
+            status = LanguageManager::trUtf8("Descarga no disponible.", "Download unavailable.");
+        statusLabel.setText(status, juce::dontSendNotification);
+    }
+
+    void startDownload()
+    {
+        if (downloading || dismissed || !downloadButton.isEnabled())
+            return;
+        downloading = true;
+        downloadFailed = false;
+        progress = -1.0f;
+        statusLabel.setTooltip({});
+        languageChanged();
+        juce::Component::SafePointer<UpdateNotificationComponent> safeThis(this);
+        UpdateService::downloadAndOpenReleaseAsset(
+            release.downloadUrl.isNotEmpty() ? release.downloadUrl : release.pageUrl,
+            release.assetName,
+            [safeThis](float value, const juce::String&)
+            {
+                if (safeThis == nullptr)
+                    return;
+                safeThis->progress = value;
+                safeThis->languageChanged();
+            },
+            [safeThis](bool success, const juce::String& error, const juce::File& file)
+            {
+#if JUCE_WINDOWS
+                if (success && file != juce::File()
+                    && UpdateService::getInstallContext() == InstallContext::Kind::WinSetup)
+                    UpdateService::setPendingInstallOnQuit(file.getFullPathName());
+#else
+                juce::ignoreUnused(file);
+#endif
+                if (safeThis == nullptr)
+                    return;
+                safeThis->downloading = false;
+                if (success)
+                {
+                    safeThis->dismiss();
+                    return;
+                }
+                safeThis->downloadFailed = true;
+                safeThis->statusLabel.setTooltip(error);
+                safeThis->languageChanged();
+            });
+    }
+
+    juce::Label titleLabel, versionLabel, statusLabel;
+    ActionButton downloadButton, laterButton, closeButton;
+    UpdateInfo release;
+    bool dismissed { false };
+    bool downloading { false };
+    bool downloadFailed { false };
+    float progress { -1.0f };
+};
 
 namespace
 {
@@ -109,11 +317,6 @@ MainComponent::MainComponent()
     // Preferences modal
     topBar.onSettingsClicked = [this]() {
         openSettings(0);
-    };
-
-    // Update badge: abre directamente la pestaña de Versión en Preferencias / Ajustes
-    topBar.onUpdateClicked = [this]() {
-        openSettings(9);
     };
 
     addChildComponent(fxPanel);
@@ -286,6 +489,8 @@ MainComponent::MainComponent()
     };
 
     addAndMakeVisible(library);
+    updateNotification = std::make_unique<UpdateNotificationComponent>();
+    addChildComponent(*updateNotification);
 
     setWantsKeyboardFocus(true);
     startTimerHz(30); // 30Hz for smooth crossfader and video mixing
@@ -636,6 +841,11 @@ void MainComponent::resized()
     area.removeFromLeft(6);
 
     deck2.setBounds(area);
+
+    auto notificationArea = getLocalBounds().reduced(16);
+    const int notificationWidth = juce::jmin(340, notificationArea.getWidth());
+    updateNotification->setBounds(notificationArea.getRight() - notificationWidth,
+                                  notificationArea.getBottom() - 150, notificationWidth, 150);
 }
 
 void MainComponent::toggleSamplerPanel()
@@ -1148,8 +1358,10 @@ void MainComponent::openSettings(int targetTab)
         library.scanDownloadsFolder();
     };
 
-    modal->onUpdateAvailabilityChanged = [this](bool available) {
-        topBar.setUpdateAvailable(available);
+    juce::Component::SafePointer<MainComponent> safeThis(this);
+    modal->onUpdateAvailabilityChanged = [safeThis](bool available) {
+        if (safeThis != nullptr && !available)
+            safeThis->updateNotification->clearAvailability();
     };
 
     // P36: el aviso de bienvenida se puede reabrir desde Preferencias > General.
@@ -1230,27 +1442,17 @@ void MainComponent::openGridEditorWindow(DeckPlayer& deck, int deckNumber,
 
 void MainComponent::scheduleUpdateCheck()
 {
-    // P30: macOS lo lleva Sparkle con su chequeo programado propio; en Store
-    // y .deb el updater interno está deshabilitado. El chequeo JUCE solo
-    // aplica a los contextos con updater propio (Setup Windows / portable
-    // Linux).
-    const auto ctx = UpdateService::getInstallContext();
-    if (ctx != InstallContext::Kind::WinSetup && ctx != InstallContext::Kind::LinuxPortable)
+    if (!UpdateService::isInternalUpdaterActive())
         return;
 
-    // ponytail: diferido 3s para no competir con el arranque del motor de audio;
-    // un solo chequeo por lanzamiento (la API anónima permite 60 req/h).
-    // Solo enciende el badge: el diálogo nace del clic (orden de ventanas sano,
-    // imposible que quede escondido detrás como fantasma).
+    // Diferido para no competir con el arranque del motor de audio.
     juce::Component::SafePointer<MainComponent> safeThis(this);
     juce::Timer::callAfterDelay(3000, [safeThis]() {
         if (safeThis == nullptr)
             return;
         UpdateService::checkForUpdatesAsync([safeThis](const UpdateInfo& info) {
-            if (safeThis == nullptr || !info.available)
-                return;
-            safeThis->pendingUpdate = info;
-            safeThis->topBar.setUpdateAvailable(true);
+            if (safeThis != nullptr)
+                safeThis->updateNotification->presentUpdate(info);
         });
     });
 }

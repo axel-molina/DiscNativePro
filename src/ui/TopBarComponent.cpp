@@ -110,18 +110,6 @@ TopBarComponent::TopBarComponent()
     fullscreenButton.onClick = [this]() { if (onFullscreenClicked) onFullscreenClicked(); };
     addAndMakeVisible(fullscreenButton);
 
-    updateButton.setIcon(LucideIcons::IconType::ChevronDown, 12.0f);
-    updateButton.setText(LanguageManager::trUtf8("ACTUALIZAR", "UPDATE"));
-    updateButton.setFontSize(10.5f);
-    updateButton.setCornerRadius(6.0f);
-    updateButton.setCustomColours(juce::Colour::fromRGB(245, 158, 11),
-                                 juce::Colours::black,
-                                 juce::Colours::black,
-                                 juce::Colour::fromRGB(251, 191, 36));
-    updateButton.onClick = [this]() { if (onUpdateClicked) onUpdateClicked(); };
-    updateButton.setVisible(false);
-    addAndMakeVisible(updateButton);
-
     LanguageManager::getInstance().addListener(this);
     refreshLanguage();
 
@@ -148,14 +136,6 @@ void TopBarComponent::refreshLanguage()
     fxButton.setTooltip(LanguageManager::trUtf8("Panel de Efectos (FX)", "Effects Panel (FX)"));
     layoutBadge.setText(LanguageManager::trUtf8(isWavesActive ? "Modo Ondas" : "2 Bandejas",
                                                   isWavesActive ? "Waves Mode" : "2 Decks"));
-    updateButton.setText(LanguageManager::trUtf8("ACTUALIZAR", "UPDATE"));
-    updateButton.setTooltip(LanguageManager::trUtf8("Nueva versión disponible — clic para ver", "New version available — click to view"));
-}
-
-void TopBarComponent::setUpdateAvailable(bool available)
-{
-    updateButton.setVisible(available);
-    resized();
 }
 
 void TopBarComponent::setFxActive(bool active)
@@ -330,7 +310,7 @@ void TopBarComponent::resized()
     smpButton.setBounds(area.removeFromLeft(58).reduced(0, 2));
 
     // P48: el badge/selector de distribución va en el cluster izquierdo para no
-    // sobrecargar el lado derecho (donde quedan RAM/reloj/update/settings/full).
+    // sobrecargar el lado derecho (donde quedan RAM/reloj/settings/full).
     area.removeFromLeft(6);
     layoutBadge.setBounds(area.removeFromLeft(95).reduced(0, 3));
 
@@ -339,18 +319,12 @@ void TopBarComponent::resized()
     area.removeFromRight(4);
     settingsButton.setBounds(area.removeFromRight(32).reduced(0, 2));
     area.removeFromRight(6);
-    if (updateButton.isVisible())
-    {
-        updateButton.setBounds(area.removeFromRight(112).reduced(0, 2));
-        area.removeFromRight(6);
-    }
     clockLabel.setBounds(area.removeFromRight(80).reduced(0, 3));
     area.removeFromRight(6);
     ramLabel.setBounds(area.removeFromRight(95).reduced(0, 3));
 
     // Centro el conjunto [logo Disc + texto] como una sola unidad, para que
-    // el logo no quede pegado a la «D» de DiscNativePro. El centro no depende
-    // de los clusters (UPDATE aparece/desaparece y movía el título).
+    // el logo no quede pegado a la «D» de DiscNativePro.
     juce::Font brandFont(juce::FontOptions(15.0f, juce::Font::bold));
     constexpr float iconSize = 16.0f;
     constexpr float gap = 4.0f;

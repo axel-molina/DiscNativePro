@@ -1697,3 +1697,319 @@ Sin editar la web hasta que el usuario apruebe.
   instalador de ffmpeg se publica con esa limitación documentada.
 - Si el CI o un tester detecta una rotura, la salida es un 1.5.2 correctivo
   (las instalaciones ya descargadas no se arreglan solas).
+
+---
+
+# Aviso de nueva versión en la esquina inferior derecha (2026-12-07)
+
+```yaml
+request_feedback: true
+user_facing: true
+status: implemented_native_qa_pending
+```
+
+## Objetivo
+
+Reemplazar ACTUALIZAR de la barra superior por una tarjeta flotante pequeña,
+no bloqueante, dentro de la ventana principal de DiscNativePro (C++20/JUCE 8).
+Mostrarla solo después de comprobar al iniciar que existe una versión más nueva
+que la que está ejecutándose. Ajustes → Versión conserva sus controles y flujos.
+
+## Diagnóstico verificado
+
+- `TopBarComponent.cpp:122-123`: `setVisible(false)` se revierte inmediatamente
+  mediante `addAndMakeVisible`; el botón nace visible sin comprobar versiones.
+- `MainComponent.cpp:1231-1255`: el chequeo automático solo cubre Windows Setup
+  y Linux portable; solo enciende el botón ante una actualización, pero no lo
+  apaga cuando no hay actualización. macOS queda delegado a Sparkle.
+- `UpdateService.cpp:80-87,113-127`: ya existe la versión runtime y una comparación
+  numérica que no confunde 1.10 con 1.9 ni un sufijo local con una actualización.
+- `MainComponent.cpp:1151-1153`: la consulta de Ajustes actualiza el botón; explica
+  que desaparezca recién al abrir Versión y finalizar la comprobación manual.
+- `UpdateService.cpp:354-356`: `available` también respeta un tag omitido persistente.
+  El nuevo aviso no debe usar una omisión permanente para «Recordar más tarde».
+- Sparkle usa su propio aviso automático en macOS. La activación de claves/feed
+  no forma parte de este cambio; no depender del feed para mostrar la tarjeta.
+
+## Diseño y comportamiento propuestos
+
+- Tarjeta aproximada de 340 × 150 px, margen de 16 px al borde inferior/derecho;
+  ajustada al espacio de la ventana y a ambos idiomas, sin desplazar la biblioteca.
+- Fondo oscuro del tema, borde discreto y acento azul existente de UiPalette;
+  tipografía AppFonts/UiType y botones DjButton. Sin nuevas fuentes ni colores
+  de marca, animaciones llamativas, oscurecimiento global o bloqueo de la mezcla.
+- Contenido: «Nueva versión disponible», «DiscNativePro {versión}»; acciones de
+  texto «Descargar» (énfasis azul) y «Recordar más tarde», con X arriba a la derecha.
+- Oculta por defecto. Un único chequeo asíncrono al iniciar, diferido 3 s como hoy.
+  Mientras comprueba, si no hay red o si la versión es igual/inferior, no aparece.
+- «Recordar más tarde» y X hacen exactamente lo mismo: ocultar solo esta sesión.
+  Al reiniciar se consulta otra vez; no escribir skippedUpdateTag ni un “no mostrar”.
+- No reaparecer por callbacks tardíos ni al abrir/cerrar Ajustes después de diferir.
+  No tomar el foco al aparecer; controles accesibles por teclado al enfocarlos.
+- «Descargar» inicia la descarga existente directamente, sin abrir Ajustes.
+  Mostrar progreso en la tarjeta e impedir descargas duplicadas desde ella.
+  Si se cierra durante la descarga, esta continúa y no vuelve a abrir la tarjeta.
+- Tras descargar correctamente, ocultar el aviso de disponibilidad durante esta
+  sesión. Conservar la instalación actual: macOS abre el paquete; Windows Setup
+  y Linux portable usan la preparación para instalar al salir/reiniciar existente.
+  Descargar no significa que el proceso en ejecución ya tenga la versión nueva:
+  al siguiente inicio se compara la versión realmente ejecutada.
+- Ante error de descarga, mantener un mensaje legible y permitir reintentar o
+  posponer. Si solo se abrió una página de releases, no afirmar que se instaló.
+- Microsoft Store y .deb mantienen sus canales gestionados: sin ofrecerles un
+  instalador interno ni cambiar su comportamiento en Ajustes.
+
+## Cambios por componente
+
+### [MODIFY] `src/ui/TopBarComponent.h` y `.cpp`
+- Eliminar updateButton, setUpdateAvailable, onUpdateClicked y su espacio de layout;
+  conservar el resto de la barra sin cambios de proporciones innecesarios.
+
+### [MODIFY] `src/ui/MainComponent.h` y `.cpp`
+- Añadir componente de aviso definido en el .cpp y poseído por MainComponent;
+  estados en memoria para visibilidad, posposición y descarga. Sin archivos nuevos.
+- Colocarlo desde resized() sobre la esquina inferior derecha, sin modal nativo
+  separado y sin robar foco; respetar ventanas de Ajustes/bienvenida ya abiertas.
+- Extender el chequeo de inicio a macOS con UpdateService existente. Resolver cada
+  respuesta tanto positiva como negativa y comprobar latestVersion contra la
+  versión runtime; no basar el aviso en un flag persistido de disponibilidad.
+- Para este aviso, usar la comparación explícita aun si un skippedUpdateTag
+  heredado coincide. No borrar preferencias ni cambiar la semántica de Ajustes.
+- Sustituir la conexión al botón desde Ajustes: una respuesta negativa limpia el
+  aviso; una positiva no invalida una posposición ni crea avisos sin metadatos.
+- Reutilizar downloadAndOpenReleaseAsset; preservar el marcado Windows de
+  instalación al salir y el flujo Linux ya presente. Callbacks con SafePointer,
+  sin trabajo de red en el hilo de mensajes ni acceso de workers a traducciones.
+
+### [MODIFY] `src/services/MacSparkleUpdater.mm`
+- Evitar los avisos programados automáticos de Sparkle para no duplicar la nueva
+  tarjeta ni contradecir «Recordar más tarde» durante la sesión. Mantener intacta
+  la búsqueda manual desde Ajustes, el arranque y el mecanismo de instalación.
+- No modificar claves, feed, firma, permisos, CI ni configuración externa.
+
+### [MODIFY] `src/services/UpdateService.cpp` — corrección detectada en revisión
+- La tarjeta introduce un segundo punto de descarga junto a Ajustes: impedir
+  operaciones simultáneas sobre el mismo archivo/staging mediante exclusión atómica.
+- Comprobar HTTP, escritura/flush, errores del stream y longitud anunciada antes
+  de informar éxito; eliminar descargas parciales. Evita ocultar el aviso o preparar
+  instalación de archivos truncados. Sin cambios en los controles de Ajustes.
+
+### [MODIFY] `walkthrough.md` al ejecutar
+- Registrar las verificaciones reales y pendientes sin sobrescribir la entrada
+  ajena que ya tiene cambios locales. Sin bump, commit, push, release o web.
+
+## Verificación
+
+1. Pruebas con datos controlados de versión: mayor/igual/inferior, v/V, sufijos,
+   1.9 frente a 1.10, ausencia de resultados, error de red y tag omitido heredado.
+2. Aviso invisible antes del resultado; versión nueva lo muestra; igual/menor no.
+   X y Recordar más tarde lo ocultan hasta el siguiente inicio comprobado.
+3. Descargar/progreso/éxito/error/reintento; doble clic; cerrar aviso o app con
+   callback pendiente; no anunciar instalación por mera descarga; abrir de nuevo
+   la versión actualizada nunca muestra la tarjeta para ese mismo release.
+4. Verificar visualmente la tarjeta ES/EN, ancho mínimo y pantalla completa;
+   interacción sin bloquear decks ni atajos, coexistencia con Ajustes/bienvenida.
+   Usar un harness/fixture de actualización sin publicar releases ni instalar
+   paquetes de prueba sobre la app real. Si falta acceso a GUI, declararlo.
+5. Regresión de Ajustes → Versión: mismas acciones y comportamiento, sin editar
+   SettingsModalComponent. Comprobar ausencia del botón antiguo en la barra.
+6. Compilar `cmake --build build --config Release -j 2`, revisar errores/warnings,
+   relanzar inmediatamente el bundle Release y confirmar el proceso. Documentar
+   el warning preexistente de ONNX si persiste. Windows/Linux requieren sus entornos.
+
+## Aprobación
+
+Aprobado explícitamente por el usuario mediante «procede». Implementado y
+compilado en macOS; pruebas locales y capturas offscreen realizadas. QA nativa
+interactiva y ejecución Windows/Linux pendientes; resultados en walkthrough.md.
+
+---
+
+# Headphone Mix DDJ-SB2 — decodificar un único control de 14 bits (2026-12-07)
+
+```yaml
+request_feedback: true
+user_facing: true
+status: implemented_offline_verified
+```
+
+## Objetivo y evidencia
+
+Corregir en C++20/JUCE el control MIDI de la mezcla CUE/MASTER sin cambiar el
+volumen de auriculares ni la salida del público. El knob físico LEVEL regula
+la tarjeta de sonido de la DDJ-SB2; no es el CC5 que le asigna el código actual.
+
+- El mapeo público de Mixxx `Pioneer-DDJ-SB2.midi.xml:1559-1577` asigna ambos
+  mensajes de canal 7 a `headMix`: CC5 (0x05) MSB y CC37 (0x25) LSB.
+  Fuente: https://github.com/mixxxdj/mixxx/blob/main/res/controllers/Pioneer-DDJ-SB2.midi.xml
+- `MidiMapping.cpp:156-158` y `MidiManager.cpp:1083-1088` los interpretan como
+  dos perillas independientes, volumen y mezcla. CC37 aislado no representa
+  la posición completa. El monitor muestra cada mensaje y puede acabar en CC37.
+- `CenterColumnComponent.cpp:128-130` refleja `phonesVolume`; el movimiento de
+  PHONES que describe el usuario es consistente con el CC5 mal interpretado.
+- El mapeo local leído ahora tiene MIX en CC5 y volumen sin asignar, diferente
+  de la lectura anterior. No lo sobrescribimos: CC37 aún cae en el fallback
+  incorrecto. Cambiar solo ese JSON no resuelve la decodificación completa.
+- Captura de Dispositivos y sistema actual: DDJ-SB2, cuatro salidas, Master 1/2
+  y auriculares 3/4. Prueba previa de DjMixer: 8/8 casos de mezcla correctos.
+  El fallo MIDI está confirmado; la escucha física y el síntoma anterior con
+  el slider en pantalla requieren validación posterior, no se dan por resueltos.
+
+## Cambios propuestos
+
+### [MODIFY] `src/midi/MidiManager.h/.cpp`
+- Mantener MSB/LSB del MIX y combinar `(MSB << 7) | LSB`, normalizado a 0..1,
+  siguiendo el patrón existente del crossfader de 14 bits.
+- Corregir dispatch y fallback Pioneer para que ambos mensajes actualicen solo
+  `cueMix`, nunca `phonesVolume`; preservar MIDI Learn y asignaciones explícitas.
+- No interpretar CC37 aislado como mezcla de 7 bits ni reutilizar valores del
+  crossfader/tempo. Preservar los controles de volumen de otras familias.
+
+### [MODIFY] `src/midi/MidiMapping.cpp`
+- Defaults Pioneer: MIX en CC5, volumen físico sin asignación MIDI ficticia.
+- Corregir únicamente las asignaciones heredadas exactas del default erróneo
+  al cargar un perfil Pioneer; no resetear el resto del mapa ni reemplazar
+  asignaciones personalizadas. Conservar el mapa local ya corregido parcialmente.
+- Revisar Learn de este control para no terminar con su LSB como control separado.
+
+### [MODIFY] `walkthrough.md` después de implementar
+- Registrar cambios y comprobaciones, distinguiendo pruebas digitales y escucha.
+- No cambiar DjMixer, ruteo de audio, semántica post-fader de CUE, diseño de UI,
+  versión, release, web ni el trabajo concurrente de actualizaciones.
+
+## Verificación
+
+1. Inyectar pares MIDI reales de canal 7: extremos, centro y barrido; comprobar
+   mezcla 0..1 sin saltos grandes, volumen PHONES constante y Master sin cambios.
+2. Cubrir defaults nuevos, mapa antiguo, mapa local MIX=CC5/LEVEL=none, fallback,
+   Learn y mapas personalizados; regresión de volumen Denon/genérico y crossfader.
+3. Repetir pruebas de audio con fuentes distintas, CUE apagados/uno/ambos y
+   mezcla CUE/centro/MASTER; el extremo MASTER debe oírse sin seleccionar CUE.
+4. Compilar `cmake --build build`, revisar errores/warnings, relanzar el bundle
+   Release generado y verificar el proceso; no abrir el Debug antiguo.
+5. Validar con DDJ-SB2: LEVEL regula volumen sin MIDI; MIX mezcla las fuentes y
+   no mueve PHONES; contrastar el slider de Ajustes y confirmar escucha real.
+
+## Aprobación
+
+Autorizado explícitamente por el usuario mediante «procede». Implementado,
+compilado y relanzado; 37 grupos de regresiones aisladas aprobados, 0 fallos.
+Resultados y límites de la comprobación física en walkthrough.md. No incluye
+publicación ni cambios ajenos a auriculares.
+
+---
+
+# LED de CUE que permanece encendido en DDJ-SB2 (2026-12-07)
+
+```yaml
+request_feedback: true
+user_facing: true
+status: implemented_offline_verified
+```
+
+## Diagnóstico y objetivo
+
+El proveedor de estado consulta correctamente `ChannelStrip::isCue()` para cada
+bandeja. El apagado en `MidiManager::updateLeds` envía NoteOff (0x80/0x81), pero
+el mapeo DDJ-SB2 usa NoteOn (0x90/0x91) con velocidad 0 para apagar el LED y 127
+para encenderlo; nota 0x54. Corregir el mensaje sin modificar la preescucha.
+Referencia contrastada: `Pioneer-DDJ-SB2-scripts.js:806-826` del repo Mixxx.
+
+## Cambios propuestos
+
+- [MODIFY] `src/midi/MidiManager.cpp`: en el apagado de `mixer_cue_d1/d2` del
+  perfil Pioneer, enviar NoteOn con velocidad 0. Mantener canal/nota del binding,
+  deduplicación, reenvío al reconectar y comportamiento de otros perfiles/LEDs.
+- [MODIFY] `walkthrough.md`: registrar pruebas digitales y validación física.
+
+## Verificación
+
+1. Capturar mensajes CUE ON/OFF de ambas bandejas: 90/91 54 7F y 90/91 54 00.
+2. Confirmar estado inicial apagado, cambios desde MIDI y UI, ausencia de envíos
+   repetidos sin cambio y reenvío al reconectar. No alterar los estados de audio.
+3. Compilar, relanzar y verificar proceso; comprobar el apagado real en DDJ-SB2.
+
+## Aprobación
+
+Autorizado explícitamente por el usuario mediante «apruebo la correccion del led».
+Implementado, compilado y relanzado; 42 grupos de regresiones aisladas aprobados,
+0 fallos (37 de MIX y 5 de LED). El apagado físico queda pendiente de comprobar
+con la DDJ-SB2. Resultados y límites documentados en walkthrough.md.
+
+---
+
+# Release 1.5.2 — integrar todos los cambios y publicar (2026-12-08)
+
+```yaml
+request_feedback: true
+user_facing: true
+status: approved_in_progress
+```
+
+## Objetivo y alcance
+
+Publicar la siguiente versión de mantenimiento de DiscNativePro C++20/JUCE 8.
+El usuario solicitó subir todos los cambios de la rama, pushear a main y crear
+un nuevo release. Último release remoto verificado: v1.5.1, con siete assets y
+CI satisfactorio. La rama axel-molina/hotfix-long-track-freeze, main y origin/main
+parten de ff009ac; los cambios nuevos todavía están sin commit.
+
+Incluir íntegramente el trabajo de todos los agentes: MIX DDJ-SB2 de 14 bits,
+apagado LED CUE, conservación/migración de mappings, notificación de BPM tardío
+a biblioteca y Automix, tarjeta de actualización no bloqueante, retirada del
+botón superior obsoleto y validaciones de descarga/concurrencia del updater.
+No presentar como resuelto el incidente de pistas largas: este lote no cambia
+su motor de reproducción ni la precisión musical del detector de BPM.
+
+## Cambios y publicación propuestos
+
+- [MODIFY] `CMakeLists.txt`: versión del proyecto 1.5.2 y referencia local
+  asociada, sin cambiar dependencias ni configuración de CI.
+- [MODIFY] `docs/manual_usuario.md` y `README.md`: sincronizar auriculares DDJ-SB2,
+  LEDs, BPM de biblioteca y flujo real del nuevo aviso de actualización.
+  Mantener claras las limitaciones de Sparkle; no generar claves ni secrets.
+- [INCLUDE] Los diez archivos de código modificados actualmente y toda la
+  documentación de seguimiento existente, sin seleccionar por autor.
+- [MODIFY] `walkthrough.md`: registrar pruebas, commits, tag, CI y assets reales.
+- Crear commits nuevos, publicar la rama y avanzar main por fast-forward si
+  continúa siendo posible; refrescar referencias antes de integrar y no forzar
+  el remoto. No descartar trabajo concurrente ni usar stash global.
+- Crear y pushear el tag anotado v1.5.2 sobre el commit de main validado; el
+  workflow existente publica el release solo después de sus tres builds.
+  Añadir notas de versión concretas, sin crear antes un release público vacío.
+- No versionar `.commandcode/`, `.gitnexus/`, `build-release/` ni
+  `implementation_plan.md.local-backup`: son estado local, builds y backup;
+  conservarlos en disco. No cambiar permisos, claves ni workflows.
+
+## Propuesta web — requiere aprobación expresa
+
+Después de que v1.5.2 tenga los siete assets publicados:
+
+- [MODIFY] `DiscNativeProWeb/src/lib/detectOS.ts` y `src/lib/useReleaseDownloads.ts`:
+  actualizar URLs fijas/fallback a v1.5.2 conservando la resolución dinámica.
+- [MODIFY] `DiscNativeProWeb/src/components/SpecsTicker.tsx`: sustituir
+  «IN-APP UPDATER: Auto-Update Silencioso» por «ACTUALIZACIONES: Aviso sin
+  Interrumpir tu Mezcla» y añadir «PREESCUCHA DDJ-SB2: MIX CUE / MASTER · LED CUE».
+  Sin rediseño ni nuevas promesas de instalación automática.
+- Compilar, previsualizar en navegador, verificar enlaces y publicar la web
+  mediante el procedimiento existente, solo si el usuario aprueba este alcance.
+
+## Verificación
+
+1. Releer estado/diff final, revisar ausencia de secretos y `git diff --check`.
+2. Verificar coherencia de versiones en fuentes, runtime y bundle; compilar con
+   `cmake --build build`, relanzar inmediatamente el bundle Release generado y
+   confirmar proceso. Registrar el warning ONNX preexistente si persiste.
+3. Ejecutar las regresiones aisladas disponibles tras el bump: MIX/LED (42 grupos),
+   BPM y updater; comprobar correspondencia con las fuentes finales. La interacción
+   nativa, LED físico y ejecución Windows/Linux no se dan por probadas por fixtures.
+4. Confirmar que rama, main y tag publicados contienen el lote completo. Vigilar
+   CI y verificar siete assets, tamaños y URLs de descarga antes de darlo por cerrado.
+5. Si se aprueba la web: probar versión/descargas con y sin respuesta de la API,
+   comprobar escritorio/móvil y contenido publicado tras el refresco de CDN.
+
+## Aprobación
+
+Aprobado explícitamente por el usuario mediante «apruebo», incluyendo el release
+v1.5.2, commit/push de todo el lote, integración en main y actualización/publicación
+de la web con el alcance descrito. Ejecución en curso.

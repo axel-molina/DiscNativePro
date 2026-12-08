@@ -75,6 +75,10 @@ private:
     int crossMsb { 64 };
     int crossLsb { 0 };
 
+    void applyPioneerHeadphoneMix(int cc, int val);
+    int headphoneMixMsb { 0 };
+    int headphoneMixLsb { 0 };
+
     // Jog Wheel handling & pitch bend decay
     void handleJogWheel(int deckIndex, int cc, int val);
     void timerCallback() override;

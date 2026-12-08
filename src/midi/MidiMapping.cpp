@@ -154,7 +154,6 @@ void MidiMappingManager::initialiseDefaultDefinitions()
     add("mixer_crossfader", "Crossfader", "Crossfader", MidiActionCategory::Mixer, -1, MidiMessageType::CC, 7, 31);
     add("mixer_master_vol", "Volumen Master", "Master Volume", MidiActionCategory::Mixer, -1, MidiMessageType::CC, 0, 14);
     add("mixer_phones_vol", "Volumen Auriculares", "Headphones Volume", MidiActionCategory::Mixer, -1, MidiMessageType::CC, 7, 5);
-    // P68: CC 37 del DDJ-SB2 controla el MIX CUE/MASTER de auriculares.
     add("mixer_phones_mix", "Mezcla Cue/Master Auriculares", "Headphones Cue/Master Mix", MidiActionCategory::Mixer, -1, MidiMessageType::CC, 7, 37);
     add("mixer_cue_d1", "Preescucha Auriculares (PFL 1)", "Headphone Cue (PFL 1)", MidiActionCategory::Mixer, 0, MidiMessageType::NoteOn, 1, 84);
     add("mixer_cue_d2", "Preescucha Auriculares (PFL 2)", "Headphone Cue (PFL 2)", MidiActionCategory::Mixer, 1, MidiMessageType::NoteOn, 2, 84);
@@ -325,7 +324,7 @@ bool MidiMappingManager::processLearningMessage(const juce::MidiMessage& msg)
     setBinding(targetId, newBinding);
 
     if (onLearningFinished)
-        onLearningFinished(targetId, newBinding);
+        onLearningFinished(targetId, findAction(targetId)->binding);
 
     saveToUserFile();
     return true;
@@ -336,6 +335,9 @@ void MidiMappingManager::setBinding(const juce::String& actionId, const MidiBind
     if (auto* a = findAction(actionId))
     {
         a->binding = binding;
+        if (profile == MidiControllerFamily::PioneerDDJ && actionId == "mixer_phones_mix"
+            && binding == MidiBinding { MidiMessageType::CC, 7, 37 })
+            a->binding.number = 5;
         if (onMappingChanged)
             onMappingChanged();
     }
@@ -366,6 +368,15 @@ void MidiMappingManager::resetToDefaults()
 // P34: default de una acción según la familia de controladora activa.
 MidiBinding MidiMappingManager::resolveDefaultBinding(MidiControllerFamily family, const juce::String& actionId) const
 {
+    if (family == MidiControllerFamily::PioneerDDJ)
+    {
+        // MIX sends CC5/CC37 as one 14-bit control; LEVEL is hardware-only.
+        if (actionId == "mixer_phones_vol")
+            return {};
+        if (actionId == "mixer_phones_mix")
+            return { MidiMessageType::CC, 7, 5 };
+    }
+
     if (family == MidiControllerFamily::DenonMC)
     {
         for (const auto& e : getDenonTable())
@@ -595,6 +606,9 @@ bool MidiMappingManager::fromVar(const juce::var& v)
     if (!mappingsVar.isArray())
         return false;
 
+    if (auto profileVar = obj->getProperty("profile"); profileVar.isString())
+        applyProfileDefaultsInternal(MidiControllerProfile::fromString(profileVar.toString()));
+
     auto* arr = mappingsVar.getArray();
     for (const auto& item : *arr)
     {
@@ -657,10 +671,16 @@ bool MidiMappingManager::fromVar(const juce::var& v)
         }
     }
 
-    if (auto profileVar = obj->getProperty("profile"); profileVar.isString())
+    if (profile == MidiControllerFamily::PioneerDDJ)
     {
-        const auto storedProfile = MidiControllerProfile::fromString(profileVar.toString());
-        applyProfileDefaultsInternal(storedProfile);
+        auto& mixBinding = findAction("mixer_phones_mix")->binding;
+        auto& volumeBinding = findAction("mixer_phones_vol")->binding;
+        if (mixBinding == MidiBinding { MidiMessageType::CC, 7, 37 })
+        {
+            mixBinding.number = 5;
+            if (volumeBinding == MidiBinding { MidiMessageType::CC, 7, 5 })
+                volumeBinding.clear();
+        }
     }
 
     if (onMappingChanged)

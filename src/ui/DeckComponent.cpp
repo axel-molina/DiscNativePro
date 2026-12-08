@@ -1858,9 +1858,7 @@ void DeckComponent::updateLabels()
             jogWheel.setTrackInfo(titleLabel.getText(), deck.getBpm(), accent);
         }
 
-        // El deck analiza por su cuenta y ese BPM es el que se ve y se usa, pero
-        // NO se guardaba: solo lo hacia el scanner de la biblioteca. Al reabrir
-        // la pista volvia el valor viejo (o 0). Se persiste una vez por carga.
+        // El análisis llega después de la carga; se publica el BPM base, no el ajustado por pitch.
         if (detectedBpm > 0.0 && std::abs (lastPersistedBpm - detectedBpm) > 0.01 && deck.isLoaded())
         {
             const auto fileNow = deck.getCurrentFile();
@@ -1869,6 +1867,8 @@ void DeckComponent::updateLabels()
                 lastPersistedBpm = detectedBpm;
                 LibraryCacheManager::getInstance().updateBpmAndKey (
                     fileNow, detectedBpm, deck.getTrackKey(), deck.getLengthInSeconds());
+                if (onFileLoaded)
+                    onFileLoaded(fileNow, detectedBpm);
             }
         }
     }

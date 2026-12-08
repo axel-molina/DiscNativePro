@@ -151,6 +151,16 @@ void MidiManager::applyPioneerCrossfader (int cc, int val)
     engine.setCrossfader (juce::jlimit(-1.0f, 1.0f, norm * 2.0f - 1.0f));
 }
 
+void MidiManager::applyPioneerHeadphoneMix(int cc, int val)
+{
+    if (cc == 5) headphoneMixMsb = val & 0x7f;
+    else if (cc == 37) headphoneMixLsb = val & 0x7f;
+    else return;
+
+    const int value = (headphoneMixMsb << 7) | headphoneMixLsb;
+    engine.getMixer().setCueMix(static_cast<float>(value) / 16383.0f);
+}
+
 void MidiManager::timerCallback()
 {
     for (int d = 0; d < 2; ++d)
@@ -261,6 +271,9 @@ void MidiManager::updateLeds()
             const int note = outBinding->number;
             if (state)
                 sendMidiMessage(juce::MidiMessage::noteOn(ch, note, (juce::uint8)127));
+            else if (activeProfile == MidiControllerFamily::PioneerDDJ
+                     && (actionId == "mixer_cue_d1" || actionId == "mixer_cue_d2"))
+                sendMidiMessage(juce::MidiMessage::noteOn(ch, note, (juce::uint8)0));
             else
                 sendMidiMessage(juce::MidiMessage::noteOff(ch, note));
         }
@@ -562,8 +575,16 @@ bool MidiManager::dispatchMappedAction(const MidiActionDefinition& def, const ju
     }
     else if (id == "mixer_phones_mix")
     {
-        // P68: 0 = solo CUE (PFL), 1 = solo MASTER. Antes el CC 37 caía en LEVEL.
-        if (message.isController()) { engine.getMixer().setCueMix(norm); return true; }
+        if (message.isController())
+        {
+            const int cc = message.getControllerNumber();
+            if (activeProfile == MidiControllerFamily::PioneerDDJ
+                && message.getChannel() == 7 && (cc == 5 || cc == 37))
+                applyPioneerHeadphoneMix(cc, val);
+            else
+                engine.getMixer().setCueMix(norm);
+            return true;
+        }
     }
     else if (id == "mixer_cue_d1")
     {
@@ -1078,12 +1099,29 @@ void MidiManager::handlePioneerMessage(const juce::MidiMessage& message, bool al
         // 4. Mixer / Master Channel (Pioneer DDJ-SB2 sends Filter and Headphones Mix on Channel 7)
         if (ch == 7)
         {
+            if (activeProfile == MidiControllerFamily::PioneerDDJ && (cc == 5 || cc == 37))
+            {
+                const MidiBinding nativeMix { MidiMessageType::CC, 7, 5 };
+                const auto& mixBinding = mappingManager.findAction("mixer_phones_mix")->binding;
+                if (mixBinding.isValid() && !MidiMappingManager::bindingsConflict(mixBinding, nativeMix))
+                    return;
+
+                // An explicitly reassigned MSB must not leave its LSB changing the mix.
+                for (const auto& action : mappingManager.getActions())
+                    if (action.id != "mixer_phones_mix"
+                        && MidiMappingManager::bindingsConflict(action.binding, nativeMix))
+                        return;
+
+                applyPioneerHeadphoneMix(cc, val);
+                return;
+            }
+
             switch (cc)
             {
-                case 5:  // DDJ-SB2 Headphones LEVEL (0.0 to 1.5)
+                case 5:
                     engine.getMixer().setPhonesVolume(norm * 1.5f);
                     return;
-                case 37: // P68: DDJ-SB2 Headphones MIX CUE/MASTER (0.0 a 1.0)
+                case 37:
                     engine.getMixer().setCueMix(norm);
                     return;
                 case 23: // Deck 1 Filter Knob (DDJ-SB2 MSB, -1.0 to +1.0)

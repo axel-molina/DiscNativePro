@@ -1,5 +1,6 @@
 #include "UpdateService.h"
 #include <juce_events/juce_events.h>
+#include <atomic>
 
 #if JUCE_LINUX
     #include <unistd.h> // getpid() para el script de auto-reemplazo
@@ -369,6 +370,21 @@ void UpdateService::downloadAndOpenReleaseAsset(
     std::function<void(float progress, const juce::String& statusText)> onProgress,
     std::function<void(bool success, const juce::String& errorMessage, const juce::File& file)> onComplete)
 {
+    static std::atomic<bool> downloadInProgress { false };
+    if (downloadInProgress.exchange(true))
+    {
+        if (onComplete)
+            juce::MessageManager::callAsync([onComplete]() {
+                onComplete(false, "Ya hay una descarga de actualización en curso.", {});
+            });
+        return;
+    }
+    onComplete = [callback = std::move(onComplete)](bool success, const juce::String& error, const juce::File& file) {
+        downloadInProgress.store(false);
+        if (callback)
+            callback(success, error, file);
+    };
+
     juce::Thread::launch([downloadUrl, assetName, onProgress, onComplete]() {
         if (downloadUrl.isEmpty())
         {
@@ -415,14 +431,16 @@ void UpdateService::downloadAndOpenReleaseAsset(
             targetFile.deleteFile();
 
         juce::URL url(downloadUrl);
+        int httpStatus = 0;
         std::unique_ptr<juce::InputStream> stream(url.createInputStream(
             juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
                 .withConnectionTimeoutMs(15000)
+                .withStatusCode(&httpStatus)
                 .withNumRedirectsToFollow(10)
                 .withExtraHeaders("User-Agent: DiscNativePro-Updater\r\n"
                                   "Accept: application/octet-stream\r\n")));
 
-        if (stream == nullptr)
+        if (stream == nullptr || httpStatus != 200)
         {
             if (onComplete)
                 juce::MessageManager::callAsync([onComplete]() {
@@ -445,14 +463,22 @@ void UpdateService::downloadAndOpenReleaseAsset(
         constexpr juce::int64 bufferSize = 64 * 1024;
         juce::HeapBlock<char> buffer((size_t)bufferSize);
         juce::int64 bytesWritten = 0;
+        bool transferFailed = false;
 
         while (!stream->isExhausted())
         {
             int read = stream->read(buffer.get(), (int)bufferSize);
             if (read <= 0)
+            {
+                transferFailed = read < 0;
                 break;
+            }
 
-            out->write(buffer.get(), (size_t)read);
+            if (!out->write(buffer.get(), (size_t)read))
+            {
+                transferFailed = true;
+                break;
+            }
             bytesWritten += read;
 
             if (onProgress && totalLength > 0)
@@ -468,9 +494,14 @@ void UpdateService::downloadAndOpenReleaseAsset(
         }
 
         out->flush();
+        transferFailed = transferFailed || out->getStatus().failed();
         out.reset();
+        if (auto* webStream = dynamic_cast<juce::WebInputStream*>(stream.get()))
+            transferFailed = transferFailed || webStream->isError();
 
-        bool success = targetFile.existsAsFile() && targetFile.getSize() > 1000;
+        bool success = !transferFailed && bytesWritten > 1000
+            && (totalLength < 0 || bytesWritten == totalLength)
+            && targetFile.existsAsFile() && targetFile.getSize() == bytesWritten;
 
        #if JUCE_LINUX
         // P30 LinuxPortable: extraer el tar.gz a staging acá (thread de fondo)
@@ -538,6 +569,7 @@ void UpdateService::downloadAndOpenReleaseAsset(
         }
         else
         {
+            targetFile.deleteFile();
             if (onComplete)
                 juce::MessageManager::callAsync([onComplete]() {
                     onComplete(false, "El archivo descargado está incompleto o dañado.", {});

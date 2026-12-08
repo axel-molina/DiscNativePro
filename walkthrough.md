@@ -4696,3 +4696,211 @@ en vivo del usuario («funciona bien, estoy satisfecho» / «funciona»).
 ffmpeg en una distro Linux, y los instaladores de CI hasta que el run del tag
 `v1.5.1` termine. El instalador de ffmpeg se publica con esa limitación ya
 declarada en README y manual.
+
+### Cierre del release 1.5.1 — CI, publicación y web (2026-12-05, noche)
+
+- CI run 47570599729: **4/4 jobs en success** (Windows x64, macOS Universal,
+  Linux x64, Publish Official Release). Release `v1.5.1` publicado a las
+  23:46:28Z con los 7 assets: DMG (161.035.115 B), Universal.zip
+  (162.258.035 B), Setup.exe (117.709.080 B), MSIX (145.430.151 B),
+  .deb (176.197.302 B), tar.gz (149.849.026 B) y AppImage (201.509.368 B).
+- Web (DiscNativeProWeb): commit `28c0cb5` pusheado a master; deploy
+  `DISCNATIVEPRO_RELEASE=v1.5.1 npm run deploy` → gh-pages `8f19d05` con
+  `deployed_release.txt = v1.5.1`. Sitio en vivo verificado tras el refresco
+  de CDN: ticker «v1.5.1 Estable», item «TRANSMISIÓN RTMP: ffmpeg Nativo en
+  Linux · SHA-256», punto de guardado instantáneo de YouTube en la card de
+  biblioteca y las 5 URLs de descarga fijas a `download/v1.5.1/` (HTML + chunk
+  JS). La primera lectura inmediata post-deploy devolvió la copia vieja
+  (caché de borde); la relectura y el cross-check contra gh-pages confirmaron
+  el contenido nuevo.
+- **Appcast / Sparkle macOS sigue inactivo (pendiente preexistente, no
+  regresión):** el secret `SPARKLE_EDDSA_KEY` está vacío en CI y el bundle no
+  lleva `SUPublicEDKey`, así que el paso de firma emite warning y
+  `appcast.xml` en main queda sin items (canal vacío desde antes de 1.5.1).
+  Los instaladores de Windows/Linux actualizan contra GitHub Releases y no
+  dependen del feed. Para activarlo falta lo ya documentado arriba:
+  `generate_keys`, pública al build de CI y privada como secret, más un
+  release nuevo cuyos bundles lleven la pública.
+
+### Aviso de actualización inferior derecho (2026-12-07)
+
+**Implementación aprobada mediante «procede».** Retirado ACTUALIZAR de la barra
+superior. La ventana principal posee una tarjeta no bloqueante de 340 × 150 px,
+con margen de 16 px, que nace oculta y se muestra únicamente después del chequeo
+asíncrono de inicio si latestVersion supera la versión realmente ejecutada.
+Incluye Descargar, Recordar más tarde y X; posponer/cerrar solo afecta la sesión.
+Una respuesta tardía no la reabre. La descarga informa progreso/error/reintento,
+continúa si se cierra la tarjeta y la oculta tras completar o abrir la página de
+release, sin confundir esto último con una instalación.
+
+- `MainComponent.cpp/.h`: componente local al .cpp, SafePointer, ES/EN, foco
+  visible en acciones, Escape al enfocarlo y posicionamiento independiente de la
+  biblioteca. Sin cambios en audio ni archivos de preferencias por posposición.
+- `TopBarComponent.cpp/.h`: eliminado el botón y su espacio. Causa original:
+  addAndMakeVisible revertía setVisible(false) antes de comprobar versiones.
+- `MacSparkleUpdater.mm`: gate mayPerformUpdateCheck:error: permite consultas
+  manuales y evita chequeos/avisos programados duplicados; no cambia claves/feed.
+  La activación pendiente de Sparkle mencionada arriba continúa pendiente.
+- `SettingsModalComponent.cpp/.h`: sin cambios; se conservan sus controles.
+  Store/.deb siguen excluidos del aviso y de instalaciones internas.
+- La revisión detectó que el nuevo punto de descarga podía competir con Ajustes
+  por el mismo archivo/staging. `UpdateService.cpp` ahora rechaza descargas
+  simultáneas y valida HTTP, errores de lectura/escritura/flush y Content-Length;
+  elimina archivos incompletos antes de informar error. No se cambió el mecanismo
+  de instalación de cada plataforma.
+
+**Verificación realizada:**
+
+- 30 comprobaciones del componente nativo extraído del código real, con callbacks
+  de descarga simulados: versiones igual/inferior/superior, prefijos/sufijos,
+  1.9/1.10, respuesta vacía, flag available falso heredado, runtime frente a
+  metadata obsoleta, posposición/X/reinicio, callbacks tardíos y tras destrucción,
+  progreso/error/reintento/doble clic, éxito y fallback web, ES/EN, ancho de 300 px,
+  Escape y ausencia del botón superior.
+- 22 comprobaciones del downloader real contra servidor HTTP local: respuesta
+  truncada con Content-Length mayor, HTTP 503, archivo demasiado pequeño,
+  exclusión concurrente, longitud final, tamaño desconocido válido y liberación
+  del guard tras éxito y error temprano. Solo en carpeta temporal; apertura de
+  instaladores sustituida por un contador. No se ejecutaron paquetes ni se
+  escribieron preferencias reales desde las pruebas.
+- 4 comprobaciones del delegado Sparkle: manual permitido; programado,
+  informativo y pregunta de permiso automático suprimidos.
+- Capturas offscreen JUCE revisadas en español/inglés, error y progreso; repetidas
+  con AppLookAndFeel y fuentes embebidas. No equivalen a interacción en la app.
+- `cmake --build build --config Release -j 2`: correcto, sin errores ni warnings
+  nuevos de código. Persiste el warning de enlace ONNX (target macOS 13.3 frente
+  a dylib construida para 14.0). Relanzamiento inmediato del bundle Release;
+  proceso confirmado con PID 20144. `git diff --check` correcto.
+- Fixtures y logs locales en `/tmp/dnp-update-notice-tests`; no agregados al repo.
+
+**Pendiente:** interacción nativa en la ventana real (foco por teclado, pantalla
+completa, convivencia con Ajustes/bienvenida y decks), descarga/instalación de un
+release real y ejecución Windows/Linux. Orca no pudo iniciarse:
+`PermissionError: [Errno 13] Permission denied: 'orca'`. No se cambiaron permisos
+ni se afirma QA visual en vivo. Sin bump, commit, push, CI, release ni cambios web;
+se preservó la entrada local ajena de cierre del release 1.5.1.
+
+### Headphone Mix DDJ-SB2: CC5 + CC37 como una sola perilla (2026-12-07)
+
+Autorizado con «procede». El control físico MIX envía CC5 MSB y CC37 LSB en
+canal 7; el código anterior asignaba el primero a volumen y el segundo a mezcla.
+El volumen LEVEL de la DDJ-SB2 es de hardware y no se debe inventar un CC para él.
+
+- `MidiManager.h/.cpp`: estado de 14 bits independiente y decoder compartido
+  entre dispatch y fallback; la perilla modifica solo `cueMix`. El fallback no
+  interpreta un LSB huérfano si MIX o su MSB tienen otra asignación explícita.
+- `MidiMapping.cpp`: defaults Pioneer MIX=CC5 y LEVEL sin asignación; conserva
+  defaults genéricos/Denon. Importación aplica el perfil antes de leer bindings
+  personalizados y migra únicamente las asignaciones heredadas reconocidas.
+  Learn de MIX normaliza CC37 al MSB CC5, incluyendo callback y persistencia.
+- No se modificó DjMixer, AudioEngine, el ruteo físico ni la UI de auriculares.
+
+**Verificación:**
+- `cmake --build build -j 2`: sin errores ni warnings nuevos de código; persiste
+  el warning de enlace ONNX (target macOS 13.3 frente a dylib para 14.0).
+- Relanzamiento inmediato del bundle Release, proceso PID 34639 confirmado.
+  Mapeo persistido tras abrir: perfil Pioneer automático, LEVEL=none, MIX=CC5.
+- Harness aislado: **37 grupos de pruebas aprobados, 0 fallos**. Barridos completos
+  0..16383 ascendentes/descendentes, MSB primero y LSB primero, dispatch y fallback;
+  sin alterar volumen de auriculares, master ni crossfader. Defaults, migración,
+  reimportación, Learn, bindings personalizados, canales wildcard, regresiones
+  genéricas/Denon y crossfader Pioneer. Los CC Denon fuera de rango se verificaron
+  estructuralmente; sus pruebas de volumen usan CC personalizados válidos.
+- 20 escenarios MIDI→DjMixer con señales distintas en ambos canales estéreo,
+  CUE apagado/activo y cinco balances por dispatch/fallback: mezcla correcta y
+  master invariable. No se abrieron dispositivos de audio/MIDI en estas pruebas.
+- Fixtures, fuentes y logs: `/tmp/dnp-midi-regression.u58P6z`; copias de código
+  real con solo los dos accessors de archivos redirigidos a esa carpeta temporal.
+  La escucha física no queda sustituida por estas pruebas. El usuario respondió
+  «perfecto» y reportó a continuación un problema separado con el LED CUE.
+- Al cerrar esta corrección de MIX, el LED CUE tenía diagnóstico y plan separados;
+  su implementación posterior se documenta abajo. Sin bump, commit, push,
+  release ni cambios web.
+
+### BPM de bandeja y biblioteca tras análisis asíncrono (2026-12-07)
+
+Autorizado mediante «si» tras el diagnóstico. ADICTIVA mostraba 119.9 en la
+biblioteca y 68.1 en la bandeja: el detector actual devolvió 68.06 en dos análisis
+aislados del archivo original, sin etiquetas BPM ni corrección manual de grid.
+Maquillaje devolvió 68.11; el mismo texto redondeado no era contaminación entre
+pistas. Esto confirma la discrepancia de datos, no el tempo musical correcto.
+
+- `DeckComponent.cpp`: al persistir un BPM base nuevo se notifica también mediante
+  `onFileLoaded`. El cableado existente actualiza biblioteca, filas filtradas y
+  cola Automix por archivo, y programa su repintado. Antes se notificaba solamente
+  durante la carga, cuando el análisis todavía no había terminado.
+- Se conserva la deduplicación por carga y BPM, las correcciones manuales y la
+  persistencia de duración. El pitch no se guarda como BPM original. Sin cambios
+  en BeatDetector, audio, MIDI, actualización de software ni la web.
+
+**Verificación:**
+- Harness aislado con el bloque real de publicación, callbacks de MainComponent,
+  métodos reales de actualización de biblioteca y LibraryCacheManager real con
+  su archivo redirigido a un directorio temporal: 20 comprobaciones aprobadas.
+  Cubre resultado tardío, filas ordenadas/filtradas, Automix, ambas bandejas,
+  pistas adyacentes, deduplicación, pitch, grid manual, reset, recargas con igual
+  BPM, pista oculta, archivo inexistente y callback no conectado.
+- La misma prueba sin las dos líneas de notificación falla específicamente al
+  comprobar la llegada del resultado a la biblioteca: regresión verificada.
+- `cmake --build build --config Release -j 2`: correcto; solo persiste el warning
+  ONNX de target macOS 13.3 frente a dylib para 14.0. Relanzamiento inmediato del
+  bundle Release, PID 39732 confirmado. Pruebas en `/tmp/dnp-bpm-sync.PPbSDh` y
+  build log en `/tmp/dnp-bpm-build.log`; no incluidos en el repositorio.
+- Pendiente interacción nativa en la ventana real; los fixtures no sustituyen
+  esa comprobación. No se modificó ni se validó la precisión musical del detector.
+  Se preservaron cambios concurrentes de MIDI y del aviso de actualización.
+  Sin bump, commit, push ni release.
+
+### Apagado del LED CUE en DDJ-SB2 (2026-12-07)
+
+Autorizado mediante «apruebo la correccion del led». El estado de CUE ya se
+consultaba correctamente; el mensaje NoteOff no coincidía con el apagado
+NoteOn de velocidad 0 que usa la DDJ-SB2.
+
+- `MidiManager::updateLeds`: únicamente para `mixer_cue_d1/d2` del perfil Pioneer,
+  enviar NoteOn con velocidad 0 al apagar. Encendido 127, canal/nota configurados,
+  bindings de salida importados, deduplicación y refresco al reconectar conservados.
+  No se cambian audio, interfaz ni mensajes de los otros LEDs/perfiles.
+- `cmake --build build -j 2`: correcto; sin errores ni warnings nuevos de código.
+  Persiste el warning ONNX de target macOS 13.3 frente a dylib para 14.0.
+  Bundle Release relanzado automáticamente, PID 40209 confirmado.
+- Harness `/tmp/dnp-midi-regression.u58P6z`: **42 grupos aprobados, 0 fallos**,
+  incluyendo las 37 regresiones de MIX y cinco grupos LED. Se compiló el cuerpo
+  exacto de `updateLeds` con solo el nombre de clase sustituido para capturar los
+  envíos, usando mensajes JUCE, mapeos y dispatch MIDI reales. No abrió dispositivos.
+- Verificados bytes `90/91 54 7F` y `90/91 54 00`, apagado inicial, transiciones
+  desde dispatch MIDI y cambios de estado equivalentes a UI, deduplicación,
+  refresco forzado equivalente a reconexión, falta de salida/proveedor, prioridad
+  y canal/nota de outputs importados, y comportamiento Generic/Denon sin cambios.
+  La huella SHA256 del mapeo real permanece igual a la previa a las pruebas.
+- Logs: `/tmp/dnp-cue-led-build.log` y `/tmp/dnp-midi-regression.u58P6z/run.log`.
+  Pendiente confirmación física del LED en DDJ-SB2: la captura aislada no verifica
+  el dispositivo USB ni la interacción en la ventana real.
+  Sin bump, commit, push, release ni cambios web; trabajo concurrente preservado.
+
+## Release 1.5.2 — validación previa a publicación (2026-12-08)
+
+Aprobación humana explícita «apruebo» para todo el lote, integración en main,
+release y actualización/publicación de la web.
+
+- Incluidos MIX de 14 bits y LEDs CUE de DDJ-SB2, sincronización del BPM base
+  con biblioteca/Automix, aviso no bloqueante de actualización, validación y
+  serialización de descargas, y supresión de avisos automáticos duplicados de Sparkle.
+- CMake actualizado a 1.5.2; README y manual sincronizados en preescucha, MIDI,
+  biblioteca e instalación/actualizaciones. No se anuncia corrección del detector
+  BPM ni del congelamiento con pistas largas.
+- `cmake --build build -j 2`: éxito, sin errores. Se observaron 21 warnings
+  de JUCE/HarfBuzz y uno del linker ONNX (target 13.3 frente a dylib 14.0).
+  No se modificaron dependencias ni se silenciaron warnings. Relanzamiento
+  inmediato de Release confirmado, PID 17809 y versión del bundle 1.5.2.
+- Suites reconstruidas contra el build: MIDI **42/42**, BPM **20/20** más control
+  negativo que rechaza la implementación anterior, aviso **30/30**, descargas
+  **22/22**, delegado Sparkle **4/4**. Ninguna abrió dispositivos MIDI/audio.
+- El harness BPM necesitó caché nueva por ejecución e inicialización del pool
+  de identificadores antes del singleton; el primer reintento reveló un fallo
+  de orden de destrucción en el ejecutable aislado. No se cambió código de producto.
+  El harness Sparkle se enlazó con juce_core usando los flags del build actual.
+- UI nativa interactiva y LED físico no verificados; snapshots y pruebas aisladas
+  no sustituyen esa comprobación. Firma/feed Sparkle siguen pendientes.
+- Se preservan fuera del commit `.commandcode/`, `.gitnexus/`, `build-release/`
+  e `implementation_plan.md.local-backup`. Publicación y web pendientes de CI.
