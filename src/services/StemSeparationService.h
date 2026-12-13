@@ -41,7 +41,6 @@ public:
 
     // Prepara la cache 2-stem (voces/instrumental) de una pista con el motor
     // ligero por GPU. Mucho mas rapido y ligero que la separacion de 4 stems.
-    bool prepareTwoStem(const juce::File& audioFile);
 
     // 0..1 si esa pista es la que se esta separando ahora; -1 si no.
     float getProgress();
@@ -83,7 +82,6 @@ private:
     void run() override;
     bool separateOne(const juce::File& audioFile, const juce::String& firma);
 
-    std::atomic<float> twoStemProgress { -1.0f };   // progreso de prepareTwoStem
     std::unique_ptr<OnnxStemEngine> engine;
     std::mutex stateMutex;
     std::deque<juce::File> queue;

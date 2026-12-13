@@ -2411,7 +2411,7 @@ void LibraryComponent::showTrackContextMenu(int rowNumber)
     const auto& store = PlaylistStore::getInstance();
     auto playlists = store.getPlaylists();
 
-    enum { idEditGrid = 3, idRemove = 1, idNew = 2, idDeleteFile = 4, idPrepStems = 5, idFirstPlaylist = 100 };
+    enum { idEditGrid = 3, idRemove = 1, idNew = 2, idDeleteFile = 4, idFirstPlaylist = 100 };
 
     juce::PopupMenu m;
     // P45 (Notion #21): edición de BPM/beat grid estilo Virtual DJ — aplica
@@ -2419,13 +2419,6 @@ void LibraryComponent::showTrackContextMenu(int rowNumber)
     m.addItem(idEditGrid,
               LanguageManager::trUtf8("Editar BPM / beat grid", "Edit BPM / beat grid"),
               true, false);
-    // Preparar los stems de esta pista (se separan y se guardan en disco, para
-    // que la proxima carga sea instantanea).
-    m.addItem(idPrepStems,
-              LanguageManager::trUtf8("Preparar stems (4 stems)",
-                                      "Prepare stems (4 stems)"),
-              true, false);
-
     if (inPlaylistView)
         m.addItem(idRemove,
                   LanguageManager::trUtf8("Quitar de esta playlist", "Remove from this playlist"),
@@ -2462,13 +2455,6 @@ void LibraryComponent::showTrackContextMenu(int rowNumber)
                 return;
             }
 
-            if (result == idPrepStems)
-            {
-                // Motor ligero (2 stems, GPU) en segundo plano: deja la cache en
-                // disco y la proxima carga trae los stems sin calcular nada.
-                StemSeparationService::getInstance().maybeEnqueue(clickedFile);
-                return;
-            }
 
             if (result == idDeleteFile)
             {
