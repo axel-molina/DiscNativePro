@@ -8,5 +8,14 @@
     <!-- Los items los agrega el workflow Release Binaries: cada release firma
          DiscNativePro-macOS-Universal.zip con EdDSA (sign_update) y agrega un
          item con sparkle:edSignature y length. -->
+    <item>
+<title>Version 1.5.3</title>
+<sparkle:releaseNotesLink>https://github.com/axel-molina/DiscNativePro/releases/tag/v1.5.3</sparkle:releaseNotesLink>
+<pubDate>Wed, 09 Dec 2026 03:08:08 GMT</pubDate>
+<sparkle:shortVersionString>1.5.3</sparkle:shortVersionString>
+<sparkle:version>1.5.3</sparkle:version>
+<enclosure url="https://github.com/axel-molina/DiscNativePro/releases/download/v1.5.3/DiscNativePro-macOS-Universal.zip" sparkle:edSignature="BCB2ZFoEkeQ6GcbuZyiNFPiFXyGK47JE2x1oQSR88HZIpk9Q/8KO+6T72ddghABMggGOwUcTLKt/oWEJgHO2Dw==" length="162274402" type="application/octet-stream" />
+</item>
   </channel>
+
 </rss>
