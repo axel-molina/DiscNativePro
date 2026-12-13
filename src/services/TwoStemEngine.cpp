@@ -364,7 +364,7 @@ bool TwoStemEngine::init(juce::String* error)
     // Hilos: hw-2 dejaba 6 en un equipo de 8 y el motor se comia la maquina
     // entera, con el hilo de audio compitiendo. Con la mitad basta para ir muy
     // por encima de tiempo real en 2-stem.
-    const int intra = juce::jlimit(1, 4, (hw + 1) / 2);
+    const int intra = hw > 4 ? hw - 2 : 2;   // velocidad: el 2-stem tiene que ir por encima de 1x
     (void) api->SetIntraOpNumThreads(impl->options, intra);
     (void) api->SetInterOpNumThreads(impl->options, 1);
 

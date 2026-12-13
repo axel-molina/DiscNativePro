@@ -174,7 +174,7 @@ bool OnnxStemEngine::init(juce::String* error, bool preferCoreML)
     const int hw = (int)std::thread::hardware_concurrency();
     // Igual que en 2-stem: no comerse la maquina (hw-2 = 6 hilos) y no dejar
     // los hilos girando entre inferencias.
-    const int intra = juce::jlimit(1, 4, (hw + 1) / 2);
+    const int intra = hw > 4 ? hw - 2 : 2;   // velocidad: el 2-stem tiene que ir por encima de 1x
     (void)api->SetIntraOpNumThreads(impl->options, intra);
     (void)api->SetInterOpNumThreads(impl->options, 1);
     (void)api->AddSessionConfigEntry(impl->options, "session.intra_op.allow_spinning", "0");
