@@ -1,12 +1,14 @@
 #include "DeckPlayer.h"
 #include "BeatDetector.h"
 #include "KeyDetector.h"
+#include "SectionAnalyzer.h"
 #include "StretchAdapter.h"
 #include "AudioEngine.h" // getSettingsFile (persistencia del modo de stems)
 #include "../services/LibraryCacheManager.h"
 #include "../services/StemSeparationService.h"
 #include "../services/TwoStemEngine.h"
 #include <juce_events/juce_events.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -33,6 +35,113 @@ void normaliseBand(std::vector<float>& band)
         maxV = juce::jmax(maxV, v);
     for (float& v : band)
         v /= maxV;
+}
+
+// F6: estado inicial de Magic Cues (settings.json, "magicCuesDefault", ON por
+// defecto). Sin clave o JSON inválido → true.
+bool readMagicCuesDefaultSetting()
+{
+    auto file = AudioEngine::getSettingsFile();
+    if (!file.existsAsFile())
+        return true;
+
+    auto json = juce::JSON::parse(file);
+    if (!json.isObject() || !json.hasProperty("magicCuesDefault"))
+        return true;
+
+    return json["magicCuesDefault"];
+}
+
+// F2: etiqueta de clave con el mismo criterio que usa analyze() en el deck.
+juce::String keyLabel(const KeyAnalysisResult& key)
+{
+    return (key.formattedKey.isNotEmpty() && key.formattedKey != "--") ? key.formattedKey : key.camelot;
+}
+
+// F2: índice del tramo que más tiempo cubre. Es la referencia contra la que se
+// decide si el tramo actual es una modulación.
+int dominantKeySectionIndex(const std::vector<KeySectionResult>& sections)
+{
+    int best = -1;
+    double bestSpan = -1.0;
+    for (size_t i = 0; i < sections.size(); ++i)
+    {
+        const double span = sections[i].endSec - sections[i].startSec;
+        if (span > bestSpan)
+        {
+            bestSpan = span;
+            best = static_cast<int>(i);
+        }
+    }
+    return best;
+}
+
+// F3: convierte sumas de energía por bucket en la envolvente 0..1: RMS,
+// normalización por el percentil 95 (un grito aislado no aplana el resto de
+// la pista) y suavizado de un polo para que la línea no vibre a 60 Hz.
+std::vector<float> finaliseVocalActivity(const std::vector<double>& sums,
+                                         const std::vector<juce::int64>& counts)
+{
+    const int points = (int)sums.size();
+    std::vector<float> out((size_t)points, 0.0f);
+    std::vector<float> sorted;
+    sorted.reserve((size_t)points);
+    for (int i = 0; i < points; ++i)
+    {
+        const auto n = counts[(size_t)i];
+        if (n <= 0)
+            continue;
+        const float rms = (float)std::sqrt(sums[(size_t)i] / (double)n);
+        out[(size_t)i] = rms;
+        if (rms > 0.0f)
+            sorted.push_back(rms);
+    }
+    if (sorted.empty())
+        return {};
+    std::sort(sorted.begin(), sorted.end());
+    const float ref = juce::jmax(1e-5f, sorted[(size_t)(0.95 * (double)(sorted.size() - 1))]);
+    const float scale = 1.0f / ref;
+    float prev = 0.0f;
+    for (float& v : out)
+    {
+        v = juce::jlimit(0.0f, 1.0f, v * scale);
+        prev = 0.6f * prev + 0.4f * v;
+        v = prev;
+    }
+    return out;
+}
+
+// F3: envolvente a partir del stem de voz completo en RAM (4-stem o caché
+// 2-stem). Se recorre por bucket (rangos contiguos, cache-friendly) para no
+// hacer una división por muestra.
+std::vector<float> vocalActivityFromBuffer(const juce::AudioBuffer<float>& buf)
+{
+    const int n = buf.getNumSamples();
+    if (n <= 0 || buf.getNumChannels() <= 0)
+        return {};
+    const int points = DeckPlayer::vocalActivityPoints;
+    std::vector<double> sums((size_t)points, 0.0);
+    std::vector<juce::int64> counts((size_t)points, 0);
+    const int chans = juce::jmin(2, buf.getNumChannels());
+    for (int b = 0; b < points; ++b)
+    {
+        const juce::int64 start = (juce::int64)b * n / points;
+        const juce::int64 end = (juce::int64)(b + 1) * n / points;
+        double sum = 0.0;
+        juce::int64 count = 0;
+        for (int ch = 0; ch < chans; ++ch)
+        {
+            const float* data = buf.getReadPointer(ch);
+            for (juce::int64 i = start; i < end; ++i)
+            {
+                sum += (double)data[i] * (double)data[i];
+                ++count;
+            }
+        }
+        sums[(size_t)b] = sum;
+        counts[(size_t)b] = count;
+    }
+    return finaliseVocalActivity(sums, counts);
 }
 } // namespace
 
@@ -137,6 +246,32 @@ bool DeckPlayer::loadFile(const juce::File& audioFile)
         peaksLow.clear();
         peaksMid.clear();
         peaksHigh.clear();
+        sectionsReady.store(false);
+        sections.clear();
+        sectionsBpm = 0.0;
+        ++sectionRevision;
+        analysis->sectionGeneration.fetch_add(1);
+
+        // F2: los tramos de tonalidad tampoco se heredan de la pista anterior.
+        keySectionsReady.store(false);
+        keySections.clear();
+        dominantKeySection = -1;
+        ++keySectionRevision;
+        analysis->keySectionGeneration.fetch_add(1);
+
+        // F3: la envolvente de voz tampoco se hereda (se repone desde la
+        // caché si ya estaba calculada para esta pista).
+        vocalActivity.clear();
+        vocalActivityReady.store(false);
+
+        // F6: Magic Cues no se heredan de la pista anterior; el switch vuelve
+        // al default global y el preset se repone desde caché o al analizar.
+        magicOn.store(readMagicCuesDefaultSetting());
+        autoCuesReady.store(false);
+        for (auto& cue : autoCues)
+            cue.store(0.0);
+        // F7: la cola y el relevo pertenecen a la pista anterior.
+        clearPendingActions();
 
         // Reset hot cues
         for (size_t i = 0; i < hotCues.size(); ++i)
@@ -148,6 +283,26 @@ bool DeckPlayer::loadFile(const juce::File& audioFile)
         CachedTrackMetadata meta;
         if (LibraryCacheManager::getInstance().getTrack(audioFile, meta))
         {
+            if (meta.sectionsVersion == SectionAnalyzer::version && validTrackSections(meta.sections, duration))
+            {
+                sections = meta.sections;
+                sectionsBpm = meta.sectionsBpm;
+                sectionsReady.store(true);
+            }
+            if (meta.keySectionsVersion == KeyDetector::keySectionsVersion
+                && validKeySections(meta.keySections, duration))
+            {
+                keySections = meta.keySections;
+                dominantKeySection = dominantKeySectionIndex(keySections);
+                keySectionsReady.store(true);
+            }
+            // F3: envolvente de voz ya calculada para esta pista.
+            if (meta.vocalActivityVersion == vocalActivityVersion
+                && meta.vocalActivity.size() == (size_t)vocalActivityPoints)
+            {
+                vocalActivity = meta.vocalActivity;
+                vocalActivityReady.store(true);
+            }
             for (size_t i = 0; i < hotCues.size(); ++i)
             {
                 if (meta.hotCues[i] > 0.0 && meta.hotCues[i] < duration)
@@ -156,7 +311,25 @@ bool DeckPlayer::loadFile(const juce::File& audioFile)
                     hotCuesActive[i].store(true);
                 }
             }
+            // F6: preset Magic y switch guardados para esta pista.
+            if (meta.autoCuesVersion == autoCuesVersion)
+            {
+                bool any = false;
+                for (size_t i = 0; i < autoCues.size(); ++i)
+                {
+                    const double c = meta.autoCues[i];
+                    const bool valid = c > 0.0 && c < duration;
+                    autoCues[i].store(valid ? c : 0.0);
+                    any = any || valid;
+                }
+                autoCuesReady.store(any);
+            }
+            magicOn.store(meta.magicOn);
         }
+        // F6: con secciones ya restauradas de caché el preset se calcula aquí
+        // mismo (sin esperar al análisis asíncrono).
+        if (sectionsReady.load() && !autoCuesReady.load())
+            recomputeAutoCues();
         loopActive.store(false);
         // La region de loop pertenece a la pista: se limpia al cargar otra,
         // si no la onda podria mostrar el loop de la pista anterior (P40).
@@ -190,7 +363,9 @@ bool DeckPlayer::loadFile(const juce::File& audioFile)
         }
 
         stretcher->reset();
-        updatePlaybackSpeed();
+        // B1: bajo lock y con los sources recién creados, aquí el ratio se
+        // aplica directamente en vez de encolar el aviso.
+        applyPlaybackSpeed();
 
         // P22: nueva pista = stems de la anterior fuera. Bajo el mismo lock
         // que getNextAudioBlock: sin ventana de carrera con el hilo de audio.
@@ -339,11 +514,128 @@ void DeckPlayer::startAnalysis(std::shared_ptr<juce::AudioFormatReader> analysis
                           key = (keyRes.formattedKey.isNotEmpty() && keyRes.formattedKey != "--")
                                     ? keyRes.formattedKey
                                     : keyRes.camelot,
-                          camelot = keyRes.camelot]()
+                          camelot = keyRes.camelot, reader]()
         {
-            const juce::ScopedLock sl(lock);
-            trackKey = key;
-            trackCamelot = camelot;
+            {
+                const juce::ScopedLock sl(lock);
+                trackKey = key;
+                trackCamelot = camelot;
+            }
+            startSectionAnalysis(reader);
+            startKeySectionAnalysis();
+        });
+    });
+}
+
+const TrackSection* DeckPlayer::getCurrentSection() const
+{
+    const int index = sectionIndexAt(getPosition());
+    return index >= 0 ? &sections[static_cast<size_t>(index)] : nullptr;
+}
+
+const TrackSection* DeckPlayer::getNextSection() const
+{
+    const int index = sectionIndexAt(getPosition());
+    return index >= 0 && static_cast<size_t>(index + 1) < sections.size()
+        ? &sections[static_cast<size_t>(index + 1)] : nullptr;
+}
+
+int DeckPlayer::getSectionBarsRemaining(double seconds) const
+{
+    const int index = sectionIndexAt(seconds);
+    if (index < 0) return 0;
+    const double bpm = getOriginalBpm();
+    return sectionBarsRemaining(sections[static_cast<size_t>(index)], seconds, bpm > 0.0 ? bpm : sectionsBpm);
+}
+
+void DeckPlayer::startSectionAnalysis(std::shared_ptr<juce::AudioFormatReader> reader)
+{
+    if (!isLoaded() || getOriginalBpm() <= 0.0) return;
+    auto shared = analysis;
+    const int generation = shared->generation.load();
+    const int sectionGeneration = shared->sectionGeneration.fetch_add(1) + 1;
+    const double bpm = getOriginalBpm(), offset = getFirstBeatOffset();
+    const auto file = currentFile;
+    sectionsReady.store(false);
+    sections.clear();
+    ++sectionRevision;
+
+    CachedTrackMetadata meta;
+    if (LibraryCacheManager::getInstance().getTrack(file, meta)
+        && meta.sectionsVersion == SectionAnalyzer::version
+        && std::abs(meta.sectionsBpm - bpm) < 1e-6 && std::abs(meta.sectionsOffset - offset) < 1e-6
+        && validTrackSections(meta.sections, getLengthInSeconds()))
+    {
+        sections = std::move(meta.sections);
+        sectionsBpm = bpm;
+        sectionsReady.store(true);
+        recomputeAutoCues();
+        return;
+    }
+    if (reader == nullptr) reader.reset(formatManager.createReaderFor(file));
+    if (reader == nullptr) return;
+    const auto modTime = file.getLastModificationTime().toMilliseconds();
+    const auto fileSize = file.getSize();
+    analysisPool().addJob([this, shared, generation, sectionGeneration, reader, bpm, offset, file, modTime, fileSize]
+    {
+        auto cancelled = [shared, generation, sectionGeneration]
+        {
+            return !shared->alive.load() || shared->generation.load() != generation
+                || shared->sectionGeneration.load() != sectionGeneration;
+        };
+        auto result = SectionAnalyzer::analyze(reader.get(), bpm, offset, cancelled);
+        if (cancelled() || result.empty()) return;
+        publishIfCurrent(shared, generation,
+                         [this, shared, sectionGeneration, analysedSections = std::move(result), bpm, file, offset, modTime, fileSize]() mutable
+        {
+            if (shared->sectionGeneration.load() != sectionGeneration
+                || file.getLastModificationTime().toMilliseconds() != modTime || file.getSize() != fileSize)
+                return;
+            sections = std::move(analysedSections);
+            sectionsBpm = bpm;
+            sectionsReady.store(true);
+            ++sectionRevision;
+            LibraryCacheManager::getInstance().updateSections(file, sections, bpm, offset);
+            recomputeAutoCues();
+        });
+    });
+}
+
+void DeckPlayer::startKeySectionAnalysis()
+{
+    // loadFile ya restauró los tramos desde caché si eran válidos.
+    if (!isLoaded() || keySectionsReady.load()) return;
+    auto shared = analysis;
+    const int generation = shared->generation.load();
+    const int keyGeneration = shared->keySectionGeneration.fetch_add(1) + 1;
+    const auto file = currentFile;
+
+    // Reader propio: un AudioFormatReader no es seguro para lectura concurrente
+    // y este trabajo no debe depender del reader del análisis de secciones.
+    auto reader = std::shared_ptr<juce::AudioFormatReader>(formatManager.createReaderFor(file));
+    if (reader == nullptr) return;
+    const auto modTime = file.getLastModificationTime().toMilliseconds();
+    const auto fileSize = file.getSize();
+    analysisPool().addJob([this, shared, generation, keyGeneration, reader, file, modTime, fileSize]
+    {
+        auto cancelled = [shared, generation, keyGeneration]
+        {
+            return !shared->alive.load() || shared->generation.load() != generation
+                || shared->keySectionGeneration.load() != keyGeneration;
+        };
+        auto result = KeyDetector::analyzeSections(reader.get(), 8.0, 4.0, cancelled);
+        if (cancelled() || result.empty()) return;
+        publishIfCurrent(shared, generation,
+                         [this, shared, keyGeneration, analysed = std::move(result), file, modTime, fileSize]() mutable
+        {
+            if (shared->keySectionGeneration.load() != keyGeneration
+                || file.getLastModificationTime().toMilliseconds() != modTime || file.getSize() != fileSize)
+                return;
+            keySections = std::move(analysed);
+            dominantKeySection = dominantKeySectionIndex(keySections);
+            keySectionsReady.store(true);
+            ++keySectionRevision;
+            LibraryCacheManager::getInstance().updateKeySections(file, keySections);
         });
     });
 }
@@ -381,7 +673,9 @@ void DeckPlayer::prepareToPlay(int samplesPerBlockExpected, double sampleRate)
     {
         resamplingSource->prepareToPlay(samplesPerBlockExpected, sampleRate);
         stretcher->prepare(sampleRate);
-        updatePlaybackSpeed();
+        // B1: prepareToPlay toma el lock de forma bloqueante desde el hilo de
+        // dispositivo, así que el ratio se aplica aquí y no se encola.
+        applyPlaybackSpeed();
     }
     else if (stretcher != nullptr)
     {
@@ -424,6 +718,16 @@ void DeckPlayer::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToF
         return;
     }
 
+    // B1: aplicar el ratio de pitch/keylock aquí, bajo el try-lock de arriba.
+    // AudioEngine::processPhaseAlign() corre ANTES de este callback, así que el
+    // hilo de audio entra por aquí sin pasar por ningún otro candado del deck:
+    // es la única ruta segura para tocar resamplingSource/stretcher. Exchange()
+    // lo consume una vez por bloque, así un bend MIDI no recalcula el resampler
+    // por cada mensaje. Se hace antes del early-return de pausa para que el ratio
+    // quede correcto también con el transporte parado.
+    if (speedApplyPending.exchange(false, std::memory_order_acq_rel))
+        applyPlaybackSpeed();
+
     // P3: el seek se aplica tambien con el transporte en pausa (la aguja, el
     // tiempo y la onda deben moverse al hacer clic o arrastrar sobre la onda).
     if (seekPending.exchange(false))
@@ -434,6 +738,10 @@ void DeckPlayer::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToF
         bufferToFill.clearActiveBufferRegion();
         return;
     }
+
+    // F7: la cola de pre-triggering solo avanza con el transporte sonando y
+    // respeta el orden de encolado (la cabeza bloquea al resto).
+    drainPendingActions();
 
     // Loop exacto por tramos. Se renderiza hasta el borde del loop, se reancla
     // al inicio y se sigue rellenando el MISMO bloque. Antes se renderizaba el
@@ -515,7 +823,13 @@ void DeckPlayer::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToF
                 slipActive = true;
                 slipVirtualSec.store(getPosition());
             }
-            const double tempoRate = juce::jlimit(0.25, 4.0, 1.0 + (double) pitchPercent.load());
+            // B2: pitchPercent se guarda EN PORCENTAJE (AudioEngine.cpp:769-773).
+            // Sin /100, un pitch de +8 % pedía ratio 9.0 y el jlimit lo dejaba en
+            // 4.0: la posicion virtual avanzaba 4x de mas durante el scratch y al
+            // soltar el deck retomaba en otro lugar. Con -8 % hacia el otro
+            // extremo (ratio 0.25).
+            const double tempoRate = juce::jlimit(0.25, 4.0,
+                1.0 + (double) pitchPercent.load() / 100.0);
             slipVirtualSec.store(slipVirtualSec.load() + (double) N / sr / tempoRate);
         }
 
@@ -965,7 +1279,11 @@ void DeckPlayer::setPosition(double seconds, bool userInitiated)
     else
         target = juce::jmax(0.0, target);
     if (userInitiated)
+    {
         userSeekSerial.fetch_add(1);
+        // F7: un seek de la persona invalida lo que estaba pre-cargado.
+        clearPendingActions();
+    }
     seekTargetSec.store(target);
     seekPending.store(true);
 
@@ -1032,6 +1350,97 @@ void DeckPlayer::applyPendingSeek(double targetSec)
     }
 }
 
+bool DeckPlayer::enqueuePendingAction(PendingAction action)
+{
+    const int tail = pendingTail.load(std::memory_order_relaxed);
+    const int next = (tail + 1) % pendingCapacity;
+    if (next == pendingHead.load(std::memory_order_acquire))
+        return false;
+
+    const int head = pendingHead.load(std::memory_order_acquire);
+    action.order = ((tail - head + pendingCapacity) % pendingCapacity) + 1;
+    pendingActions[(size_t)tail] = action;
+    pendingTail.store(next, std::memory_order_release);
+    return true;
+}
+
+void DeckPlayer::clearPendingActions()
+{
+    // A2: aquí la cabeza se SALTA a la cola (no avanza de a uno). El hilo de
+    // audio es el único que la avanza incrementalmente, y su drain publica con
+    // CAS: si este clear corre a mitad de un drenaje, el CAS falla y la acción
+    // obsoleta se descarta en vez de reescribir una cabeza vieja que «resucitaría»
+    // un StopAtBoundary o un StemSet de la pista anterior en el bloque siguiente.
+    pendingHead.store(pendingTail.load(std::memory_order_acquire), std::memory_order_release);
+    stopAtBoundary.store(false);
+    startAtBoundary.store(false);
+    boundaryStopFired.store(false);
+}
+
+int DeckPlayer::getPendingCount() const
+{
+    const int head = pendingHead.load(std::memory_order_acquire);
+    const int tail = pendingTail.load(std::memory_order_acquire);
+    return (tail - head + pendingCapacity) % pendingCapacity;
+}
+
+void DeckPlayer::setStemGainDeferred(int stemIndex, float gain, double atSec)
+{
+    PendingAction action;
+    action.type = PendingAction::Type::StemSet;
+    action.stemIndex = stemIndex;
+    action.stemGain = juce::jlimit(0.0f, 1.0f, gain);
+    action.targetSec = atSec;
+    enqueuePendingAction(action);
+}
+
+void DeckPlayer::drainPendingActions()
+{
+    const double pos = getPosition();
+    for (;;)
+    {
+        const int head = pendingHead.load(std::memory_order_acquire);
+        if (head == pendingTail.load(std::memory_order_acquire))
+            return;
+
+        const PendingAction& next = pendingActions[(size_t)head];
+        if (pos + 1e-6 < next.targetSec)
+            return;
+
+        const PendingAction action = next;
+        // A2: publicar con CAS. clearPendingActions() salta la cabeza a la cola;
+        // si eso ocurre entre la lectura de `head` y esta publicación, un store
+        // normal la pisaría con head+1 (valor viejo) y el bucle siguiente vería
+        // la cola "no vacía" y ejecutaría la acción de la pista anterior.
+        int expected = head;
+        if (!pendingHead.compare_exchange_strong(expected, (head + 1) % pendingCapacity,
+                                                 std::memory_order_acq_rel,
+                                                 std::memory_order_acquire))
+            return; // hubo un clear: la cola quedó vacía y esta acción se descarta
+
+        switch (action.type)
+        {
+            case PendingAction::Type::JumpSection:
+                if (action.targetSec > 0.0)
+                    setPosition(action.targetSec, false);
+                break;
+            case PendingAction::Type::LoopSection:
+                if (action.endSec > action.targetSec)
+                    setLoop(action.targetSec, action.endSec - action.targetSec, true);
+                break;
+            case PendingAction::Type::StopAtBoundary:
+                stopAtBoundary.store(false);
+                boundaryStopFired.store(true);
+                pause();
+                break;
+            case PendingAction::Type::StemSet:
+                if (action.stemIndex >= 0 && action.stemIndex < 4)
+                    stemGain[(size_t)action.stemIndex].store(action.stemGain);
+                break;
+        }
+    }
+}
+
 double DeckPlayer::getPosition() const
 {
     if (currentSampleRate <= 0.0)
@@ -1092,6 +1501,20 @@ void DeckPlayer::setPitchBend(float bend)
 
 void DeckPlayer::updatePlaybackSpeed()
 {
+    // B1: solo publica el aviso. pitchPercent, pitchBend, keylock,
+    // keyShiftSemitones y rateFactor ya son atómicos, así que no hay estado que
+    // copiar: lo que cambia es QUÉ hilo aplica el ratio. Este método lo llaman
+    // el hilo MIDI (pitch bend, keylock desde la UI) y el hilo de audio
+    // (endScratch, phase-align) sin el lock del deck; loadFile() reemplaza
+    // resamplingSource bajo ese lock, y desreferenciar el unique_ptr viejo ahí
+    // era un uso tras free. El cálculo vive en applyPlaybackSpeed().
+    speedApplyPending.store(true, std::memory_order_release);
+}
+
+void DeckPlayer::applyPlaybackSpeed()
+{
+    // B1: requiere `lock` tomado (getNextAudioBlock con try-lock, loadFile y
+    // prepareToPlay con lock completo).
     // 0% pitch = ratio 1.0; +8% pitch = ratio 1.08; -8% pitch = ratio 0.92
     float totalSpeed = 1.0f + (pitchPercent.load() / 100.0f) + pitchBend.load();
     totalSpeed = juce::jlimit(0.2f, 2.0f, totalSpeed);
@@ -1133,6 +1556,19 @@ void DeckPlayer::updateRateFactor()
 
 // ---------------- P22: stems ----------------
 
+void DeckPlayer::publishVocalActivity(std::vector<float>&& activity)
+{
+    if (activity.size() != (size_t)vocalActivityPoints)
+        return;
+    // F3: persistir primero; la próxima carga pinta la línea sin recalcular.
+    if (currentFile.existsAsFile())
+        LibraryCacheManager::getInstance().updateVocalActivity(currentFile, activity, vocalActivityVersion);
+    vocalActivity = std::move(activity);
+    vocalActivityReady.store(true);
+    // F6: la primera voz mejora el cue "4 compases antes".
+    recomputeAutoCues();
+}
+
 void DeckPlayer::startStemsLoad(const juce::String& dir, int generation)
 {
     auto shared = analysis;
@@ -1163,7 +1599,12 @@ void DeckPlayer::startStemsLoad(const juce::String& dir, int generation)
         if (!isCurrent())
             return;
 
-        publishIfCurrent(shared, generation, [this, local = std::move(bufs), srs]() mutable
+        // F3: envolvente de voz a partir del stem vocals, calculada en el
+        // worker (no bloquea el hilo de mensajes al publicar).
+        auto vocalEnv = vocalActivityFromBuffer(bufs[0]);
+
+        publishIfCurrent(shared, generation, [this, local = std::move(bufs), srs,
+                                             vocal = std::move(vocalEnv)]() mutable
         {
             for (int s = 0; s < 4; ++s)
             {
@@ -1171,6 +1612,7 @@ void DeckPlayer::startStemsLoad(const juce::String& dir, int generation)
                 stemSampleRate[s] = srs[(size_t)s];
             }
             stemsInRam.store(true);
+            publishVocalActivity(std::move(vocal));
         });
     });
 }
@@ -1257,6 +1699,12 @@ bool DeckPlayer::loadStems2Cache(const juce::File& cacheDir)
         stems2CacheLen44 = 0;
         return false;
     }
+
+    // F3: la caché 2-stem trae la voz de esta pista; si la biblioteca aún no
+    // tiene la envolvente (caché creada por un build anterior), se calcula
+    // una vez aquí. La lectura de los WAV ya bloqueó el hilo más que esto.
+    if (!vocalActivityReady.load())
+        publishVocalActivity(vocalActivityFromBuffer(stems2CacheBuf[0]));
 
     stems2Cached.store(true); // publicado al final: el callback ve buffers completos
     return true;
@@ -1392,6 +1840,14 @@ void DeckPlayer::startStems2Stream(std::shared_ptr<juce::AudioFormatReader> read
             }
         }
 
+        // F3: energía de voz por bucket, acumulada mientras corre el stream.
+        // Una re-siembra (seek) invalida lo acumulado: ya no es la pista entera.
+        const int vocalPoints = vocalActivityPoints;
+        const juce::int64 totalOut44 = (juce::int64)(((double)totalSrc / origRate) * 44100.0);
+        bool vocalValid = origin44 == 0 && totalOut44 > 0;
+        std::vector<double> vocalSums((size_t)vocalPoints, 0.0);
+        std::vector<juce::int64> vocalCounts((size_t)vocalPoints, 0);
+
         auto fillFeed = [&]() -> int
         {
             if (rd >= (double)(totalSrc - 1))
@@ -1447,6 +1903,7 @@ void DeckPlayer::startStems2Stream(std::shared_ptr<juce::AudioFormatReader> read
             {
                 lastSeekGen = s2SeekGen.load();
                 killCache(); // writers secuenciales: una re-siembra invalida la caché
+                vocalValid = false; // F3: la acumulación de voz ya no cubre la pista
                 stems2Engine->reset();
                 flushed = false;
                 winStart = -1;
@@ -1469,6 +1926,17 @@ void DeckPlayer::startStems2Stream(std::shared_ptr<juce::AudioFormatReader> read
                 tmpI.moveFileTo(cacheDir.getChildFile("instrumental.wav"));
                 cacheDone = true;
                 stems2CacheDone.store(true);
+                // F3: la pasada cubrió la pista completa → publicar la
+                // envolvente de voz junto con el cierre de la caché.
+                if (vocalValid)
+                {
+                    auto env = finaliseVocalActivity(vocalSums, vocalCounts);
+                    if (!env.empty())
+                        publishIfCurrent(shared, generation, [this, vocal = std::move(env)]() mutable
+                        {
+                            publishVocalActivity(std::move(vocal));
+                        });
+                }
             }
             // El flush se drena siempre (el final de pista puede quedar sin
             // cubrir si el adelanto supera la ventana); el feed respeta la
@@ -1525,6 +1993,28 @@ void DeckPlayer::startStems2Stream(std::shared_ptr<juce::AudioFormatReader> read
                     const float* ic[2] = { oIL.data(), oIR.data() };
                     wI->writeFromFloatArrays(ic, 2, emitted);
                 }
+                if (vocalValid)
+                {
+                    int consumed = 0;
+                    while (consumed < emitted)
+                    {
+                        const juce::int64 pos = writeEnd44 + consumed;
+                        const int bucket = juce::jlimit(0, vocalPoints - 1,
+                            (int)((pos * (juce::int64)vocalPoints) / totalOut44));
+                        const juce::int64 bucketEnd = ((juce::int64)(bucket + 1) * totalOut44) / vocalPoints;
+                        int chunk = (int)juce::jmin((juce::int64)(emitted - consumed), bucketEnd - pos);
+                        if (chunk <= 0)
+                            chunk = emitted - consumed;
+                        const float* vl = oVL.data() + consumed;
+                        const float* vr = oVR.data() + consumed;
+                        double sum = 0.0;
+                        for (int i = 0; i < chunk; ++i)
+                            sum += (double)vl[i] * (double)vl[i] + (double)vr[i] * (double)vr[i];
+                        vocalSums[(size_t)bucket] += sum;
+                        vocalCounts[(size_t)bucket] += 2 * (juce::int64)chunk;
+                        consumed += chunk;
+                    }
+                }
                 if (!isCurrent())
                 {
                     killCache();
@@ -1540,7 +2030,7 @@ void DeckPlayer::startStems2Stream(std::shared_ptr<juce::AudioFormatReader> read
 
 void DeckPlayer::setHotCue(int index, double positionSeconds)
 {
-    if (index >= 0 && index < 4)
+    if (index >= 0 && index < numHotCues)
     {
         // P28: cuantizar al beat más cercano del grid del archivo si hay BPM.
         // Si no hay BPM (currentBpm/originalBpm en 0) la posición queda cruda.
@@ -1554,17 +2044,20 @@ void DeckPlayer::setHotCue(int index, double positionSeconds)
         auto uIdx = static_cast<size_t>(index);
         hotCues[uIdx].store(positionSeconds);
         hotCuesActive[uIdx].store(true);
+        // F6: guardar un cue manual desactiva Magic (el usuario toma control).
+        if (magicOn.exchange(false))
+            persistAutoCues();
     }
 }
 
 void DeckPlayer::jumpToHotCue(int index)
 {
-    if (index >= 0 && index < 4)
+    if (index >= 0 && index < numHotCues)
     {
-        auto uIdx = static_cast<size_t>(index);
-        if (hotCuesActive[uIdx].load())
+        const double position = getHotCue(index);
+        if (hasHotCue(index) && position > 0.0)
         {
-            setPosition(hotCues[uIdx].load());
+            setPosition(position);
             play();
         }
     }
@@ -1572,31 +2065,125 @@ void DeckPlayer::jumpToHotCue(int index)
 
 void DeckPlayer::clearHotCue(int index)
 {
-    if (index >= 0 && index < 4)
+    if (index >= 0 && index < numHotCues)
     {
         auto uIdx = static_cast<size_t>(index);
         hotCuesActive[uIdx].store(false);
+        // F6: borrar un cue manual también desactiva Magic.
+        if (magicOn.exchange(false))
+            persistAutoCues();
     }
 }
 
 bool DeckPlayer::hasHotCue(int index) const
 {
-    if (index >= 0 && index < 4)
-    {
-        auto uIdx = static_cast<size_t>(index);
-        return hotCuesActive[uIdx].load();
-    }
-    return false;
+    return index >= 0 && index < numHotCues && getHotCue(index) > 0.0;
 }
 
 double DeckPlayer::getHotCue(int index) const
 {
-    if (index >= 0 && index < 4)
+    if (index < 0 || index >= numHotCues)
+        return 0.0;
+
+    const auto uIdx = static_cast<size_t>(index);
+    // F6: con Magic activo manda el preset; los slots sin preset caen al cue
+    // manual del usuario (comportamiento acumulativo, no destructivo).
+    if (magicOn.load() && autoCuesReady.load())
     {
-        auto uIdx = static_cast<size_t>(index);
-        return hotCues[uIdx].load();
+        const double magic = autoCues[uIdx].load();
+        if (magic > 0.0)
+            return magic;
     }
-    return 0.0;
+
+    return hotCuesActive[uIdx].load() ? hotCues[uIdx].load() : 0.0;
+}
+
+void DeckPlayer::setMagicCuesEnabled(bool enabled)
+{
+    magicOn.store(enabled);
+    persistAutoCues();
+}
+
+void DeckPlayer::recomputeAutoCues()
+{
+    std::array<double, numHotCues> cues {};
+    const double duration = getLengthInSeconds();
+
+    if (!sections.empty() && duration > 0.0)
+    {
+        double bpm = getOriginalBpm();
+        if (bpm <= 20.0) bpm = sectionsBpm;
+        if (bpm <= 20.0) bpm = 120.0;
+        const double barSec = 4.0 * 60.0 / bpm;
+
+        const TrackSection* verse = nullptr;
+        const TrackSection* drop = nullptr;
+        const TrackSection* chorus = nullptr;
+        const TrackSection* outro = nullptr;
+        for (const auto& s : sections)
+        {
+            if (s.type == SectionType::Verse && verse == nullptr)       verse = &s;
+            else if (s.type == SectionType::Drop && drop == nullptr)    drop = &s;
+            else if (s.type == SectionType::Chorus && chorus == nullptr) chorus = &s;
+            else if (s.type == SectionType::Outro)                      outro = &s;
+        }
+
+        cues[0] = sections.front().startSec;
+
+        // Primera voz real (F3) o, sin stems, el inicio del primer verso.
+        double voiceStart = -1.0;
+        if (vocalActivityReady.load() && vocalActivity.size() >= 8)
+        {
+            for (size_t i = 0; i < vocalActivity.size(); ++i)
+            {
+                if (vocalActivity[i] > 0.25f)
+                {
+                    voiceStart = (double)i * duration / (double)vocalActivity.size();
+                    break;
+                }
+            }
+        }
+        if (voiceStart < 0.0 && verse != nullptr)
+            voiceStart = verse->startSec;
+        if (voiceStart >= 0.0)
+            cues[1] = juce::jmax(0.0, voiceStart - 4.0 * barSec);
+
+        if (drop != nullptr)         cues[2] = drop->startSec;
+        else if (chorus != nullptr)  cues[2] = chorus->startSec;
+
+        if (outro != nullptr)
+        {
+            cues[3] = outro->startSec;
+            cues[4] = juce::jmax(outro->startSec, outro->endSec - 8.0 * barSec);
+        }
+        else
+        {
+            cues[3] = juce::jmax(0.0, duration - 16.0 * barSec);
+            cues[4] = juce::jmax(0.0, duration - 8.0 * barSec);
+        }
+    }
+
+    bool any = false;
+    for (size_t i = 0; i < autoCues.size(); ++i)
+    {
+        const double c = (cues[i] > 0.0 && cues[i] < duration) ? cues[i] : 0.0;
+        autoCues[i].store(c);
+        any = any || c > 0.0;
+    }
+    autoCuesReady.store(any);
+    persistAutoCues();
+}
+
+void DeckPlayer::persistAutoCues()
+{
+    if (!currentFile.existsAsFile())
+        return;
+
+    std::array<double, numHotCues> cues {};
+    for (size_t i = 0; i < autoCues.size(); ++i)
+        cues[i] = autoCues[i].load();
+
+    LibraryCacheManager::getInstance().updateAutoCues(currentFile, cues, autoCuesVersion, magicOn.load());
 }
 
 void DeckPlayer::setLoop(double startSeconds, double lengthSeconds, bool enabled)
@@ -1636,6 +2223,47 @@ void DeckPlayer::setLoop(double startSeconds, double lengthSeconds, bool enabled
 void DeckPlayer::exitLoop()
 {
     loopActive.store(false);
+}
+
+void DeckPlayer::phraseLoop()
+{
+    if (!isLoaded() || !hasSections())
+        return;
+
+    const int index = sectionIndexAt(getPosition());
+    if (index < 0)
+        return;
+
+    const auto& section = sections[static_cast<size_t>(index)];
+    const double start = loopStartSeconds.load();
+    const double length = loopLengthSeconds.load();
+
+    // Toggle: si el loop activo cae dentro de esta sección, se suelta.
+    if (loopActive.load()
+        && start >= section.startSec - 0.01
+        && start + length <= section.endSec + 0.01)
+    {
+        exitLoop();
+        return;
+    }
+
+    setLoop(section.startSec, section.endSec - section.startSec, true);
+}
+
+void DeckPlayer::phraseJump(int direction)
+{
+    if (direction == 0 || !isLoaded() || !hasSections())
+        return;
+
+    const int index = sectionIndexAt(getPosition());
+    if (index < 0)
+        return;
+
+    const int target = index + (direction < 0 ? -1 : 1);
+    if (target < 0 || target >= static_cast<int>(sections.size()))
+        return;
+
+    setPosition(sections[static_cast<size_t>(target)].startSec);
 }
 
 double DeckPlayer::quantizedBeatPos(double pos, double firstBeat, double interval, double beats)
@@ -1703,6 +2331,7 @@ void DeckPlayer::setGridBpm(double bpm)
     gridBpmOverride.store(clamped);
     originalBpm.store(clamped);
     currentBpm.store(clamped * (1.0 + (double)pitchPercent.load() / 100.0));
+    if (detectedBpm.load() > 0.0) startSectionAnalysis();
 }
 
 void DeckPlayer::setFirstBeatOffset(double seconds)
@@ -1711,6 +2340,7 @@ void DeckPlayer::setFirstBeatOffset(double seconds)
     const double clamped = juce::jlimit(0.0, dur, seconds);
     gridOffsetOverride.store(clamped);
     firstBeatOffsetSeconds.store(clamped);
+    if (detectedBpm.load() > 0.0) startSectionAnalysis();
 }
 
 void DeckPlayer::resetGrid()
@@ -1721,6 +2351,7 @@ void DeckPlayer::resetGrid()
     originalBpm.store(bpm);
     currentBpm.store(bpm * (1.0 + (double)pitchPercent.load() / 100.0));
     firstBeatOffsetSeconds.store(detectedOffsetSeconds.load());
+    if (bpm > 0.0) startSectionAnalysis();
 }
 
 juce::String DeckPlayer::getTrackTitle() const
@@ -1751,6 +2382,56 @@ juce::Colour DeckPlayer::getTrackKeyColour() const
 {
     const juce::ScopedLock sl(lock);
     return KeyDetector::getCamelotColour(trackKey);
+}
+
+int DeckPlayer::keySectionIndexAt(double seconds) const
+{
+    if (keySections.empty() || !std::isfinite(seconds)
+        || seconds < keySections.front().startSec || seconds > keySections.back().endSec)
+        return -1;
+    const auto it = std::upper_bound(keySections.begin(), keySections.end(), seconds,
+                                     [](double sec, const KeySectionResult& section) { return sec < section.startSec; });
+    return static_cast<int>(std::distance(keySections.begin(), it)) - 1;
+}
+
+juce::String DeckPlayer::getDisplayKey() const
+{
+    const int index = keySectionIndexAt(getPosition());
+    if (index >= 0)
+        return keyLabel(keySections[static_cast<size_t>(index)].key);
+    const juce::ScopedLock sl(lock);
+    return trackKey;
+}
+
+juce::String DeckPlayer::getDisplayCamelot() const
+{
+    const int index = keySectionIndexAt(getPosition());
+    if (index >= 0)
+        return keySections[static_cast<size_t>(index)].key.camelot;
+    const juce::ScopedLock sl(lock);
+    return trackCamelot;
+}
+
+juce::Colour DeckPlayer::getDisplayKeyColour() const
+{
+    return KeyDetector::getCamelotColour(getDisplayCamelot());
+}
+
+bool DeckPlayer::isKeyModulating() const
+{
+    if (!keySectionsReady.load() || dominantKeySection < 0) return false;
+    const int index = keySectionIndexAt(getPosition());
+    if (index < 0 || index == dominantKeySection) return false;
+    const auto& current = keySections[static_cast<size_t>(index)].key;
+    const auto& dominant = keySections[static_cast<size_t>(dominantKeySection)].key;
+    return current.camelot != dominant.camelot;
+}
+
+juce::String DeckPlayer::getDominantKey() const
+{
+    if (dominantKeySection < 0 || dominantKeySection >= static_cast<int>(keySections.size()))
+        return {};
+    return keyLabel(keySections[static_cast<size_t>(dominantKeySection)].key);
 }
 
 void DeckPlayer::computeQuickOverview(juce::AudioFormatReader* reader, size_t numPoints,

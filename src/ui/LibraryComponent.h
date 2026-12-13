@@ -6,6 +6,7 @@
 #include "LucideIcons.h"
 #include "FolderTreeComponent.h"
 #include "AIMatchView.h"
+#include "../audio/TrackSection.h"
 #include "../services/LanguageManager.h"
 #include <vector>
 #include <functional>
@@ -27,6 +28,10 @@ struct TrackItem
     bool isDemo { false };
     // Valoración personal (0 = sin valorar; 1–5 estrellas).
     int rating { 0 };
+    // F8: firma de estructura de la caché F0 (p. ej. «I2-V8-B2-D8-O2») y
+    // secciones reales para pintar el icono de estructura de la fila.
+    juce::String structureSignature;
+    std::vector<TrackSection> sections;
 };
 
 class LibraryComponent : public juce::Component,
@@ -82,7 +87,7 @@ public:
     void importFolder();
     void scanFolderRecursive(const juce::File& folder);
     void scanDownloadsFolder();
-    void addTrack(const juce::File& file, const juce::String& folderTag = "Todas las Pistas", const juce::String& rootFolder = {}, bool isDemo = false);
+    TrackItem addTrack(const juce::File& file, const juce::String& folderTag = "Todas las Pistas", const juce::String& rootFolder = {}, bool isDemo = false);
     void filterTracks(const juce::String& query);
     void unsyncFolder(const juce::String& folderPath);
 
@@ -105,6 +110,9 @@ public:
     // Fix duración (#22): el scanner de fondo también reporta la duración
     // medida, para corregir entradas de cache envenenadas con 0.
     void updateTrackBpmAndKey(const juce::File& file, double bpm, const juce::String& key, double duration = 0.0);
+    // F8: el scanner de fondo publica la firma de estructura y sus secciones.
+    void updateTrackStructure(const juce::File& file, const juce::String& signature,
+                              const std::vector<TrackSection>& sections);
 
     // P17: playlists
     void refreshPlaylists();
@@ -197,6 +205,7 @@ private:
     juce::Label tableHeaderTitle;
     juce::TextEditor searchBox;
     DjButton addBtn;
+    DjButton columnsBtn;
 
     // Declarado antes de `table` para que viva más que el header que lo usa.
     std::unique_ptr<DjLookAndFeel> headerLookAndFeel;
@@ -205,6 +214,13 @@ private:
     void saveColumnLayout();
     void restoreColumnLayout();
     int boundaryColumnFromX(int x) const;
+
+    // Selector de columnas (Fase 10): menú propio + invariante «al menos una visible».
+    void showColumnChooser();
+    void applyColumnVisibility(int columnId, bool shouldBeVisible);
+    int countVisibleColumns() const;
+    void enforceAtLeastOneVisibleColumn();
+    void saveColumnLayoutSoon();
 
     // Timer propio: el Timer de LibraryComponent ya se usa para el polling de stems.
     class LayoutSaveTimer : public juce::Timer
@@ -219,6 +235,8 @@ private:
 
     LayoutSaveTimer layoutSaveTimer { *this };
     bool suppressLayoutSave { false };
+    bool enforcingColumnVisibility { false };
+    int lastVisibleColumnId { 3 };
     int hoveredBoundaryColumn { -1 };
     double lastBoundaryClickMs { 0.0 };
     juce::Point<int> lastBoundaryClickPos;

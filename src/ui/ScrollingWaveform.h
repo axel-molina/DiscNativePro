@@ -20,11 +20,14 @@ public:
     void timerCallback() override;
     void visibilityChanged() override;
 
-    // Mitad superior = Deck 1, inferior = Deck 2. Clic suelto = sin seek;
-    // arrastre horizontal = mover la posición de ese deck de forma relativa;
-    // rueda = zoom compartido (espejo de VerticalWaveform, eje X).
+    // Mitad superior = Deck 1, inferior = Deck 2. Clic suelto = sin seek
+    // absoluto; F5: un tap (sin arrastre) salta al inicio de la sección
+    // detectada bajo el cursor. Arrastre horizontal = mover la posición de ese
+    // deck de forma relativa; rueda = zoom compartido (espejo de
+    // VerticalWaveform, eje X).
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseDrag(const juce::MouseEvent& e) override;
+    void mouseUp(const juce::MouseEvent& e) override;
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
 
 private:
@@ -44,6 +47,9 @@ private:
     bool zoomInitialised { false };
     double lastPos1 { -1.0 };
     double lastPos2 { -1.0 };
+    juce::uint32 lastSections1 { 0 }, lastSections2 { 0 };
+    size_t lastPeaks1 { 0 }, lastPeaks2 { 0 };
+    size_t lastVocal1 { 0 }, lastVocal2 { 0 };
 
     // Mismo criterio que VerticalWaveform (P40): repintar al cambiar el loop
     // aunque el transporte este parado.
@@ -63,6 +69,19 @@ private:
 
     LoopState lastLoop1;
     LoopState lastLoop2;
+
+    // F7: badges de acciones pre-cargadas con Cmd/Ctrl+clic. Solo espejo de
+    // UI: la cola real vive en DeckPlayer y la drena el hilo de audio.
+    struct PendingBadge
+    {
+        int deck { 0 };
+        int sectionIndex { -1 };
+        double startSec { 0.0 };
+        double endSec { 0.0 };
+        int order { 0 };
+    };
+    std::vector<PendingBadge> pendingBadges;
+    void prunePendingBadges();
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ScrollingWaveform)
 };

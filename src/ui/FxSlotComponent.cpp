@@ -49,6 +49,40 @@ FxSlotComponent::FxSlotComponent(FxSlot& fxSlot)
     };
     addAndMakeVisible(onBtn);
 
+    // F9: FILT enlaza el filtro del canal al FX como macro (fuente -1..+1).
+    filtBtn.setText("FILT");
+    filtBtn.setFontSize(8.5f);
+    filtBtn.setCornerRadius(3.0f);
+    filtBtn.setTooltip(LanguageManager::trUtf8(
+        "Enlaza el filtro del canal al efecto: girar el filtro modula el FX",
+        "Links the channel filter to the effect: turning the filter modulates the FX"));
+    filtBtn.onClick = [this]() {
+        const bool linking = slot.modSource.load() != 0;
+        slot.modSource.store(linking ? 0 : -1);
+        if (linking && slot.modDepth.load() <= 0.0f)
+            slot.modDepth.store(0.25f);
+        updateUiFromSlot();
+        if (onMacroChanged)
+            onMacroChanged();
+    };
+    addAndMakeVisible(filtBtn);
+
+    modDepthSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+    modDepthSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+    modDepthSlider.setRange(0.05, 1.0, 0.01);
+    modDepthSlider.setValue(slot.modDepth.load() > 0.0f ? slot.modDepth.load() : 0.25, juce::dontSendNotification);
+    modDepthSlider.setColour(juce::Slider::thumbColourId, juce::Colour::fromRGB(96, 165, 250));
+    modDepthSlider.setColour(juce::Slider::trackColourId, juce::Colour::fromRGB(37, 99, 235));
+    modDepthSlider.setColour(juce::Slider::backgroundColourId, juce::Colour::fromRGB(30, 34, 46));
+    modDepthSlider.setTooltip(LanguageManager::trUtf8(
+        "Profundidad del macro de filtro", "Filter macro depth"));
+    modDepthSlider.onValueChange = [this]() {
+        slot.modDepth.store(static_cast<float>(modDepthSlider.getValue()));
+        if (onMacroChanged)
+            onMacroChanged();
+    };
+    addChildComponent(modDepthSlider);
+
     // Parameter division button
     paramBtn.setText(getParamText());
     paramBtn.setFontSize(9.5f);
@@ -122,11 +156,19 @@ void FxSlotComponent::resized()
     auto botRow = area.removeFromTop(21);
     onBtn.setBounds(botRow.removeFromLeft(26));
     botRow.removeFromLeft(3);
+    const bool depthVisible = slot.modSource.load() == 0;
+    filtBtn.setBounds(botRow.removeFromLeft(30));
+    botRow.removeFromLeft(3);
     paramBtn.setBounds(botRow.removeFromLeft(30));
     botRow.removeFromLeft(3);
 
     dryLabel.setBounds(botRow.removeFromLeft(10));
     wetLabel.setBounds(botRow.removeFromRight(10));
+    if (depthVisible)
+    {
+        modDepthSlider.setBounds(botRow.removeFromRight(52).reduced(1, 0));
+        botRow.removeFromRight(4);
+    }
     wetDrySlider.setBounds(botRow.reduced(1, 0));
 }
 
@@ -151,6 +193,27 @@ void FxSlotComponent::updateUiFromSlot()
                                juce::Colour::fromRGB(36, 41, 54));
     }
 
+    // F9: estado del macro de filtro (azul cuando enlazado).
+    const bool linked = slot.modSource.load() == 0;
+    if (linked)
+    {
+        filtBtn.setCustomColours(juce::Colour::fromRGB(37, 99, 235),
+                                 juce::Colours::white,
+                                 juce::Colours::transparentBlack,
+                                 UiPalette::accentBright);
+    }
+    else
+    {
+        filtBtn.setCustomColours(juce::Colour::fromRGB(22, 25, 34),
+                                 juce::Colour::fromRGB(100, 116, 139),
+                                 juce::Colours::transparentBlack,
+                                 juce::Colour::fromRGB(36, 41, 54));
+    }
+    modDepthSlider.setVisible(linked);
+    if (linked)
+        modDepthSlider.setValue(slot.modDepth.load(), juce::dontSendNotification);
+
+    resized();
     repaint();
 }
 

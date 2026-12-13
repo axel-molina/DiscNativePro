@@ -11,6 +11,7 @@
 #include "LucideIcons.h"
 #include "DjButton.h"
 #include "MidiMappingTableComponent.h"
+#include "QrCodeDjHistoryComponent.h"
 
 class SettingsModalComponent : public juce::Component,
                                public LanguageManager::Listener,
@@ -45,6 +46,7 @@ private:
     void setupDonateTab();
     void setupDesignTab();
     void setupVersionTab();
+    void setupQrCodeDjTab();
     void checkUpdatesFromUI();
     void openColourPicker(int band); // 0 = graves, 1 = medios, 2 = agudos
     void refreshDesignSwatches();
@@ -63,10 +65,11 @@ private:
     enum class StemsModel { fourStem, twoStem };
     void startStemsModelDownload(StemsModel which);
     void refreshAiModelOptions();
+    void refreshQrCodeDjStatus();
 
     AudioEngine& audioEngine;
     MidiManager& midi;
-    int activeTab = 0; // 0: General, 1: Dispositivos, 2: Sonido, 3: MIDI, 4: Shortcuts, 5: Streaming, 6: IA, 7: Donar, 8: Diseño, 9: Versión
+    int activeTab = 0; // 0: General, 1: Dispositivos, 2: Sonido, 3: MIDI, 4: Shortcuts, 5: Streaming, 6: IA, 7: Donar, 8: Diseño, 9: Versión, 10: Transmitir, 11: QRCodeDj
 
     // Tab buttons
     DjButton tabGeneralBtn;
@@ -80,6 +83,7 @@ private:
     DjButton tabDesignBtn;
     DjButton tabVersionBtn;
     DjButton tabTransmitBtn;
+    DjButton tabQrCodeDjBtn;
 
     // --- Tab 0: General Controls ---
     juce::Label languageSectionLabel;
@@ -94,6 +98,7 @@ private:
     juce::Label pitchRangeLabel;
     juce::ComboBox pitchRangeCombo;
     juce::ToggleButton autoCueToggle;
+    juce::ToggleButton magicCuesDefaultToggle; // F6: Magic Cues al cargar una pista
     juce::ToggleButton ytAutoplayToggle;
 
     juce::Label generalSectionDisplay;
@@ -244,6 +249,27 @@ private:
     DjButton podcastExportBtn;
     juce::Label podcastStatusBadge;
     bool isExportingPodcast { false };
+
+    // --- Tab 11: QRCodeDj (pedidos del público, automatizados) ---
+    juce::Label qrTitleLabel;
+    juce::Label qrDescLabel;
+    juce::ToggleButton qrEnabledToggle;
+    juce::Label qrStatusBadge;
+    juce::Label qrTokenLabel;
+    juce::TextEditor qrTokenEditor;
+    DjButton qrSaveTokenBtn;
+    DjButton qrClearTokenBtn;
+    juce::Label qrTestStatusLabel;
+    DjButton qrTestBtn;
+    juce::Label qrIntervalLabel;
+    juce::ComboBox qrIntervalCombo;
+    juce::Label qrCooldownLabel;
+    juce::ComboBox qrCooldownCombo;
+    juce::Label qrUrlLabel;
+    juce::TextEditor qrUrlEditor;
+    juce::Label qrInfoCard;
+    juce::Label qrHistoryTitle;
+    QrCodeDjHistoryComponent qrHistoryPanel;
 
     // --- Tab 6: Inteligencia Artificial (AI Match) Controls ---
     juce::Label aiSectionTitle;

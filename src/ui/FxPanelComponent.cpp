@@ -1,9 +1,11 @@
 #include "FxPanelComponent.h"
+#include "../audio/AudioEngine.h"
 #include "../services/LanguageManager.h"
 #include "UiPalette.h"
 
 FxPanelComponent::FxPanelComponent(DjMixer& djMixer)
-    : slot1_1(djMixer.getFxChain(0).getSlot(0)),
+    : mixer(djMixer),
+      slot1_1(djMixer.getFxChain(0).getSlot(0)),
       slot1_2(djMixer.getFxChain(0).getSlot(1)),
       slot1_3(djMixer.getFxChain(0).getSlot(2)),
       slot2_1(djMixer.getFxChain(1).getSlot(0)),
@@ -48,6 +50,75 @@ FxPanelComponent::FxPanelComponent(DjMixer& djMixer)
     addAndMakeVisible(slot2_1);
     addAndMakeVisible(slot2_2);
     addAndMakeVisible(slot2_3);
+
+    // F9: cada slot avisa al panel para persistir su macro de filtro.
+    for (auto* slotComponent : { &slot1_1, &slot1_2, &slot1_3, &slot2_1, &slot2_2, &slot2_3 })
+        slotComponent->onMacroChanged = [this]() { saveMacroSettings(); };
+    applyMacroSettings();
+}
+
+void FxPanelComponent::applyMacroSettings()
+{
+    auto file = AudioEngine::getSettingsFile();
+    if (file.existsAsFile())
+    {
+        const auto json = juce::JSON::parse(file);
+        if (json.isObject())
+        {
+            if (auto* entries = json.getDynamicObject()->getProperty("fxMacro").getArray())
+            {
+                int index = 0;
+                for (int deck = 0; deck < 2; ++deck)
+                {
+                    for (int i = 0; i < DeckFxChain::numSlots && index < entries->size(); ++i, ++index)
+                    {
+                        auto* obj = (*entries)[index].getDynamicObject();
+                        if (obj == nullptr)
+                            continue;
+                        auto& slot = mixer.getFxChain(deck).getSlot(i);
+                        if (obj->hasProperty("modSource"))
+                            slot.modSource.store((int) obj->getProperty("modSource") == 0 ? 0 : -1);
+                        if (obj->hasProperty("modDepth"))
+                            slot.modDepth.store(juce::jlimit(0.0f, 1.0f,
+                                                             (float) (double) obj->getProperty("modDepth")));
+                        if (obj->hasProperty("modTarget"))
+                            slot.modTarget.store((int) obj->getProperty("modTarget") == 1 ? 1 : 0);
+                    }
+                }
+            }
+        }
+    }
+
+    for (auto* slotComponent : { &slot1_1, &slot1_2, &slot1_3, &slot2_1, &slot2_2, &slot2_3 })
+        slotComponent->updateUiFromSlot();
+}
+
+void FxPanelComponent::saveMacroSettings()
+{
+    auto file = AudioEngine::getSettingsFile();
+    juce::var json;
+    if (file.existsAsFile())
+        json = juce::JSON::parse(file);
+    if (! json.isObject())
+        json = juce::var(new juce::DynamicObject());
+
+    juce::Array<juce::var> entries;
+    for (int deck = 0; deck < 2; ++deck)
+    {
+        auto& chain = mixer.getFxChain(deck);
+        for (int i = 0; i < DeckFxChain::numSlots; ++i)
+        {
+            const auto& slot = chain.getSlot(i);
+            auto* entry = new juce::DynamicObject();
+            entry->setProperty("modSource", slot.modSource.load());
+            entry->setProperty("modDepth", (double) slot.modDepth.load());
+            entry->setProperty("modTarget", slot.modTarget.load());
+            entries.add(juce::var(entry));
+        }
+    }
+
+    json.getDynamicObject()->setProperty("fxMacro", entries);
+    file.replaceWithText(juce::JSON::toString(json, true));
 }
 
 void FxPanelComponent::paint(juce::Graphics& g)

@@ -5,6 +5,7 @@
 #include "../audio/DeckPlayer.h"
 #include "JogWheel.h"
 #include "OverviewWaveform.h"
+#include "SectionPanelComponent.h"
 #include "MarqueeLabel.h"
 #include "DjLookAndFeel.h"
 #include "CoverArtGenerator.h"
@@ -80,7 +81,9 @@ public:
     double getBpm() const { return deck.getBpm(); }
     juce::String getTrackTitle() const { return titleLabel.getText(); }
     juce::String getTrackArtist() const { return artistLabel.getText(); }
-    juce::String getTrackKey() const { return keyBadge.getText(); }
+    // F2: la biblioteca y el automix necesitan la clave de ENTRADA de la pista,
+    // no la del tramo que el badge muestra ahora mismo.
+    juce::String getTrackKey() const { return isVideoMode ? keyBadge.getText() : deck.getTrackKey(); }
     juce::String getVideoId() const { return loadedVideoId; }
     bool isLoaded() const { return deck.isLoaded() || isVideoMode; }
     // P45 (Notion #21): archivo cargado en esta bandeja (comparación para el
@@ -116,6 +119,9 @@ private:
     void updateLabels();
     void updateKeyLockButton();
     void updateKeyShiftDisplay();
+    // F2: pinta el badge con la tonalidad del tramo actual y el estado de
+    // modulación. force = true tras una carga (hay que repintar colores).
+    void refreshKeyBadge(bool force = false);
     void formatTime(double seconds, char* buffer, size_t bufferSize);
     // Resuelve título/autor reales cuando solo tenemos el ID (drag yt:ID).
     // No bloquea: carga inmediata + actualización async si el video sigue cargado.
@@ -167,6 +173,7 @@ private:
 
     // Overview Waveform
     OverviewWaveform overviewWaveform;
+    SectionPanelComponent sectionPanel;
 
     // Center Platter Turntable
     JogWheel jogWheel;
@@ -196,12 +203,21 @@ private:
     DjButton loopBeatsButton;
     DjButton loopNextButton;
 
-    // Hot Cue row (4 pads per deck, session-RAM only)
+    // Hot Cue row (F1: 8 pads por deck, color de paleta por índice)
     juce::Label hotCueRowLabel;
-    std::array<DjButton, 4> hotCueButtons;
-    std::array<int, 4> hotCueButtonShown { -1, -1, -1, -1 }; // cached (enabled,active) to avoid 60Hz repaint spam
+    std::array<DjButton, DeckPlayer::numHotCues> hotCueButtons;
+    DjButton magicCuesButton { "MAG" }; // F6: on/off del preset Magic Cues
+    // cached (enabled,active) to avoid 60Hz repaint spam
+    std::array<int, DeckPlayer::numHotCues> hotCueButtonShown { -1, -1, -1, -1, -1, -1, -1, -1 };
+    int magicCuesShown { -1 };
     void refreshHotCueButtons();
-    void persistHotCues(); // P27: guarda los 4 hotcues en la caché de biblioteca
+    void persistHotCues(); // P27: guarda los hotcues en la caché de biblioteca
+    // F7: Shift+clic en un stem aplica el cambio al terminar la sección actual.
+    void queueStemChangeAtBoundary(int stemIndex);
+    std::array<float, 4> stemQueuedTarget { -1.0f, -1.0f, -1.0f, -1.0f };
+    // L3: DeckPlayer::clearPendingActions() vacía la cola de F7, pero el estado
+    // visual de «programado» vive aquí y hay que reiniciarlo al cambiar de pista.
+    void resetStemQueueState();
 
     int currentLoopBeats { 4 };
 
@@ -209,6 +225,8 @@ private:
     DjButton jumpBackButton;    // ‹ salto cuantizado atras
     DjButton jumpSizeButton;    // cicla 1/2→1→2→4→8→16 beats
     DjButton jumpFwdButton;     // › salto cuantizado adelante
+    DjButton phraseLoopButton { "SEC" };  // F5: loop de la sección actual
+    DjButton phraseJumpButton { "JMP" };  // F5: salta a la sección siguiente
     DjButton rollPadButton;     // ROLL (hold)
     DjButton rollSizeButton;    // cicla 1/16→1/8→1/4→1/2→1→2 beats
     DjButton slipToggleButton;  // SLIP on/off
@@ -219,6 +237,7 @@ private:
     bool rollHeld { false };
     int rollPadShown { -1 }; // cache (looping) para no repintar a 60 Hz
     int slipShown { -1 };    // cache (slip on)
+    int phraseLoopShown { -1 }; // F5: cache (loop de sección activo)
     juce::String jumpSizeLabel(int idx) const;
     juce::String rollSizeLabel(int idx) const;
     void refreshPerformanceButtons();
@@ -232,6 +251,8 @@ private:
     bool stems2ModeShown { false };              // P25: modo VOC/INST vs VOC/DRM/BAS/OTH
     int stemsPollTick { 0 };                     // P23f: throttle 1 s del chequeo de adopción de stems
     void refreshStemButtons();
+    // Tooltip compuesto: refreshTooltips() no lo re-traduce, hay que rebuildarlo.
+    void updateStemButtonTooltips();
 
     juce::Image coverArtImage;
     DjLookAndFeel djLookAndFeel;

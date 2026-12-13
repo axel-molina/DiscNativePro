@@ -4,16 +4,64 @@
 
 #include <lame.h>
 
-#ifdef _WIN32
-    #define BROADCAST_POPEN  _popen
-    #define BROADCAST_PCLOSE _pclose
-#else
-    #define BROADCAST_POPEN  popen
-    #define BROADCAST_PCLOSE pclose
+#if JUCE_WINDOWS
+    // B3: CreateProcess / CreatePipe / WriteFile. JUCE ya trae windows.h en
+    // Windows, así que este include es idempotente y garantiza los símbolos.
+    #include <windows.h>
+    #include <string>
 #endif
 
 namespace
 {
+#if JUCE_WINDOWS
+    // B3: comillas según la regla del CRT, NO la de cmd.exe (esta ruta no pasa
+    // por ningún shell). Se entrecomilla lo que lleva espacios/tabs/comillas;
+    // una comilla interna se precede de backslash y los backslashes finales que
+    // la preceden se duplican (2n + \").
+    std::wstring quoteWinArg(const std::wstring& arg)
+    {
+        if (arg.find_first_of(L" \t\"") == std::wstring::npos)
+            return arg;
+
+        std::wstring out;
+        out.reserve(arg.size() + 8);
+        out.push_back(L'"');
+
+        size_t i = 0;
+        while (i < arg.size())
+        {
+            if (arg[i] == L'\\')
+            {
+                size_t n = 0;
+                while (i + n < arg.size() && arg[i + n] == L'\\')
+                    ++n;
+                i += n;
+                out.append((i < arg.size() && arg[i] == L'"') ? n * 2 : n, L'\\');
+            }
+            else if (arg[i] == L'"')
+            {
+                out.push_back(L'\\');
+                out.push_back(L'"');
+                ++i;
+            }
+            else
+            {
+                out.push_back(arg[i]);
+                ++i;
+            }
+        }
+
+        out.push_back(L'"');
+        return out;
+    }
+
+    // El puntero de toWideCharPointer() apuntaba a un String temporal y moría al
+    // final de la expresión: se copia a std::wstring manteniendo el original vivo.
+    std::wstring toWide(const juce::String& s)
+    {
+        return std::wstring(s.toWideCharPointer());
+    }
+#else
     // Escapado para /bin/sh: envuelve en comillas simples y sustituye cada '
     // interna por '"'"' (convencion POSIX). Sin esto, una stream key con
     // comillas/backticks/$(...) ejecutaria comandos via popen.
@@ -21,6 +69,7 @@ namespace
     {
         return "'" + value.replace("'", "'\\''") + "'";
     }
+#endif
 }
 
 BroadcastService::BroadcastService()
@@ -324,6 +373,78 @@ bool BroadcastService::launchFfmpeg()
 
     ffmpegLogFile.getParentDirectory().createDirectory();
 
+#if JUCE_WINDOWS
+    // B3: CreateProcess sin shell. Antes el comando se pasaba a _popen, que lo
+    // resuelve con cmd.exe: shellQuote usa comillas simples (cmd.exe no las
+    // interpreta) y una ingestUrl con &, | o > inyectaba comandos. Además
+    // '<ruta>\ffmpeg.exe' entre comillas simples no arrancaba en Windows.
+    // Ahora cada argumento viaja ya separado y el stderr va a un handle de
+    // archivo en vez de a la redirección "2> logfile".
+    const std::wstring ffmpegPath = toWide(ffmpeg.getFullPathName());
+    const std::wstring logPath    = toWide(ffmpegLogFile.getFullPathName());
+
+    std::wstring cmdLine = quoteWinArg(ffmpegPath) + L" -hide_banner -loglevel error -nostdin";
+    cmdLine += L" -f s16le -ar " + std::to_wstring((int) streamSampleRate);
+    cmdLine += L" -ac " + std::to_wstring(streamChannels);
+    cmdLine += L" -i pipe:0 -c:a aac -b:a " + std::to_wstring(config.bitrateKbps) + L"k";
+    cmdLine += L" -f flv " + quoteWinArg(toWide(config.ingestUrl));
+
+    SECURITY_ATTRIBUTES secAttr {};
+    secAttr.nLength = sizeof(secAttr);
+    secAttr.bInheritHandle = TRUE;
+
+    HANDLE readPipe = nullptr;
+    HANDLE writePipe = nullptr;
+    if (!CreatePipe(&readPipe, &writePipe, &secAttr, 0))
+    {
+        setError("No se pudo crear el pipe de audio");
+        return false;
+    }
+    // El hijo hereda solo el extremo de lectura. Si también heredara el de
+    // escritura, ffmpeg no vería EOF al cerrar el padre y no terminaría nunca.
+    SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+
+    const HANDLE logFile = CreateFileW(logPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                                       nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (logFile == INVALID_HANDLE_VALUE)
+    {
+        CloseHandle(readPipe);
+        CloseHandle(writePipe);
+        setError("No se pudo abrir el log de ffmpeg");
+        return false;
+    }
+    SetHandleInformation(logFile, HANDLE_FLAG_INHERIT, 1);
+
+    STARTUPINFOW startup {};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput  = readPipe;
+    startup.hStdOutput = logFile;
+    startup.hStdError  = logFile;
+
+    PROCESS_INFORMATION proc {};
+    if (!CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+                        nullptr, nullptr, &startup, &proc))
+    {
+        const auto err = GetLastError();
+        CloseHandle(readPipe);
+        CloseHandle(writePipe);
+        CloseHandle(logFile);
+        setError("No se pudo iniciar ffmpeg (error " + juce::String((int) err) + ")");
+        return false;
+    }
+
+    // La copia del padre del extremo de lectura sobra; la del hilo remoto tampoco.
+    CloseHandle(readPipe);
+    CloseHandle(proc.hThread);
+
+    ffmpegStdin     = writePipe;
+    ffmpegLogHandle = logFile;
+    ffmpegProcess   = proc.hProcess;
+
+    connected.store(true);
+    return true;
+#else
     // ffmpeg: PCM por stdin -> AAC -> FLV -> RTMP/RTMPS (TLS incluido en el build estatico)
     juce::String cmd = shellQuote(ffmpeg.getFullPathName())
                        + " -hide_banner -loglevel error -nostdin"
@@ -334,7 +455,7 @@ bool BroadcastService::launchFfmpeg()
                        + " -f flv " + shellQuote(config.ingestUrl)
                        + " 2> " + shellQuote(ffmpegLogFile.getFullPathName());
 
-    ffmpegPipe = BROADCAST_POPEN(cmd.toUTF8(), "w");
+    ffmpegPipe = popen(cmd.toUTF8(), "w");
     if (ffmpegPipe == nullptr)
     {
         setError("No se pudo iniciar ffmpeg");
@@ -346,29 +467,76 @@ bool BroadcastService::launchFfmpeg()
 
     connected.store(true);
     return true;
+#endif
 }
 
 void BroadcastService::closeFfmpeg()
 {
     connected.store(false);
 
+#if JUCE_WINDOWS
+    // B3: cerrar el extremo de escritura produce el EOF que termina a ffmpeg
+    // (acaba de codificar y hace el flush del FLV). Se espera de forma acotada y
+    // se termina a la fuerza si se queda colgado: sin esto quedarían encoders
+    // huérfanos tras cada parada del broadcast.
+    if (ffmpegStdin != nullptr)
+    {
+        CloseHandle(static_cast<HANDLE>(ffmpegStdin));
+        ffmpegStdin = nullptr;
+    }
+
+    if (ffmpegProcess != nullptr)
+    {
+        auto* proc = static_cast<HANDLE>(ffmpegProcess);
+        ffmpegProcess = nullptr;
+        if (WaitForSingleObject(proc, 3000) != WAIT_OBJECT_0)
+            TerminateProcess(proc, 1);
+        CloseHandle(proc);
+    }
+
+    if (ffmpegLogHandle != nullptr)
+    {
+        CloseHandle(static_cast<HANDLE>(ffmpegLogHandle));
+        ffmpegLogHandle = nullptr;
+    }
+#else
     if (ffmpegPipe != nullptr)
     {
         auto* pipe = ffmpegPipe;
         ffmpegPipe = nullptr;
-        BROADCAST_PCLOSE(pipe);
+        pclose(pipe);
     }
+#endif
 }
 
 bool BroadcastService::writePcmToFfmpeg(const short* interleaved, int numFrames)
 {
+    const size_t numBytes = (size_t) numFrames * (size_t) streamChannels * sizeof(short);
+
+#if JUCE_WINDOWS
+    if (ffmpegStdin == nullptr)
+        return false;
+
+    // WriteFile puede escribir menos de lo pedido (pipe lleno): bucle corto.
+    size_t written = 0;
+    while (written < numBytes)
+    {
+        DWORD chunk = 0;
+        const void* base = reinterpret_cast<const char*>(interleaved) + written;
+        if (!WriteFile(static_cast<HANDLE>(ffmpegStdin), base, (DWORD) (numBytes - written),
+                       &chunk, nullptr)
+            || chunk == 0)
+            return false;
+        written += chunk;
+    }
+#else
     if (ffmpegPipe == nullptr)
         return false;
 
-    const size_t numBytes = (size_t) numFrames * (size_t) streamChannels * sizeof(short);
     const size_t written = std::fwrite(interleaved, 1, numBytes, ffmpegPipe);
     if (written != numBytes)
         return false;
+#endif
 
     bytesSent.fetch_add((int64_t) numBytes, std::memory_order_relaxed);
     return true;

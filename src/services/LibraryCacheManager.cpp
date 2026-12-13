@@ -1,4 +1,6 @@
 #include "LibraryCacheManager.h"
+#include "../audio/SectionAnalyzer.h"
+#include <limits>
 
 LibraryCacheManager& LibraryCacheManager::getInstance()
 {
@@ -9,11 +11,56 @@ LibraryCacheManager& LibraryCacheManager::getInstance()
 LibraryCacheManager::LibraryCacheManager()
 {
     loadCache();
+    // A3: el worker nace con el singleton (no de forma perezosa) para que
+    // requestSave() no necesite un mutex extra. Se apaga en el destructor.
+    saveWorker = std::make_unique<SaveWorker>(*this);
+    saveWorker->startThread();
 }
 
 LibraryCacheManager::~LibraryCacheManager()
 {
+    // A3: stopThread(-1) señala la salida, despierta el wait y hace join. Hay que
+    // hacerlo explícitamente porque ~Thread primero assertion-ea !isThreadRunning()
+    // y el worker no puede sobrevivir al objeto cuyo saveCache() invoca.
+    saveWorker->stopThread(-1);
+    saveWorker.reset();
+    // Flush síncrono de lo pendiente (mismo comportamiento que antes).
     saveCache();
+}
+
+void LibraryCacheManager::requestSave()
+{
+    // A3: encolar, nunca serializar aquí. requestSave() se llama fuera de
+    // cacheMutex (saveCache() lo toma y std::mutex no es recursivo).
+    saveWorker->request();
+}
+
+void LibraryCacheManager::SaveWorker::run()
+{
+    while (! threadShouldExit())
+    {
+        // Poll corto como red de seguridad: request() despierta el wait con
+        // notify(), así que un update aislado no espera hasta el próximo poll.
+        wait((double) pollMs);
+        if (threadShouldExit())
+            break;
+
+        if (! pending.exchange(false, std::memory_order_acq_rel))
+            continue;
+
+        // A3: ventana de debounce. Una ráfaga (scanner + BPM + hot cues + stems)
+        // produce un solo guardado por ventana en vez de uno por actualización.
+        const juce::uint32 sinceLast = juce::Time::getMillisecondCounter() - lastSaveMs;
+        if (sinceLast < (juce::uint32) debounceMs)
+        {
+            pending.store(true, std::memory_order_release);
+            wait((double)(debounceMs - sinceLast));
+            continue;
+        }
+
+        owner.saveCache();
+        lastSaveMs = juce::Time::getMillisecondCounter();
+    }
 }
 
 juce::File LibraryCacheManager::getCacheFile() const
@@ -79,19 +126,42 @@ void LibraryCacheManager::storeTrack(const juce::File& file, const CachedTrackMe
 
     {
         std::lock_guard<std::mutex> lock(cacheMutex);
-        cache[path] = meta;
+        auto updated = meta;
+        const auto existing = cache.find(path);
+        if (existing != cache.end() && existing->second.lastModifiedTime == meta.lastModifiedTime
+            && existing->second.fileSizeBytes == meta.fileSizeBytes)
+        {
+            if (updated.sections.empty())
+            {
+                updated.sections = existing->second.sections;
+                updated.structureSignature = existing->second.structureSignature;
+                updated.sectionsBpm = existing->second.sectionsBpm;
+                updated.sectionsOffset = existing->second.sectionsOffset;
+                updated.sectionsVersion = existing->second.sectionsVersion;
+            }
+            if (updated.keySections.empty())
+            {
+                updated.keySections = existing->second.keySections;
+                updated.keySectionsVersion = existing->second.keySectionsVersion;
+            }
+            if (updated.vocalActivity.empty())
+            {
+                updated.vocalActivity = existing->second.vocalActivity;
+                updated.vocalActivityVersion = existing->second.vocalActivityVersion;
+            }
+            if (updated.autoCuesVersion == 0)
+            {
+                updated.autoCues = existing->second.autoCues;
+                updated.autoCuesVersion = existing->second.autoCuesVersion;
+                updated.magicOn = existing->second.magicOn;
+            }
+        }
+        cache[path] = std::move(updated);
         isDirty = true;
     }
 
     if (autoSave)
-    {
-        auto now = juce::Time::getMillisecondCounter();
-        if (now - lastSaveTick > 5000)
-        {
-            saveCache();
-            lastSaveTick = now;
-        }
-    }
+        requestSave(); // A3: el debounce y la serialización viven en SaveWorker
 }
 
 void LibraryCacheManager::updateBpmAndKey(const juce::File& file, double bpm, const juce::String& key, double duration)
@@ -126,14 +196,7 @@ void LibraryCacheManager::updateBpmAndKey(const juce::File& file, double bpm, co
     }
 
     if (updated)
-    {
-        auto now = juce::Time::getMillisecondCounter();
-        if (now - lastSaveTick > 3000)
-        {
-            saveCache();
-            lastSaveTick = now;
-        }
-    }
+        requestSave(); // A3
 }
 
 void LibraryCacheManager::updateGrid(const juce::File& file, double gridBpm, double gridFirstBeatOffset)
@@ -162,17 +225,10 @@ void LibraryCacheManager::updateGrid(const juce::File& file, double gridBpm, dou
     }
 
     if (updated)
-    {
-        auto now = juce::Time::getMillisecondCounter();
-        if (now - lastSaveTick > 3000)
-        {
-            saveCache();
-            lastSaveTick = now;
-        }
-    }
+        requestSave(); // A3
 }
 
-void LibraryCacheManager::updateHotCues(const juce::File& file, const std::array<double, 4>& hotCues)
+void LibraryCacheManager::updateHotCues(const juce::File& file, const std::array<double, 8>& hotCues)
 {
     auto path = file.getFullPathName();
     bool updated = false;
@@ -195,14 +251,7 @@ void LibraryCacheManager::updateHotCues(const juce::File& file, const std::array
     }
 
     if (updated)
-    {
-        auto now = juce::Time::getMillisecondCounter();
-        if (now - lastSaveTick > 3000)
-        {
-            saveCache();
-            lastSaveTick = now;
-        }
-    }
+        requestSave(); // A3
 }
 
 int LibraryCacheManager::getRating(const juce::File& file)
@@ -235,9 +284,11 @@ void LibraryCacheManager::updateRating(const juce::File& file, int rating)
         isDirty = true;
     }
 
-    // Guardado síncrono (D9): acción discreta y de baja frecuencia. Fuera del
-    // lock para evitar el interbloqueo con el snapshot interno de saveCache().
-    saveCache();
+    // A3: era guardado síncrono (D9, «acción discreta y de baja frecuencia») y
+    // serializaba la biblioteca COMPLETA en el hilo de UI en cada clic de
+    // estrella. Se encola: el worker persiste fuera de la UI con la misma ventana
+    // de debounce que el resto de updates.
+    requestSave();
 }
 
 void LibraryCacheManager::updateStemsStatus(const juce::File& file, const juce::String& status, const juce::String& dir)
@@ -264,14 +315,7 @@ void LibraryCacheManager::updateStemsStatus(const juce::File& file, const juce::
     }
 
     if (updated)
-    {
-        auto now = juce::Time::getMillisecondCounter();
-        if (now - lastSaveTick > 3000)
-        {
-            saveCache();
-            lastSaveTick = now;
-        }
-    }
+        requestSave(); // A3
 }
 
 juce::String LibraryCacheManager::getStemsStatus(const juce::File& file)
@@ -290,6 +334,110 @@ bool LibraryCacheManager::hasStemsJobInProgress()
         if (meta.stemsStatus == "processing")
             return true;
     return false;
+}
+
+void LibraryCacheManager::updateSections(const juce::File& file, const std::vector<TrackSection>& sections,
+                                         double bpm, double firstBeatOffset)
+{
+    const auto modTime = file.getLastModificationTime().toMilliseconds();
+    const auto size = file.getSize();
+    {
+        std::lock_guard<std::mutex> guard(cacheMutex);
+        auto& meta = cache[file.getFullPathName()];
+        if (meta.lastModifiedTime != modTime || meta.fileSizeBytes != size)
+        {
+            const int rating = meta.rating;
+            meta = CachedTrackMetadata{};
+            meta.rating = rating;
+            meta.title = file.getFileNameWithoutExtension();
+            meta.lastModifiedTime = modTime;
+            meta.fileSizeBytes = size;
+        }
+        meta.sections = sections;
+        meta.sectionsBpm = bpm;
+        meta.sectionsOffset = firstBeatOffset;
+        meta.sectionsVersion = SectionAnalyzer::version;
+        meta.structureSignature = sectionStructureSignature(sections);
+        if (!sections.empty()) meta.duration = sections.back().endSec;
+        isDirty = true;
+    }
+    requestSave(); // A3
+}
+
+void LibraryCacheManager::updateKeySections(const juce::File& file, const std::vector<KeySectionResult>& keySections)
+{
+    auto path = file.getFullPathName();
+
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        auto it = cache.find(path);
+        if (it == cache.end())
+        {
+            // Entrada mínima con la misma firma de validez que usa getTrack().
+            CachedTrackMetadata meta;
+            meta.title = file.getFileNameWithoutExtension();
+            meta.lastModifiedTime = file.getLastModificationTime().toMilliseconds();
+            meta.fileSizeBytes = file.getSize();
+            it = cache.emplace(path, std::move(meta)).first;
+        }
+        it->second.keySections = keySections;
+        it->second.keySectionsVersion = KeyDetector::keySectionsVersion;
+        isDirty = true;
+    }
+
+    requestSave(); // A3
+}
+
+void LibraryCacheManager::updateVocalActivity(const juce::File& file, const std::vector<float>& activity, int version)
+{
+    if (activity.empty() || version <= 0)
+        return;
+    auto path = file.getFullPathName();
+
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        auto it = cache.find(path);
+        if (it == cache.end())
+        {
+            // Entrada mínima con la misma firma de validez que usa getTrack().
+            CachedTrackMetadata meta;
+            meta.title = file.getFileNameWithoutExtension();
+            meta.lastModifiedTime = file.getLastModificationTime().toMilliseconds();
+            meta.fileSizeBytes = file.getSize();
+            it = cache.emplace(path, std::move(meta)).first;
+        }
+        it->second.vocalActivity = activity;
+        it->second.vocalActivityVersion = version;
+        isDirty = true;
+    }
+
+    requestSave(); // A3
+}
+
+void LibraryCacheManager::updateAutoCues(const juce::File& file, const std::array<double, 8>& cues,
+                                         int version, bool magicOn)
+{
+    auto path = file.getFullPathName();
+
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        auto it = cache.find(path);
+        if (it == cache.end())
+        {
+            // Entrada mínima con la misma firma de validez que usa getTrack().
+            CachedTrackMetadata meta;
+            meta.title = file.getFileNameWithoutExtension();
+            meta.lastModifiedTime = file.getLastModificationTime().toMilliseconds();
+            meta.fileSizeBytes = file.getSize();
+            it = cache.emplace(path, std::move(meta)).first;
+        }
+        it->second.autoCues = cues;
+        it->second.autoCuesVersion = version;
+        it->second.magicOn = magicOn;
+        isDirty = true;
+    }
+
+    requestSave(); // A3
 }
 
 void LibraryCacheManager::loadCache()
@@ -336,11 +484,161 @@ void LibraryCacheManager::loadCache()
                 meta.gridFirstBeatOffset = static_cast<double>(itemObj->getProperty("gridOffset"));
                 if (auto* hcArr = itemObj->getProperty("hotCues").getArray())
                 {
-                    for (int i = 0; i < 4 && i < (int)hcArr->size(); ++i)
+                    // F1: las cachés viejas de 4 cues cargan y completan con 0.
+                    for (int i = 0; i < 8 && i < (int)hcArr->size(); ++i)
                         meta.hotCues[static_cast<size_t>(i)] = static_cast<double>((*hcArr)[i]);
                 }
                 meta.stemsStatus = itemObj->getProperty("stemsStatus").toString();
                 meta.stemsDir = itemObj->getProperty("stemsDir").toString();
+                const auto finiteNumber = [](const juce::var& value)
+                {
+                    return (value.isInt() || value.isInt64() || value.isDouble())
+                        && std::isfinite(static_cast<double>(value));
+                };
+                const auto& version = itemObj->getProperty("sectionsVersion");
+                const auto& sectionsBpm = itemObj->getProperty("sectionsBpm");
+                const auto& sectionsOffset = itemObj->getProperty("sectionsOffset");
+                if ((version.isInt() || version.isInt64()) && static_cast<juce::int64>(version) == SectionAnalyzer::version
+                    && finiteNumber(sectionsBpm) && finiteNumber(sectionsOffset))
+                {
+                    meta.sectionsVersion = SectionAnalyzer::version;
+                    meta.sectionsBpm = static_cast<double>(sectionsBpm);
+                    meta.sectionsOffset = static_cast<double>(sectionsOffset);
+                }
+                if (auto* arr = itemObj->getProperty("sections").getArray();
+                    meta.sectionsVersion == SectionAnalyzer::version && arr != nullptr && arr->size() <= 14)
+                {
+                    for (const auto& value : *arr)
+                    {
+                        auto* section = value.getDynamicObject();
+                        if (section == nullptr || !finiteNumber(section->getProperty("s"))
+                            || !finiteNumber(section->getProperty("e")) || !finiteNumber(section->getProperty("t"))
+                            || !finiteNumber(section->getProperty("b")))
+                        {
+                            meta.sections.clear();
+                            break;
+                        }
+                        const double type = static_cast<double>(section->getProperty("t"));
+                        const double bars = static_cast<double>(section->getProperty("b"));
+                        if (type < 0.0 || type > static_cast<int>(SectionType::Outro) || type != std::floor(type)
+                            || bars < 0.0 || bars > std::numeric_limits<int>::max() || bars != std::floor(bars))
+                        {
+                            meta.sections.clear();
+                            break;
+                        }
+                        meta.sections.push_back({ static_cast<double>(section->getProperty("s")),
+                                                  static_cast<double>(section->getProperty("e")),
+                                                  static_cast<SectionType>(static_cast<int>(type)), static_cast<int>(bars) });
+                    }
+                }
+                if (meta.sectionsVersion != SectionAnalyzer::version
+                    || !std::isfinite(meta.sectionsBpm) || meta.sectionsBpm < 40.0 || meta.sectionsBpm > 250.0
+                    || !std::isfinite(meta.sectionsOffset) || meta.sectionsOffset < 0.0 || meta.sectionsOffset > meta.duration
+                    || !validTrackSections(meta.sections, meta.duration))
+                    meta.sections.clear();
+                meta.structureSignature = sectionStructureSignature(meta.sections);
+
+                const auto& keySectionsVersion = itemObj->getProperty("keySectionsVersion");
+                if ((keySectionsVersion.isInt() || keySectionsVersion.isInt64())
+                    && static_cast<juce::int64>(keySectionsVersion) == KeyDetector::keySectionsVersion)
+                {
+                    meta.keySectionsVersion = KeyDetector::keySectionsVersion;
+                    if (auto* ksArr = itemObj->getProperty("keySections").getArray())
+                    {
+                        for (const auto& value : *ksArr)
+                        {
+                            auto* section = value.getDynamicObject();
+                            if (section == nullptr || !finiteNumber(section->getProperty("s"))
+                                || !finiteNumber(section->getProperty("e")))
+                            {
+                                meta.keySections.clear();
+                                break;
+                            }
+                            const auto camelot = section->getProperty("k").toString();
+                            const auto formatted = section->getProperty("f").toString();
+                            if (camelot.isEmpty() || camelot == "--" || formatted.isEmpty() || formatted == "--")
+                            {
+                                meta.keySections.clear();
+                                break;
+                            }
+                            KeySectionResult result;
+                            result.startSec = static_cast<double>(section->getProperty("s"));
+                            result.endSec = static_cast<double>(section->getProperty("e"));
+                            result.key.camelot = camelot;
+                            result.key.formattedKey = formatted;
+                            const int slash = formatted.indexOf(" / ");
+                            result.key.musicalKey = (slash >= 0) ? formatted.substring(slash + 3).trim() : juce::String("--");
+                            meta.keySections.push_back(std::move(result));
+                        }
+                    }
+                }
+                if (meta.keySectionsVersion != KeyDetector::keySectionsVersion
+                    || !validKeySections(meta.keySections, meta.duration))
+                    meta.keySections.clear();
+
+                // F3: envolvente de voz. La versión la interpreta DeckPlayer;
+                // aquí solo se descarta lo que no puede ser una envolvente.
+                const auto& vocalVersion = itemObj->getProperty("vocalVersion");
+                if ((vocalVersion.isInt() || vocalVersion.isInt64())
+                    && static_cast<juce::int64>(vocalVersion) > 0
+                    && static_cast<juce::int64>(vocalVersion) < 1000)
+                {
+                    meta.vocalActivityVersion = static_cast<int>(static_cast<juce::int64>(vocalVersion));
+                    if (auto* vocalArr = itemObj->getProperty("vocal").getArray())
+                    {
+                        if (vocalArr->size() > 0 && vocalArr->size() <= 4096)
+                        {
+                            meta.vocalActivity.reserve((size_t)vocalArr->size());
+                            for (const auto& value : *vocalArr)
+                            {
+                                const double v = finiteNumber(value) ? static_cast<double>(value) : -1.0;
+                                if (v < 0.0 || v > 1.0)
+                                {
+                                    meta.vocalActivity.clear();
+                                    break;
+                                }
+                                meta.vocalActivity.push_back((float)v);
+                            }
+                        }
+                    }
+                }
+                if (meta.vocalActivity.empty())
+                    meta.vocalActivityVersion = 0;
+
+                // F6: preset Magic Cues. La versión la interpreta DeckPlayer;
+                // aquí solo se descarta lo que no puede ser un preset válido.
+                const auto& autoVersion = itemObj->getProperty("autoCuesVersion");
+                if ((autoVersion.isInt() || autoVersion.isInt64())
+                    && static_cast<juce::int64>(autoVersion) > 0
+                    && static_cast<juce::int64>(autoVersion) < 1000)
+                {
+                    if (auto* cuesArr = itemObj->getProperty("autoCues").getArray())
+                    {
+                        if (cuesArr->size() > 0 && cuesArr->size() <= 8)
+                        {
+                            bool valid = true;
+                            std::array<double, 8> cues {};
+                            for (int i = 0; i < (int)cuesArr->size(); ++i)
+                            {
+                                const auto& value = (*cuesArr)[i];
+                                if (!finiteNumber(value) || static_cast<double>(value) < 0.0)
+                                {
+                                    valid = false;
+                                    break;
+                                }
+                                cues[static_cast<size_t>(i)] = static_cast<double>(value);
+                            }
+                            if (valid)
+                            {
+                                meta.autoCues = cues;
+                                meta.autoCuesVersion = static_cast<int>(static_cast<juce::int64>(autoVersion));
+                            }
+                        }
+                    }
+                }
+                const auto& magic = itemObj->getProperty("magicOn");
+                if (magic.isBool())
+                    meta.magicOn = static_cast<bool>(magic);
 
                 cache[path] = meta;
             }
@@ -358,7 +656,8 @@ void LibraryCacheManager::saveCache()
             return;
         snapshot = cache;
         isDirty = false;
-        lastSaveTick = juce::Time::getMillisecondCounter();
+        // A3: el debounce lo mide SaveWorker::lastSaveMs (su propio hilo), no un
+        // member compartido: lastSaveTick se leía fuera del lock y era un race.
     }
 
     auto rootObj = std::make_unique<juce::DynamicObject>();
@@ -382,6 +681,50 @@ void LibraryCacheManager::saveCache()
         itemObj->setProperty("hotCues", hcArr);
         itemObj->setProperty("stemsStatus", meta.stemsStatus);
         itemObj->setProperty("stemsDir", meta.stemsDir);
+        juce::Array<juce::var> sections;
+        for (const auto& section : meta.sections)
+        {
+            auto object = std::make_unique<juce::DynamicObject>();
+            object->setProperty("s", section.startSec);
+            object->setProperty("e", section.endSec);
+            object->setProperty("t", static_cast<int>(section.type));
+            object->setProperty("b", section.bars);
+            sections.add(juce::var(object.release()));
+        }
+        itemObj->setProperty("sections", sections);
+        itemObj->setProperty("structure", meta.structureSignature);
+        itemObj->setProperty("sectionsBpm", meta.sectionsBpm);
+        itemObj->setProperty("sectionsOffset", meta.sectionsOffset);
+        itemObj->setProperty("sectionsVersion", meta.sectionsVersion);
+        juce::Array<juce::var> keySectionsArr;
+        for (const auto& section : meta.keySections)
+        {
+            auto object = std::make_unique<juce::DynamicObject>();
+            object->setProperty("s", section.startSec);
+            object->setProperty("e", section.endSec);
+            object->setProperty("k", section.key.camelot);
+            object->setProperty("f", section.key.formattedKey);
+            keySectionsArr.add(juce::var(object.release()));
+        }
+        itemObj->setProperty("keySections", keySectionsArr);
+        itemObj->setProperty("keySectionsVersion", meta.keySectionsVersion);
+        if (!meta.vocalActivity.empty())
+        {
+            juce::Array<juce::var> vocalArr;
+            for (const float v : meta.vocalActivity)
+                vocalArr.add(v);
+            itemObj->setProperty("vocal", vocalArr);
+            itemObj->setProperty("vocalVersion", meta.vocalActivityVersion);
+        }
+        if (meta.autoCuesVersion > 0)
+        {
+            juce::Array<juce::var> autoCuesArr;
+            for (const double cue : meta.autoCues)
+                autoCuesArr.add(cue);
+            itemObj->setProperty("autoCues", autoCuesArr);
+            itemObj->setProperty("autoCuesVersion", meta.autoCuesVersion);
+        }
+        itemObj->setProperty("magicOn", meta.magicOn);
 
         rootObj->setProperty(path, juce::var(itemObj.release()));
     }

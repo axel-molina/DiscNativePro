@@ -2,10 +2,41 @@
 #if JUCE_WINDOWS
 #include "MediaFoundationAudioFormat_win.h"
 #endif
+#if JUCE_MAC
+#include <CoreAudio/CoreAudio.h>
+#endif
 #include <cmath>
 
 namespace
 {
+#if JUCE_MAC
+// JUCE 8.0.6 crea un AudioIODeviceCombiner cuando los device IDs por defecto de
+// entrada y salida difieren (caso típico: casco Bluetooth, entrada 16 kHz mono y
+// salida 44.1 kHz estéreo). El combinador dimensiona sus temp buffers con el
+// bufferSize de un dispositivo, pero el callback del otro entrega más samples y
+// escribe más allá del buffer: corrompe el heap y la app aborta después en
+// cualquier malloc. Sin canales de entrada JUCE no construye el combinador.
+bool defaultInputAndOutputShareDevice()
+{
+    AudioDeviceID inputId = 0, outputId = 0;
+    UInt32 size = sizeof(AudioDeviceID);
+    const AudioObjectPropertyAddress inputAddress { kAudioHardwarePropertyDefaultInputDevice,
+                                                    kAudioObjectPropertyScopeGlobal,
+                                                    kAudioObjectPropertyElementMain };
+    const AudioObjectPropertyAddress outputAddress { kAudioHardwarePropertyDefaultOutputDevice,
+                                                     kAudioObjectPropertyScopeGlobal,
+                                                     kAudioObjectPropertyElementMain };
+
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &inputAddress, 0, nullptr, &size, &inputId) != noErr)
+        return false;
+
+    size = sizeof(AudioDeviceID);
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &outputAddress, 0, nullptr, &size, &outputId) != noErr)
+        return false;
+
+    return inputId == outputId;
+}
+#endif
 // P3-ter: umbrales del controlador de fase
 constexpr double phaseDeadbandSec     = 0.001; // 1 ms -> nudge liberado (convergido)
 constexpr double phaseReanchorSec     = 0.015; // 15 ms -> por encima, re-anclaje al beat
@@ -159,7 +190,12 @@ bool AudioEngine::openDefaultAudioDevice()
 {
     // 2 entradas + 4 salidas (mic + Master Ch 1-2 / Phones Ch 3-4). Si el
     // dispositivo no tiene entradas (o no se pueden activar), caer a solo salida.
-    auto err = deviceManager.initialiseWithDefaultDevices(2, 4);
+    int numInputs = 2;
+   #if JUCE_MAC
+    if (!defaultInputAndOutputShareDevice())
+        numInputs = 0;
+   #endif
+    auto err = deviceManager.initialiseWithDefaultDevices(numInputs, 4);
 
     bool hasInputs = false;
     if (err.isEmpty())
@@ -459,6 +495,19 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChan
 
     juce::AudioSourceChannelInfo d2Info(&deck2Buffer, 0, numSamples);
     deck2.getNextAudioBlock(d2Info);
+
+    // F7: relevo. Un deck que se detuvo en su borde de sección arranca al otro
+    // si quedó armado (Shift+PLAY); mismos atómicos que usa la UI.
+    if (deck1.boundaryStopFired.exchange(false) && deck2.startAtBoundary.exchange(false))
+    {
+        if (deck2.isLoaded() && ! deck2.isPlaying())
+            deck2.play();
+    }
+    if (deck2.boundaryStopFired.exchange(false) && deck1.startAtBoundary.exchange(false))
+    {
+        if (deck1.isLoaded() && ! deck1.isPlaying())
+            deck1.play();
+    }
 
     for (size_t d = 0; d < samplerDecks.size(); ++d)
     {

@@ -95,6 +95,8 @@ struct MidiActionDefinition
     MidiBinding binding;
     MidiBinding defaultBinding;   // default vigente (depende del perfil de controladora)
     MidiBinding factoryBinding;   // default de fábrica (tabla Pioneer DDJ), inmutable
+    // F4: la acción solo dispara mientras SHIFT está pulsado (capa shifted).
+    bool requiresShift { false };
 };
 
 // Dos acciones entran en conflicto si escuchan el mismo mensaje MIDI:
@@ -118,15 +120,22 @@ public:
     const MidiActionDefinition* findAction(const juce::String& id) const;
     MidiActionDefinition* findAction(const juce::String& id);
 
-    // Búsqueda de acción vinculada a un mensaje MIDI recibido
-    const MidiActionDefinition* matchMessage(const juce::MidiMessage& msg) const;
+    // Búsqueda de acción vinculada a un mensaje MIDI recibido. F4: solo
+    // compiten las acciones cuya capa (normal/shifted) coincide con shiftHeld.
+    const MidiActionDefinition* matchMessage(const juce::MidiMessage& msg, bool shiftHeld = false) const;
+
+    // F4: botón SHIFT de la controladora. Mientras está pulsado, las acciones
+    // con requiresShift quedan activas. El binding es único y global.
+    const MidiBinding& getShiftBinding() const { return shiftBinding; }
+    void setShiftBinding(const MidiBinding& binding);
 
     // Modo Learn
     bool isLearning() const { return learningActive; }
     juce::String getLearningActionId() const { return learningActionId; }
     void startLearning(const juce::String& actionId);
     void cancelLearning();
-    bool processLearningMessage(const juce::MidiMessage& msg);
+    // F4: si shiftHeld, la acción aprendida queda en la capa shifted.
+    bool processLearningMessage(const juce::MidiMessage& msg, bool shiftHeld = false);
 
     // Asignación manual
     void setBinding(const juce::String& actionId, const MidiBinding& binding);
@@ -180,8 +189,11 @@ private:
 
     void applyProfileDefaultsInternal(MidiControllerFamily family);
     MidiBinding resolveDefaultBinding(MidiControllerFamily family, const juce::String& actionId) const;
+    MidiBinding resolveDefaultShiftBinding(MidiControllerFamily family) const;
 
     std::vector<MidiActionDefinition> actions;
+    MidiBinding shiftBinding;
+    bool shiftBindingCustom { false };
     std::unordered_map<juce::String, MidiBinding> outputBindings; // P27: acción → mensaje LED
     bool learningActive { false };
     juce::String learningActionId;

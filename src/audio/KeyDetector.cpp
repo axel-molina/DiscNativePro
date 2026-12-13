@@ -194,71 +194,94 @@ bool KeyDetector::areKeysCompatible(const juce::String& keyA, const juce::String
     return false;
 }
 
-KeyAnalysisResult KeyDetector::analyze(juce::AudioFormatReader* reader, double maxSeconds)
+namespace
 {
-    KeyAnalysisResult result;
-    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
-        return result;
+// Confianza mínima para que una ventana pueda abrir tramo o confirmar una
+// modulación. Las ventanas dominadas por ruido armónico quedan muy por debajo;
+// las de una tonalidad estable, claramente por encima.
+constexpr float kMinSectionConfidence = 0.05f;
 
-    const double sr = reader->sampleRate;
-    const double fileSec = (double)reader->lengthInSamples / sr;
-    double span = (maxSeconds > 0.0) ? juce::jmin(fileSec, maxSeconds) : fileSec;
+// Estado de trabajo reutilizable entre ventanas: la FFT, la tabla de Hann y el
+// piso espectral no dependen del rango analizado. analyzeSections lo crea una
+// sola vez para decenas de ventanas.
+struct ChromaScratch
+{
+    juce::dsp::FFT fft { kFftOrder };
+    std::vector<float> fftData = std::vector<float>((size_t)kFftSize * 2, 0.0f);
+    std::vector<float> hann = std::vector<float>((size_t)kFftSize, 0.0f);
+    std::vector<float> smoothedMag = std::vector<float>((size_t)kFftSize / 2 + 1, 0.0f);
+    juce::AudioBuffer<float> window;
 
-    // Ventana centrada para capturar el cuerpo musical y evitar intros/outros con solo percusión
-    double startSec = (fileSec > span) ? (fileSec - span) * 0.5 : 0.0;
-    juce::int64 startSample = (juce::int64)(startSec * sr);
-    juce::int64 totalSamples = juce::jmin(reader->lengthInSamples - startSample, (juce::int64)(span * sr));
+    explicit ChromaScratch(int numChannels) : window(juce::jmax(1, numChannels), kFftSize)
+    {
+        for (int i = 0; i < kFftSize; ++i)
+            hann[(size_t)i] = 0.5f - 0.5f * std::cos(2.0f * juce::MathConstants<float>::pi * (float)i / (float)(kFftSize - 1));
+    }
+};
 
-    if (totalSamples < kFftSize)
-        return result;
-
-    const int numCh = (int)reader->numChannels;
-    juce::AudioBuffer<float> window(numCh, kFftSize);
-
-    juce::dsp::FFT fft(kFftOrder);
-    std::vector<float> fftData((size_t)kFftSize * 2, 0.0f);
-
-    // Ventana Hann precalculada
-    std::vector<float> hann((size_t)kFftSize);
+// Mezcla los canales del frame en fftData aplicando la ventana de Hann.
+bool loadFrame(juce::AudioFormatReader* reader, ChromaScratch& scratch, juce::int64 pos, int numCh)
+{
+    if (!reader->read(&scratch.window, 0, kFftSize, pos, true, true))
+        return false;
     for (int i = 0; i < kFftSize; ++i)
-        hann[(size_t)i] = 0.5f - 0.5f * std::cos(2.0f * juce::MathConstants<float>::pi * (float)i / (float)(kFftSize - 1));
+    {
+        float s = 0.0f;
+        for (int ch = 0; ch < numCh; ++ch)
+            s += scratch.window.getReadPointer(ch)[i];
+        scratch.fftData[(size_t)i] = (s / (float)juce::jmax(1, numCh)) * scratch.hann[(size_t)i];
+    }
+    scratch.fft.performFrequencyOnlyForwardTransform(scratch.fftData.data(), true);
+    return true;
+}
 
-    // -------------------------------------------------------------------------
-    // PASO 1: Estimación de Afinación Global (Detuning cents respecto a A=440Hz)
-    // -------------------------------------------------------------------------
-    std::array<double, 100> tuningHistogram {}; // 100 bins de -50 a +49 cents
+// PASO 1: histograma de desviaciones en cents sobre picos espectrales locales
+// entre 110 Hz (A2) y 1760 Hz (A6), con un máximo de 32 frames.
+float estimateTuningInRange(juce::AudioFormatReader* reader, ChromaScratch& scratch,
+                            juce::int64 startSample, juce::int64 numSamples)
+{
+    const double sr = reader->sampleRate;
+    const int numCh = (int)reader->numChannels;
+    std::array<double, 100> tuningHistogram {};
     juce::int64 pos = startSample;
-    const juce::int64 end = startSample + totalSamples;
+    const juce::int64 end = startSample + numSamples;
     int tuningFrames = 0;
 
-    // Escaneo preliminar rápido de picos espectrales para determinar afinación
     const juce::int64 tuneStep = kHop * 4;
     while (pos + kFftSize <= end && tuningFrames < 32)
     {
-        if (!reader->read(&window, 0, kFftSize, pos, true, true))
+        if (!loadFrame(reader, scratch, pos, numCh))
             break;
+        const float* fftData = scratch.fftData.data();
 
-        for (int i = 0; i < kFftSize; ++i)
-        {
-            float s = 0.0f;
-            for (int ch = 0; ch < numCh; ++ch)
-                s += window.getReadPointer(ch)[i];
-            fftData[(size_t)i] = (s / (float)juce::jmax(1, numCh)) * hann[(size_t)i];
-        }
-
-        fft.performFrequencyOnlyForwardTransform(fftData.data(), true);
-
-        // Detectar picos espectrales entre 110 Hz (A2) y 1760 Hz (A6)
-        int minK = juce::jmax(2, (int)std::floor(110.0 * (double)kFftSize / sr));
-        int maxK = juce::jmin(kFftSize / 2 - 2, (int)std::ceil(1760.0 * (double)kFftSize / sr));
+        const int minK = juce::jmax(2, (int)std::floor(110.0 * (double)kFftSize / sr));
+        const int maxK = juce::jmin(kFftSize / 2 - 2, (int)std::ceil(1760.0 * (double)kFftSize / sr));
 
         for (int k = minK; k <= maxK; ++k)
         {
             float m = fftData[(size_t)k];
-            // Pico local más prominente que sus vecinos inmediatos
             if (m > fftData[(size_t)(k - 1)] && m > fftData[(size_t)(k + 1)] && m > 0.001f)
             {
                 double f = (double)k * sr / (double)kFftSize;
+                // Sin interpolar el pico, f queda cuantizada al centro del bin
+                // (10.77 Hz a 44.1 kHz = ~1.7 semitonos a 110 Hz) y todo el
+                // histograma colapsa en un unico bin: un La a 110 Hz da -38
+                // cents exactos. Interpolacion gaussiana sobre log-magnitud.
+                const double m0 = (double)fftData[(size_t)(k - 1)];
+                const double m1 = (double)fftData[(size_t)k];
+                const double m2 = (double)fftData[(size_t)(k + 1)];
+                if (m0 > 0.0 && m2 > 0.0)
+                {
+                    const double l0 = std::log(m0);
+                    const double l1 = std::log(m1);
+                    const double l2 = std::log(m2);
+                    const double peakDenom = l0 - 2.0 * l1 + l2;
+                    if (std::abs(peakDenom) > 1e-12)
+                    {
+                        const double peakDelta = juce::jlimit(-0.5, 0.5, 0.5 * (l0 - l2) / peakDenom);
+                        f = ((double)k + peakDelta) * sr / (double)kFftSize;
+                    }
+                }
                 double midiPitch = 69.0 + 12.0 * std::log2(f / 440.0);
                 double nearestSemi = std::round(midiPitch);
                 double centOffset = (midiPitch - nearestSemi) * 100.0; // [-50.0, +50.0]
@@ -273,7 +296,6 @@ KeyAnalysisResult KeyDetector::analyze(juce::AudioFormatReader* reader, double m
         pos += tuneStep;
     }
 
-    // Calcular centroide del pico de afinación
     int maxTuningBin = 50; // default 0 cents (bin 50 = 0)
     double maxTuningVal = 0.0;
     for (int b = 0; b < 100; ++b)
@@ -285,52 +307,68 @@ KeyAnalysisResult KeyDetector::analyze(juce::AudioFormatReader* reader, double m
         }
     }
 
-    float detectedTuningCents = 0.0f;
-    if (maxTuningVal > 0.01)
-    {
-        // Interpolación parabólica de 3 puntos alrededor del máximo
-        int b0 = juce::jmax(0, maxTuningBin - 1);
-        int b1 = maxTuningBin;
-        int b2 = juce::jmin(99, maxTuningBin + 1);
-        double y0 = tuningHistogram[(size_t)b0];
-        double y1 = tuningHistogram[(size_t)b1];
-        double y2 = tuningHistogram[(size_t)b2];
-        double denom = (y0 - 2.0 * y1 + y2);
-        double delta = (std::abs(denom) > 1e-9) ? 0.5 * (y0 - y2) / denom : 0.0;
-        detectedTuningCents = (float)((double)b1 + delta - 50.0);
-    }
-    result.tuningCents = detectedTuningCents;
+    if (maxTuningVal <= 0.01)
+        return 0.0f;
 
-    // Frecuencia de afinación de referencia corregida
-    const double adjustedA4 = 440.0 * std::pow(2.0, (double)detectedTuningCents / 1200.0);
+    // Interpolación parabólica de 3 puntos alrededor del máximo
+    int b0 = juce::jmax(0, maxTuningBin - 1);
+    int b1 = maxTuningBin;
+    int b2 = juce::jmin(99, maxTuningBin + 1);
+    double y0 = tuningHistogram[(size_t)b0];
+    double y1 = tuningHistogram[(size_t)b1];
+    double y2 = tuningHistogram[(size_t)b2];
+    double denom = (y0 - 2.0 * y1 + y2);
+    double delta = (std::abs(denom) > 1e-9) ? 0.5 * (y0 - y2) / denom : 0.0;
+    return (float)((double)b1 + delta - 50.0);
+}
 
-    // -------------------------------------------------------------------------
-    // PASO 2: Dual-Band Chroma (Bajo vs Armonía) con Spectral Whitening
-    // -------------------------------------------------------------------------
+// PASO 2 y PASO 3: dual-band chroma con spectral whitening y correlación
+// Sha'ath con ponderación de la tónica en graves.
+KeyAnalysisResult analyzeRange(juce::AudioFormatReader* reader, ChromaScratch& scratch,
+                               juce::int64 startSample, juce::int64 numSamples, float tuningCents)
+{
+    KeyAnalysisResult result;
+    result.tuningCents = tuningCents;
+
+    const double sr = reader->sampleRate;
+    const int numCh = (int)reader->numChannels;
+    const double adjustedA4 = 440.0 * std::pow(2.0, (double)tuningCents / 1200.0);
+
     double bassChroma[12] = { 0.0 };  // 35 Hz - 220 Hz (Tónica del bajo fundamental)
     double harmChroma[12] = { 0.0 };  // 220 Hz - 2800 Hz (Acordes, melodía y pads)
 
-    pos = startSample;
-    int windows = 0;
+    // pc, peso gaussiano y banda dependen solo del bin y del sample rate, no de
+    // la posición: se calculan una vez por ventana en vez de por frame. El
+    // resultado es bit a bit el mismo, con una fracción del coste.
+    struct BinInfo { int pc; int subFifthPc; double noteWeight; bool isBass; };
+    std::vector<BinInfo> bins((size_t)kFftSize / 2 + 1, { 0, 0, 0.0, false });
+    int firstBin = -1, lastBin = -1;
+    for (int k = 1; k <= kFftSize / 2; ++k)
+    {
+        const double freq = (double)k * sr / (double)kFftSize;
+        if (freq < 35.0 || freq > 2800.0)
+            continue;
+        const double midiPitch = 69.0 + 12.0 * std::log2(freq / adjustedA4);
+        int pc = (int)std::lround(midiPitch) % 12;
+        if (pc < 0) pc += 12;
+        const double dist = std::abs(midiPitch - std::round(midiPitch));
+        bins[(size_t)k] = { pc, (pc - 7 + 12) % 12,
+                            std::exp(-0.5 * (dist / 0.22) * (dist / 0.22)), freq <= 220.0 };
+        if (firstBin < 0) firstBin = k;
+        lastBin = k;
+    }
 
-    // Búfer para envolvente espectral móvil (spectral whitening para suprimir percusión)
-    std::vector<float> smoothedMag(kFftSize / 2 + 1, 0.0f);
+    juce::int64 pos = startSample;
+    const juce::int64 end = startSample + numSamples;
+    int windows = 0;
     constexpr int smoothHalfWin = 16;
 
     while (pos + kFftSize <= end)
     {
-        if (!reader->read(&window, 0, kFftSize, pos, true, true))
+        if (!loadFrame(reader, scratch, pos, numCh))
             break;
-
-        for (int i = 0; i < kFftSize; ++i)
-        {
-            float s = 0.0f;
-            for (int ch = 0; ch < numCh; ++ch)
-                s += window.getReadPointer(ch)[i];
-            fftData[(size_t)i] = (s / (float)juce::jmax(1, numCh)) * hann[(size_t)i];
-        }
-
-        fft.performFrequencyOnlyForwardTransform(fftData.data(), true);
+        float* fftData = scratch.fftData.data();
+        float* smoothedMag = scratch.smoothedMag.data();
 
         // Suavizado del piso espectral (para calcular prominencia de picos melódicos)
         float runningSum = 0.0f;
@@ -347,45 +385,35 @@ KeyAnalysisResult KeyDetector::analyze(juce::AudioFormatReader* reader, double m
             smoothedMag[(size_t)k] = runningSum / (float)juce::jmax(1, winLen);
         }
 
-        for (int k = 1; k <= kFftSize / 2; ++k)
+        if (firstBin > 0)
         {
-            double freq = (double)k * sr / (double)kFftSize;
-            if (freq < 35.0 || freq > 2800.0)
-                continue;
-
-            float rawMag = fftData[(size_t)k];
-            float noiseFloor = smoothedMag[(size_t)k];
-
-            // Prominencia espectral (filtrado de transientes y percusión)
-            float prominence = (rawMag > noiseFloor * 1.25f) ? (rawMag - noiseFloor) : (rawMag * 0.15f);
-            if (prominence <= 0.0f)
-                continue;
-
-            double midiPitch = 69.0 + 12.0 * std::log2(freq / adjustedA4);
-            int pc = (int)std::lround(midiPitch) % 12;
-            if (pc < 0) pc += 12;
-
-            // Peso gaussiano según proximidad al centro del semitono
-            double dist = std::abs(midiPitch - std::round(midiPitch));
-            double noteWeight = std::exp(-0.5 * (dist / 0.22) * (dist / 0.22));
-
-            double energy = (double)prominence * noteWeight;
-
-            // Clasificación por bandas
-            if (freq <= 220.0)
+            for (int k = firstBin; k <= lastBin; ++k)
             {
-                // Banda de Bajos: Fundamental directa
-                bassChroma[pc] += energy * 1.5;
-            }
-            else
-            {
-                // Banda Armónica: Acordes, voz y melodía
-                harmChroma[pc] += energy;
+                const BinInfo& info = bins[(size_t)k];
+                float rawMag = fftData[(size_t)k];
+                float noiseFloor = smoothedMag[(size_t)k];
 
-                // Contribución armónica compensada (HPCP: plegado de armónicos sobretonales)
-                // El 3er armónico (19 semitonos = octava + quinta) refuerza la tónica real
-                int subFifthPc = (pc - 7 + 12) % 12;
-                harmChroma[subFifthPc] += energy * 0.22;
+                // Prominencia espectral (filtrado de transientes y percusión)
+                float prominence = (rawMag > noiseFloor * 1.25f) ? (rawMag - noiseFloor) : (rawMag * 0.15f);
+                if (prominence <= 0.0f)
+                    continue;
+
+                const double energy = (double)prominence * info.noteWeight;
+
+                if (info.isBass)
+                {
+                    // Banda de Bajos: Fundamental directa
+                    bassChroma[info.pc] += energy * 1.5;
+                }
+                else
+                {
+                    // Banda Armónica: Acordes, voz y melodía
+                    harmChroma[info.pc] += energy;
+
+                    // Contribución armónica compensada (HPCP: plegado de armónicos sobretonales)
+                    // El 3er armónico (19 semitonos = octava + quinta) refuerza la tónica real
+                    harmChroma[info.subFifthPc] += energy * 0.22;
+                }
             }
         }
 
@@ -414,9 +442,6 @@ KeyAnalysisResult KeyDetector::analyze(juce::AudioFormatReader* reader, double m
             bassChroma[i] /= maxB;
     }
 
-    // -------------------------------------------------------------------------
-    // PASO 3: Correlación Armónica Sha'ath + Fusión de Tónica del Bajo
-    // -------------------------------------------------------------------------
     double bestScore = -999.0, secondScore = -999.0;
     int bestRoot = -1;
     bool bestMinor = true;
@@ -443,8 +468,6 @@ KeyAnalysisResult KeyDetector::analyze(juce::AudioFormatReader* reader, double m
             double r = (denom > 1e-9) ? (corr - sumC * sumT / 12.0) / denom : -1.0;
 
             // Ponderación de la Tónica en el Bajo (Elimina la confusión Mayor vs Menor relativa)
-            // Si la canción es Am (root 9), el bajo tiene alta energía en pc 9.
-            // Si es C (root 0), el bajo tiene alta energía en pc 0.
             double bassBoost = 1.0 + (0.55 * bassChroma[root]);
             double finalScore = r * bassBoost;
 
@@ -467,10 +490,191 @@ KeyAnalysisResult KeyDetector::analyze(juce::AudioFormatReader* reader, double m
 
     result.rootPc = bestRoot;
     result.isMinor = bestMinor;
-    result.camelot = camelotFor(bestRoot, bestMinor);
-    result.musicalKey = musicalKeyFor(bestRoot, bestMinor);
-    result.formattedKey = formatFullKey(bestRoot, bestMinor);
+    result.camelot = KeyDetector::camelotFor(bestRoot, bestMinor);
+    result.musicalKey = KeyDetector::musicalKeyFor(bestRoot, bestMinor);
+    result.formattedKey = KeyDetector::formatFullKey(bestRoot, bestMinor);
     result.confidence = (float)juce::jlimit(0.0, 1.0, (bestScore - secondScore) / juce::jmax(0.12, std::abs(bestScore)));
 
     return result;
+}
+
+KeyAnalysisResult analyzeWindowWithScratch(juce::AudioFormatReader* reader, ChromaScratch& scratch,
+                                          double startSec, double spanSec, float tuningCents)
+{
+    KeyAnalysisResult result;
+    result.tuningCents = tuningCents;
+    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0
+        || !std::isfinite(startSec) || startSec < 0.0 || !std::isfinite(spanSec) || spanSec <= 0.0)
+        return result;
+
+    const double sr = reader->sampleRate;
+    const juce::int64 startSample = juce::jlimit<juce::int64>(0, reader->lengthInSamples,
+                                                             (juce::int64)(startSec * sr));
+    const juce::int64 totalSamples = juce::jmin(reader->lengthInSamples - startSample,
+                                               (juce::int64)(spanSec * sr));
+    if (totalSamples < kFftSize)
+        return result;
+
+    return analyzeRange(reader, scratch, startSample, totalSamples, tuningCents);
+}
+
+KeySectionResult makeKeySection(double startSec, double endSec, int rootPc, bool isMinor,
+                                float confidence, float tuningCents)
+{
+    KeySectionResult section;
+    section.startSec = startSec;
+    section.endSec = endSec;
+    section.key.rootPc = rootPc;
+    section.key.isMinor = isMinor;
+    section.key.camelot = KeyDetector::camelotFor(rootPc, isMinor);
+    section.key.musicalKey = KeyDetector::musicalKeyFor(rootPc, isMinor);
+    section.key.formattedKey = KeyDetector::formatFullKey(rootPc, isMinor);
+    section.key.confidence = confidence;
+    section.key.tuningCents = tuningCents;
+    return section;
+}
+}
+
+KeyAnalysisResult KeyDetector::analyze(juce::AudioFormatReader* reader, double maxSeconds)
+{
+    KeyAnalysisResult result;
+    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
+        return result;
+
+    const double sr = reader->sampleRate;
+    const double fileSec = (double)reader->lengthInSamples / sr;
+    double span = (maxSeconds > 0.0) ? juce::jmin(fileSec, maxSeconds) : fileSec;
+
+    // Ventana centrada para capturar el cuerpo musical y evitar intros/outros con solo percusión
+    double startSec = (fileSec > span) ? (fileSec - span) * 0.5 : 0.0;
+    juce::int64 startSample = (juce::int64)(startSec * sr);
+    juce::int64 totalSamples = juce::jmin(reader->lengthInSamples - startSample, (juce::int64)(span * sr));
+
+    if (totalSamples < kFftSize)
+        return result;
+
+    ChromaScratch scratch((int)reader->numChannels);
+    const float tuningCents = estimateTuningInRange(reader, scratch, startSample, totalSamples);
+    return analyzeRange(reader, scratch, startSample, totalSamples, tuningCents);
+}
+
+float KeyDetector::estimateTuningCents(juce::AudioFormatReader* reader)
+{
+    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
+        return 0.0f;
+
+    // Misma ventana centrada que analyze(reader, 60.0): la clave de entrada de la
+    // biblioteca y los tramos por sección comparten así la misma referencia de
+    // afinación, y un error del estimador no las desalinea entre sí.
+    const double sr = reader->sampleRate;
+    const double fileSec = (double)reader->lengthInSamples / sr;
+    const double span = juce::jmin(fileSec, 60.0);
+    const juce::int64 startSample = (juce::int64)((fileSec > span ? (fileSec - span) * 0.5 : 0.0) * sr);
+    const juce::int64 numSamples = juce::jmin(reader->lengthInSamples - startSample, (juce::int64)(span * sr));
+    if (numSamples < kFftSize)
+        return 0.0f;
+
+    ChromaScratch scratch((int)reader->numChannels);
+    return estimateTuningInRange(reader, scratch, startSample, numSamples);
+}
+
+KeyAnalysisResult KeyDetector::analyzeWindow(juce::AudioFormatReader* reader, double startSec,
+                                            double spanSec, float tuningCents)
+{
+    KeyAnalysisResult result;
+    result.tuningCents = tuningCents;
+    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
+        return result;
+    ChromaScratch scratch((int)reader->numChannels);
+    return analyzeWindowWithScratch(reader, scratch, startSec, spanSec, tuningCents);
+}
+
+std::vector<KeySectionResult> KeyDetector::analyzeSections(juce::AudioFormatReader* reader,
+                                                          double windowSec, double hopSec,
+                                                          const std::function<bool()>& shouldCancel)
+{
+    auto cancelled = [&shouldCancel] { return shouldCancel && shouldCancel(); };
+    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0
+        || !std::isfinite(windowSec) || windowSec <= 0.0 || !std::isfinite(hopSec) || hopSec <= 0.0
+        || cancelled())
+        return {};
+
+    const double sr = reader->sampleRate;
+    const double fileSec = (double)reader->lengthInSamples / sr;
+    if (fileSec < (double)kFftSize / sr)
+        return {};
+
+    // Una pista más corta que la ventana se analiza entera como un solo tramo.
+    const double span = juce::jmin(windowSec, fileSec);
+    const double step = juce::jmin(hopSec, span);
+
+    const float tuningCents = estimateTuningCents(reader);
+    ChromaScratch scratch((int)reader->numChannels);
+
+    // Arranques de ventana: 0, step, 2*step... más una última anclada al final
+    // para que el outro no quede sin cubrir.
+    std::vector<double> starts;
+    for (double s = 0.0; s + span <= fileSec + 1e-9; s += step)
+        starts.push_back(s);
+    if (starts.empty() || starts.back() + span < fileSec - 1e-9)
+        starts.push_back(juce::jmax(0.0, fileSec - span));
+
+    struct Window { double startSec; int rootPc; bool isMinor; float confidence; };
+    std::vector<Window> windows;
+    windows.reserve(starts.size());
+    for (const double s : starts)
+    {
+        if (cancelled()) return {};
+        const auto key = analyzeWindowWithScratch(reader, scratch, s, span, tuningCents);
+        windows.push_back({ s, key.rootPc, key.isMinor, key.confidence });
+    }
+
+    // Fusión con histéresis: las ventanas sin clave fiable se ignoran y un cambio
+    // solo se acepta si la ventana siguiente repite la misma clave. El tramo
+    // inicial arranca siempre en 0.0 y el último termina en el fin de la pista,
+    // de modo que los tramos cubren el archivo completo sin huecos ni solapes.
+    // Una ventana con confianza por debajo del mínimo no puede abrir tramo ni
+    // confirmar una modulación: es ruido armónico, no una tonalidad.
+    const auto usable = [](const Window& w)
+    { return w.rootPc >= 0 && w.confidence >= kMinSectionConfidence; };
+
+    int curRoot = -1;
+    bool curMinor = true;
+    float curConfidence = 0.0f;
+    double curStart = 0.0;
+    std::vector<KeySectionResult> sections;
+
+    for (size_t i = 0; i < windows.size(); ++i)
+    {
+        if (cancelled()) return {};
+        const auto& w = windows[i];
+        if (!usable(w)) continue;
+        if (curRoot < 0)
+        {
+            curRoot = w.rootPc;
+            curMinor = w.isMinor;
+            curConfidence = w.confidence;
+            curStart = 0.0;
+            continue;
+        }
+        if (w.rootPc == curRoot && w.isMinor == curMinor)
+        {
+            curConfidence = juce::jmax(curConfidence, w.confidence);
+            continue;
+        }
+        const bool confirmed = i + 1 < windows.size() && usable(windows[i + 1])
+                               && windows[i + 1].rootPc == w.rootPc
+                               && windows[i + 1].isMinor == w.isMinor;
+        if (!confirmed) continue;
+        sections.push_back(makeKeySection(curStart, w.startSec, curRoot, curMinor, curConfidence, tuningCents));
+        curRoot = w.rootPc;
+        curMinor = w.isMinor;
+        curConfidence = w.confidence;
+        curStart = w.startSec;
+    }
+
+    if (curRoot >= 0)
+        sections.push_back(makeKeySection(curStart, fileSec, curRoot, curMinor, curConfidence, tuningCents));
+
+    return cancelled() ? std::vector<KeySectionResult>{} : sections;
 }

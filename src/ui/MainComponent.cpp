@@ -8,6 +8,8 @@
 #include "../services/LanguageManager.h"
 #include "../services/AIService.h"
 #include "../services/YouTubeService.h"
+#include "../services/PlaylistStore.h"
+#include "QrCodeDjNotificationComponent.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <algorithm>
 #include <cmath>
@@ -223,6 +225,11 @@ private:
 
 namespace
 {
+// F12: alto de la fila decks+mixer en modo ONDA. Una sola constante porque
+// libHeight y el recorte de la franja deben usar la misma base: si divergen,
+// la fila KEY/BEAT GRID se come el déficit.
+constexpr int kWaveDeckRowHeight = 300;
+
 // P82: normaliza nombres para emparejar controladora MIDI ↔ dispositivo de audio
 // sin depender de mayúsculas, espacios ni guiones ("DDJ-SB2" -> "ddjsb2").
 juce::String normalizeDeviceToken(const juce::String& name)
@@ -471,7 +478,7 @@ MainComponent::MainComponent()
         {
             const int idx = actionId.fromFirstOccurrenceOf("hotcue", false, false)
                                  .upToFirstOccurrenceOf("_d", false, false).getIntValue() - 1;
-            return deck.hasHotCue(juce::jlimit(0, 3, idx));
+            return deck.hasHotCue(juce::jlimit(0, DeckPlayer::numHotCues - 1, idx));
         }
         if (actionId.contains("_stems_active"))
             return deck.isStemsMasterActive();
@@ -492,6 +499,16 @@ MainComponent::MainComponent()
     updateNotification = std::make_unique<UpdateNotificationComponent>();
     addChildComponent(*updateNotification);
 
+    qrNotification = std::make_unique<QrCodeDjNotificationComponent>();
+    addChildComponent(*qrNotification);
+
+    QrCodeDjService::getInstance().setListener(
+        [safeThis](const QrCodeDjService::Event& ev) {
+            if (safeThis != nullptr)
+                safeThis->handleQrCodeDjEvent(ev);
+        });
+    QrCodeDjService::getInstance().start();
+
     setWantsKeyboardFocus(true);
     startTimerHz(30); // 30Hz for smooth crossfader and video mixing
     setSize(1360, 860);
@@ -510,9 +527,125 @@ MainComponent::MainComponent()
 
 MainComponent::~MainComponent()
 {
+    QrCodeDjService::getInstance().setListener(nullptr);
+    QrCodeDjService::getInstance().stop();
     stopTimer();
     audioEngine.shutdown();
     CoverArtGenerator::clearCache();
+}
+
+void MainComponent::handleQrCodeDjEvent(const QrCodeDjService::Event& ev)
+{
+    if (ev.type == QrCodeDjService::Event::Type::TokenRejected)
+    {
+        qrNotification->showTokenRejected();
+        return;
+    }
+
+    if (ev.type == QrCodeDjService::Event::Type::StatusChanged)
+    {
+        if (ev.state == "failed")
+        {
+            qrNotification->showFailure(ev.title, ev.error);
+            return;
+        }
+        juce::String title;
+        if (ev.state == "queued")
+            title = LanguageManager::trUtf8("Pedido recibido", "Request received");
+        else if (ev.state == "searching")
+            title = LanguageManager::trUtf8("Buscando la canción…", "Searching for the song…");
+        else if (ev.state == "downloading")
+            title = LanguageManager::trUtf8("Descargando…", "Downloading…");
+        else if (ev.state == "added")
+            title = LanguageManager::trUtf8("Pedido listo", "Request ready");
+        else
+            return;
+        juce::String detail = ev.title;
+        if (ev.state == "downloading" && ev.progress >= 0)
+            detail += " — " + juce::String(ev.progress) + " %";
+        qrNotification->showStatus(title, detail, ev.progress);
+        return;
+    }
+
+    if (ev.type != QrCodeDjService::Event::Type::DownloadReady)
+        return;
+
+    // Integración en el hilo de mensajes: biblioteca → playlist → AutoMix.
+    auto item = library.addTrack(ev.file, "Descargas",
+                                 YouTubeService::getDownloadsFolder().getFullPathName(), false);
+    if (item.file == juce::File())
+    {
+        for (const auto& t : library.allLocalTrackItems())
+            if (t.file == ev.file)
+            {
+                item = t;
+                break;
+            }
+    }
+
+    bool ok = item.file != juce::File();
+    juce::String error;
+    if (!ok)
+    {
+        error = LanguageManager::trUtf8("El archivo no entró en la biblioteca",
+                                        "The file could not be added to the library");
+    }
+    else
+    {
+        auto& store = PlaylistStore::getInstance();
+        juce::String playlistId;
+        for (const auto& p : store.getPlaylists())
+        {
+            if (p.name == "Pedidos QRCodeDj")
+            {
+                playlistId = p.id;
+                break;
+            }
+        }
+        if (playlistId.isEmpty())
+        {
+            store.createPlaylist("Pedidos QRCodeDj");
+            for (const auto& p : store.getPlaylists())
+            {
+                if (p.name == "Pedidos QRCodeDj")
+                {
+                    playlistId = p.id;
+                    break;
+                }
+            }
+        }
+        if (playlistId.isNotEmpty())
+        {
+            store.addTrack(playlistId, ev.file.getFullPathName());
+            library.refreshPlaylists();
+        }
+
+        library.addToAutomixQueue({ item });
+
+        // addToAutomixQueue no dispara onAutomixQueueChanged: se replica el
+        // preload del deck libre para que la cola siga viva si AutoMix corre.
+        if (automixActive)
+        {
+            automixPlaylist = library.getAutomixQueue();
+            const int freeDeck = (automixActiveDeck == 0) ? 1 : 0;
+            const int nextIndex = automixCurrentIndex + 1;
+            if (nextIndex >= 0 && nextIndex < (int)automixPlaylist.size())
+            {
+                if (freeDeck == 0)
+                    deck1.loadAudioFile(automixPlaylist[static_cast<size_t>(nextIndex)].file,
+                                        DeckComponent::LoadOrigin::Automix);
+                else
+                    deck2.loadAudioFile(automixPlaylist[static_cast<size_t>(nextIndex)].file,
+                                        DeckComponent::LoadOrigin::Automix);
+            }
+        }
+    }
+
+    QrCodeDjService::getInstance().notifyIntegrationDone(ev.requestId, ok, error);
+    if (ok)
+        qrNotification->showTrackReady(ev.title, ev.artist);
+    else
+        qrNotification->showFailure(ev.title, error);
 }
 
 void MainComponent::updateAudioOutputForController()
@@ -791,7 +924,9 @@ void MainComponent::resized()
     if (isWavesViewVisible)
     {
         const int bottomExtras = (isFxPanelVisible ? 54 : 0) + (isSamplerPanelVisible ? 76 : 0);
-        // P75: fila a 260 px (antes 300) → 40 px más para el browser.
+        // F12: la fila vuelve a 300 px (P75 la habia bajado a 260 para darle
+        // 40 px al browser); con 260 el peor caso del deck (secciones + stems)
+        // no cabe y la fila KEY/BEAT GRID quedaba en ~4 px.
         // ONDA: la franja de ondas se calcula UNA sola vez sobre el alto total
         // (tras la top bar) y se reutiliza al colocar precisionWaves más abajo.
         // Antes había dos cálculos (wavesH aquí y wavesHeight abajo sobre un
@@ -799,7 +934,7 @@ void MainComponent::resized()
         // el sampler y las bandejas.
         wavesHeight = juce::jlimit(105, 150, static_cast<int>(area.getHeight()) * 3 / 10);
         libHeight = juce::jmax(190, static_cast<int>(area.getHeight()) - wavesHeight - 6
-                                       - 260 - bottomExtras - 8); // 8 = area.reduce(6,4)
+                                       - kWaveDeckRowHeight - bottomExtras - 8); // 8 = area.reduce(6,4)
     }
     library.setBounds(area.removeFromBottom(libHeight));
 
@@ -825,9 +960,9 @@ void MainComponent::resized()
     {
         precisionWaves.setBounds(area.removeFromTop(wavesHeight));
         area.removeFromTop(6);
-        // P75: sin discos, la fila decks+mixer se recorta a 260 px (antes 300)
-        // y el browser se queda con el resto.
-        area = area.removeFromTop(juce::jmin(260, area.getHeight()));
+        // F12: la fila decks+mixer usa kWaveDeckRowHeight (300 px), la misma
+        // base que libHeight; el browser se queda con el resto.
+        area = area.removeFromTop(juce::jmin(kWaveDeckRowHeight, area.getHeight()));
     }
 
     // P60: en ONDA el centro se comprime (180 px) y las bandejas crecen.
@@ -846,6 +981,9 @@ void MainComponent::resized()
     const int notificationWidth = juce::jmin(340, notificationArea.getWidth());
     updateNotification->setBounds(notificationArea.getRight() - notificationWidth,
                                   notificationArea.getBottom() - 150, notificationWidth, 150);
+    qrNotification->setBounds(notificationArea.getRight() - notificationWidth,
+                              notificationArea.getBottom() - 150 - 6 - 96,
+                              notificationWidth, 96);
 }
 
 void MainComponent::toggleSamplerPanel()

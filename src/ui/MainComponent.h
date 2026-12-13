@@ -10,11 +10,13 @@
 #include "SamplerPanelComponent.h"
 #include "ScrollingWaveform.h"
 #include "../services/UpdateService.h"
+#include "../services/QrCodeDjService.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <memory>
 
 class WelcomeModalComponent;
 class UpdateNotificationComponent;
+class QrCodeDjNotificationComponent;
 
 class MainComponent : public juce::Component,
                       public juce::DragAndDropContainer,
@@ -87,6 +89,9 @@ private:
     // Update notification (GitHub Releases, once per launch)
     std::unique_ptr<UpdateNotificationComponent> updateNotification;
     void scheduleUpdateCheck();
+    // QRCodeDj: notificación de pedidos + integración biblioteca/playlist/AutoMix.
+    std::unique_ptr<QrCodeDjNotificationComponent> qrNotification;
+    void handleQrCodeDjEvent(const QrCodeDjService::Event& ev);
     // Pantalla completa por modo kiosco: mismo camino para F11 y para el boton.
     void toggleFullScreenMode();
     void parentHierarchyChanged() override;

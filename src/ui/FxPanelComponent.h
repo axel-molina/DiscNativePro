@@ -15,6 +15,8 @@ public:
     void resized() override;
 
 private:
+    DjMixer& mixer;
+
     // Deck 1 FX slots
     FxSlotComponent slot1_1;
     FxSlotComponent slot1_2;
@@ -32,6 +34,9 @@ private:
     FxSlotComponent slot2_3;
 
     void updateModeButtons();
+    // F9: persistencia del macro de filtro (settings.json «fxMacro»).
+    void applyMacroSettings();
+    void saveMacroSettings();
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(FxPanelComponent)
 };

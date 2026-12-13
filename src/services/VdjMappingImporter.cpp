@@ -76,7 +76,7 @@ juce::String crosswalkVdjAction(const juce::String& actionLower, int deck)
     if (verb == "hotcue" || verb == "hot_cue" || verb == "cue_hotcue")
     {
         const int n = actionLower.fromFirstOccurrenceOf(verb, false, true).trim().getIntValue();
-        if (n >= 1 && n <= 4)
+        if (n >= 1 && n <= 8)
             return "pad_hotcue" + juce::String(n) + "_d" + d;
         return {};
     }

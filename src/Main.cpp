@@ -199,7 +199,13 @@ public:
             setFullScreen(true);
            #else
             setResizable(true, true);
-            setResizeLimits(900, 600, 3840, 2160);
+            // M2: la fila de performance de la bandeja pide ~218 px fijos (modo
+            // clasico) o ~273 px (ONDA) ademas de ROLL. Con 900 px de minimo cada
+            // bandeja tenia 168/236 px utiles y JUCE dejaba SLIP en ~26 px y
+            // ROLL/LoopRollSize en ancho 0. 1120 es el ancho donde toda la fila
+            // cabe con holgura para ROLL (umbral calculado: ~1120 clasico,
+            // ~1094 ONDA).
+            setResizeLimits(1120, 600, 3840, 2160);
 
             // P27: el tamaño natural del layout (1360x860) puede exceder el
             // área de trabajo lógica en pantallas chicas o con scaling de

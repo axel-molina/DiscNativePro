@@ -77,7 +77,17 @@ private:
 
     // Salidas
     std::unique_ptr<juce::StreamingSocket> socket; // Icecast
-    std::FILE* ffmpegPipe { nullptr };              // Rtmp
+#if JUCE_WINDOWS
+    // B3: sin cmd.exe. El stdin de ffmpeg es el extremo de escritura de un pipe
+    // creado con CreatePipe, y el log lleva su propio handle de archivo
+    // (STARTF_USESTDHANDLES). Se guardan los tres handles para poder cerrar el
+    // proceso de forma acotada en closeFfmpeg() y no dejar encoders huérfanos.
+    void* ffmpegStdin { nullptr };   // HANDLE de WriteFile
+    void* ffmpegLogHandle { nullptr }; // HANDLE del archivo de log
+    void* ffmpegProcess { nullptr };         // HANDLE del proceso ffmpeg
+#else
+    std::FILE* ffmpegPipe { nullptr };       // Rtmp
+#endif
     juce::File ffmpegLogFile;
 
     std::vector<short> pcmInterleaved;

@@ -87,6 +87,18 @@ void OverviewWaveform::paint(juce::Graphics& g)
         return;
     }
 
+    const double position = deck.getPosition();
+    for (const auto& section : deck.getSections())
+    {
+        const float left = static_cast<float>(section.startSec / dur) * width;
+        const float right = static_cast<float>(section.endSec / dur) * width;
+        const bool active = position >= section.startSec && position < section.endSec;
+        g.setColour(sectionColour(section.type).withAlpha(active ? 0.22f : 0.12f));
+        g.fillRect(left, 1.0f, right - left, height - 2.0f);
+        g.setColour(sectionColour(section.type).withAlpha(0.7f));
+        g.fillRect(left, 1.0f, right - left, 2.0f);
+    }
+
     const auto& low = deck.getPeaksLow();
     const auto& mid = deck.getPeaksMid();
     const auto& high = deck.getPeaksHigh();
@@ -130,20 +142,13 @@ void OverviewWaveform::paint(juce::Graphics& g)
         g.drawRect(loopStartX, 0.0f, loopWidthX, height, 1.0f);
     }
 
-    // Hot Cue Markers
-    juce::Colour cueColours[4] = {
-        juce::Colour::fromRGB(255, 51, 75),
-        juce::Colour::fromRGB(255, 159, 28),
-        juce::Colour::fromRGB(46, 196, 182),
-        UiPalette::accentBright
-    };
-
-    for (int i = 0; i < 4; ++i)
+    // Hot Cue Markers (F1: paleta por índice, la misma que los pads)
+    for (int i = 0; i < DeckPlayer::numHotCues; ++i)
     {
         if (deck.hasHotCue(i))
         {
             float cueX = (float)(deck.getHotCue(i) / dur) * width;
-            g.setColour(cueColours[i]);
+            g.setColour(DeckPlayer::hotCueColour(i));
             g.drawVerticalLine((int)cueX, 0.0f, height);
 
             // Cue flag marker

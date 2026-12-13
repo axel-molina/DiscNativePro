@@ -30,6 +30,8 @@ void MidiManager::disconnectAll()
         engine.getDeviceManager().removeMidiInputDeviceCallback(id, this);
     registeredInputIds.clear();
     midiOutput.reset();
+    // F4: con la controladora desconectada no puede seguir "pulsado" SHIFT.
+    shiftHeld.store(false);
 }
 
 void MidiManager::rescanDevices()
@@ -245,7 +247,9 @@ void MidiManager::updateLeds()
         "deck1_range", "deck2_range",
         "pad_slip_d1", "pad_slip_d2",
         "pad_hotcue1_d1", "pad_hotcue2_d1", "pad_hotcue3_d1", "pad_hotcue4_d1",
+        "pad_hotcue5_d1", "pad_hotcue6_d1", "pad_hotcue7_d1", "pad_hotcue8_d1",
         "pad_hotcue1_d2", "pad_hotcue2_d2", "pad_hotcue3_d2", "pad_hotcue4_d2",
+        "pad_hotcue5_d2", "pad_hotcue6_d2", "pad_hotcue7_d2", "pad_hotcue8_d2",
         "pad_stems_active_d1", "pad_stems_active_d2"
     };
 
@@ -538,6 +542,103 @@ bool MidiManager::dispatchMappedAction(const MidiActionDefinition& def, const ju
             return true;
         }
     }
+    // F5: frase — se ejecuta en el hilo de mensajes (lee secciones/BPM del deck).
+    else if (id == "deck1_phrase_loop" || id == "deck2_phrase_loop")
+    {
+        if (message.isNoteOn())
+        {
+            const int deck = (id == "deck2_phrase_loop") ? 1 : 0;
+            juce::MessageManager::callAsync([this, deck]() { engine.getDeck(deck).phraseLoop(); });
+            return true;
+        }
+    }
+    else if (id == "deck1_phrase_fwd" || id == "deck2_phrase_fwd"
+             || id == "deck1_phrase_back" || id == "deck2_phrase_back")
+    {
+        if (message.isNoteOn())
+        {
+            const int deck = (id == "deck2_phrase_fwd" || id == "deck2_phrase_back") ? 1 : 0;
+            const int dir = (id.endsWith("_back")) ? -1 : 1;
+            juce::MessageManager::callAsync([this, deck, dir]() { engine.getDeck(deck).phraseJump(dir); });
+            return true;
+        }
+    }
+    // F7: pre-triggering (Shift). La cola se arma en el hilo de mensajes
+    // porque lee secciones; el audio solo la ejecuta al cruzar el borde.
+    else if (id.startsWith("deck1_queue_") || id.startsWith("deck2_queue_"))
+    {
+        if (message.isNoteOn())
+        {
+            const int deckIdx = id.startsWith("deck2_") ? 1 : 0;
+            const bool jumpDrop = id.endsWith("_jump_drop");
+            juce::MessageManager::callAsync([this, deckIdx, jumpDrop]()
+            {
+                auto& deck = engine.getDeck(deckIdx);
+                if (!deck.isLoaded() || !deck.hasSections())
+                    return;
+
+                DeckPlayer::PendingAction action;
+                if (jumpDrop)
+                {
+                    action.type = DeckPlayer::PendingAction::Type::JumpSection;
+                    const TrackSection* target = nullptr;
+                    for (const auto& s : deck.getSections())
+                        if (s.type == SectionType::Drop) { target = &s; break; }
+                    if (target == nullptr)
+                        for (const auto& s : deck.getSections())
+                            if (s.type == SectionType::Chorus) { target = &s; break; }
+                    if (target == nullptr)
+                        return;
+                    action.targetSec = target->startSec;
+                    action.endSec = target->endSec;
+                }
+                else
+                {
+                    const auto* section = deck.getCurrentSection();
+                    if (section == nullptr)
+                        return;
+                    action.type = DeckPlayer::PendingAction::Type::LoopSection;
+                    action.targetSec = section->startSec;
+                    action.endSec = section->endSec;
+                }
+                deck.enqueuePendingAction(action);
+            });
+            return true;
+        }
+    }
+    else if (id == "deck1_stop_at_boundary" || id == "deck2_stop_at_boundary")
+    {
+        if (message.isNoteOn())
+        {
+            const int deckIdx = id.startsWith("deck2_") ? 1 : 0;
+            juce::MessageManager::callAsync([this, deckIdx]()
+            {
+                auto& deck = engine.getDeck(deckIdx);
+                const auto* section = deck.isLoaded() ? deck.getCurrentSection() : nullptr;
+                if (section == nullptr)
+                    return;
+                DeckPlayer::PendingAction action;
+                action.type = DeckPlayer::PendingAction::Type::StopAtBoundary;
+                action.targetSec = section->endSec;
+                if (deck.enqueuePendingAction(action))
+                    deck.stopAtBoundary.store(true);
+            });
+            return true;
+        }
+    }
+    else if (id == "deck1_start_at_boundary" || id == "deck2_start_at_boundary")
+    {
+        if (message.isNoteOn())
+        {
+            const int deckIdx = id.startsWith("deck2_") ? 1 : 0;
+            juce::MessageManager::callAsync([this, deckIdx]()
+            {
+                auto& deck = engine.getDeck(deckIdx);
+                deck.startAtBoundary.store(! deck.startAtBoundary.load());
+            });
+            return true;
+        }
+    }
 
     // Mezclador
     else if (id == "mixer_fader_d1")
@@ -652,11 +753,10 @@ bool MidiManager::dispatchMappedAction(const MidiActionDefinition& def, const ju
     {
         if (message.isNoteOn())
         {
-            int padIdx = 0;
-            if (id.contains("hotcue1")) padIdx = 0;
-            else if (id.contains("hotcue2")) padIdx = 1;
-            else if (id.contains("hotcue3")) padIdx = 2;
-            else if (id.contains("hotcue4")) padIdx = 3;
+            const int padIdx = id.fromFirstOccurrenceOf("hotcue", false, false)
+                                  .upToFirstOccurrenceOf("_d", false, false).getIntValue() - 1;
+            if (padIdx < 0 || padIdx >= DeckPlayer::numHotCues)
+                return false;
 
             int deck = id.endsWith("_d1") ? 0 : 1;
             auto& d = engine.getDeck(deck);
@@ -860,11 +960,42 @@ void MidiManager::handleIncomingMidiMessage(juce::MidiInput* /*source*/, const j
         }
     }
 
+    // F4: botón SHIFT (capa shifted). Solo actualiza el estado; nunca se
+    // despacha como acción propia. Durante Learn se sigue actualizando para
+    // que el control que llega después quede marcado con requiresShift.
+    if (mappingManager.getShiftBinding().matches(message))
+    {
+        const bool pressed = message.isNoteOn()
+                          || (message.isController() && message.getControllerValue() >= 64);
+        shiftHeld.store(pressed);
+        return;
+    }
+
     // 1. Process MIDI Learn if active
+    // A1: processLearningMessage() escribe el preset a disco (saveToUserFile) y
+    // dispara los callbacks onLearningFinished, que tocan la tabla de mappings.
+    // Desde el hilo MIDI eso es I/O bloqueante + componentes mutados fuera del
+    // hilo de mensajes. Se publica al hilo de mensajes; learnHandoffPending acota
+    // la cola a un mensaje por ráfaga del control (el resto llega cuando el
+    // learning ya se consumió y devuelve false de inmediato).
     if (mappingManager.isLearning())
     {
-        if (mappingManager.processLearningMessage(message))
+        bool expected = false;
+        if (!learnHandoffPending.compare_exchange_strong(expected, true,
+                                                         std::memory_order_acq_rel,
+                                                         std::memory_order_relaxed))
             return;
+
+        const juce::MidiMessage learnMsg = message;
+        const bool learnShift = shiftHeld.load();
+        juce::MessageManager::callAsync([this, learnMsg, learnShift]()
+        {
+            learnHandoffPending.store(false, std::memory_order_release);
+            // Si Learn se canceló entre el post y el dispatch, el mensaje se
+            // consume aquí: re-despacharlo podría disparar una acción arbitraria.
+            mappingManager.processLearningMessage(learnMsg, learnShift);
+        });
+        return;
     }
 
     // 2. Process custom MIDI Mapping dispatch
@@ -878,7 +1009,7 @@ void MidiManager::handleIncomingMidiMessage(juce::MidiInput* /*source*/, const j
         msg.setChannel(DenonMidi::kDeckBChannel);
     }
 
-    if (auto* matched = mappingManager.matchMessage(msg))
+    if (auto* matched = mappingManager.matchMessage(msg, shiftHeld.load()))
     {
         if (dispatchMappedAction(*matched, msg))
             return;

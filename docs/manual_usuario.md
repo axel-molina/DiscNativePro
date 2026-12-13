@@ -92,6 +92,13 @@ aparezca en los próximos inicios; si después querés volver a verlo, usá
   **Load d1/d2** y los botones **Cargar** de cada fila para llevar la pista a una
   bandeja.
 - **Playlists**: sección en el árbol; arrastrar pistas para armarlas.
+- **Estructura**: columna **ESTRUCTURA** con un icono de guiones de color por
+  sección (ancho proporcional a su duración). Ordena por la firma estructural
+  (Intro-Verso-Drop-Outro…); las pistas sin estructura van al final. El
+  análisis corre en segundo plano y la columna se completa sola.
+- **Columnas**: el botón **«COLUMNAS»** de la barra de la biblioteca muestra u
+  oculta columnas (siempre queda al menos una visible); la elección se guarda
+  entre sesiones.
 
 ## Decks
 
@@ -105,7 +112,9 @@ aparezca en los próximos inicios; si después querés volver a verlo, usá
   final, PLAY vuelve a sonar desde el inicio (desde el botón, las teclas o MIDI).
 - **Key Shift**: ±6 semitonos independientes del tempo; el label vuelve a 0 al
   clicarlo, y los botones ▲/▼ suben/bajan de a 1.
-- **Hotcues**: 4 pads por deck.
+- **Hotcues**: 8 pads por deck (1–8), cada uno con un color fijo de paleta
+  (rojo, naranja, amarillo, verde, cian, azul, violeta, magenta) que también
+  marca el hotcue sobre la onda.
   - Pad vacío + clic → marca el hotcue en la posición actual.
   - Pad activo + clic → salta a ese punto.
   - **Clic derecho sobre un pad activo → "Borrar Hot Cue"**.
@@ -125,6 +134,30 @@ aparezca en los próximos inicios; si después querés volver a verlo, usá
   solo está definido).
 - **Títulos largos**: el nombre y artista de la pista se desplazan en
   marquesina cuando no entran en el display del deck.
+- **Secciones de la pista**: la app estima las secciones (intro, verso,
+  build-up, drop, outro…) por energía, sin análisis de voces. Debajo del
+  overview, un panel muestra la sección actual, los compases restantes y la
+  próxima; las ondas pintan cada banda con su color. Son estimaciones en 4/4:
+  pueden no coincidir con la estructura real de la pista.
+- **Frases**: **SEC** hace loop sobre la sección detectada actual (se ilumina
+  en azul mientras el loop activo es el de la sección) y **JMP** salta a la
+  sección anterior o siguiente. En la onda central, un **tap sin arrastre
+  sobre una banda de sección** salta a su inicio.
+- **Acciones programadas (pre-trigger)**: **Cmd/Ctrl + clic** sobre una banda
+  de sección encola el salto (un badge numerado aparece sobre la sección);
+  **Shift + clic en un stem** encola el cambio de ese stem en el borde de la
+  sección actual (borde azul en el botón); **Shift + clic en PLAY** arma el
+  relevo entre decks: el deck se detiene en el borde de sección y el otro
+  arranca si también estaba armado. Cargar otra pista o hacer seek limpia la
+  cola.
+- **Magic Cues**: con el preset activo, los primeros hot cues se asignan solos
+  a partir de las secciones y la actividad vocal (intro, primera voz, drop,
+  outro…). El botón **«MAG»** junto a los pads (azul = activo en esa pista) lo
+  enciende o apaga; fijar o borrar un cue manual desactiva Magic en esa pista.
+  El comportamiento al cargar se elige en **Ajustes → General → Magic Cues**.
+- **Tonalidad por tramos**: el badge KEY del deck muestra la clave del tramo
+  actual; si difiere de la clave dominante de la pista antepone **«Δ»** y
+  resalta el borde (el tooltip muestra ambas claves).
 
 ## Modo Ondas (waves de precisión)
 
@@ -148,6 +181,10 @@ pensado para hacer beatmatch a mano, estilo rekordbox / VirtualDJ.
   al centro con su VU al lado, el fader de pitch al costado exterior ocupando
   toda la altura del deck (sin tapar el título ni el overview), y debajo de
   PLAY/CUE/SYNC quedan las filas de loop y de **KEY LOCK + Key Shift + GRID**.
+- La franja de cada deck es más alta que antes para que la fila **KEY / BEAT
+  GRID** quede siempre legible y clicable, incluso con el panel de secciones y
+  la fila de stems visibles; en ventanas muy bajas se recorta pero no
+  desaparece.
 
 ## Automix
 
@@ -192,6 +229,11 @@ USB, no solo en Mis Archivos):
 - 3 slots por deck (Echo, Gate, etc.). En Echo/Gate, el botón PARAM elige la
   **división de beat** (1/4 … 2/1) — los efectos quedan sincronizados al BPM
   del deck.
+- **FILT (macro de filtro)**: en cada slot, el botón **«FILT»** enlaza el
+  filtro del canal como modulador del efecto (por ejemplo, abrir o cerrar el
+  eco girando el filtro del canal). Al activarlo aparece un slider de
+  **profundidad** (0.05–1.0); el knob del slot sigue mostrando su valor base.
+  El enlace y la profundidad se guardan por slot.
 - EQ de 3 bandas + filtro por canal en la mesa.
 
 ## Sampler
@@ -251,6 +293,12 @@ USB, no solo en Mis Archivos):
   listan. También podés importar cualquier archivo `.midi.xml` manualmente.
 - Todos los mapeos se guardan en `~/…/DiscNativePro/midi_mapping.json` y
   podés exportarlos/importarlos como JSON.
+- **Capa Shift**: cada acción puede vivir en la capa normal o en la capa Shift
+  (prefijo **«⇧ »** en la tabla). Con SHIFT apretado solo responden las
+  acciones shifted, y al hacer **Learn con SHIFT apretado** la acción queda en
+  esa capa. Los hot cues 5–8 vienen de fábrica en la capa Shift (SHIFT + pads
+  1–4). El botón SHIFT de la controladora se aprende como cualquier control
+  (en el perfil Pioneer DDJ ya viene asignado).
 
 ## Transmitir / Grabar
 
@@ -311,6 +359,30 @@ y los plugins de GStreamer. La **exportación MP3** usa LAME incluido, no `ffmpe
   activa con **Guardar descargas en disco** (activado por defecto).
 - En **Modo Ondas** el video no se muestra (solo el indicador del deck).
 
+## QRCodeDj (pedidos del público)
+
+Desde la **1.6.0**, los invitados de tu evento **QRCodeDj** pueden pedir
+canciones desde la web y la app las deja listas para mezclar sin tocar el mouse:
+
+- **Configuración** (Ajustes → QRCodeDj): activá el toggle **"Activar pedidos
+  del público"**, pegá el **token** del evento (botones **Guardar** / **Limpiar**;
+  queda guardado en el llavero del sistema, Keychain en macOS) y ajustá el
+  **intervalo de sondeo** y el **tiempo entre pedidos**. **"Probar conexión"**
+  valida el token contra el servidor.
+- **Flujo automático**: cuando el DJ aprueba el pedido en la web, la app lo
+  reclama, busca la canción en YouTube, la descarga y la deja en
+  **Biblioteca → Descargas**, en la playlist **"Pedidos QRCodeDj"** y en la
+  **cola de Automix**. Solo se procesan pedidos de eventos activos (dentro de
+  su ventana de fecha y hora).
+- **Visibilidad**: una notificación flotante avisa cada paso y muestra
+  **"Descargando N %"** mientras baja el audio (no se oculta hasta terminar).
+  El panel **"Últimos pedidos"** de la misma pestaña lista el historial de la
+  sesión con su estado (En cola / Buscando / Descargando / Lista / No
+  disponible), el error si lo hubo y una barra de progreso.
+- **Reporte a la web**: cada cambio de estado se refleja en el panel del
+  evento (en cola → buscando → descargando → lista / no disponible), así los
+  invitados ven cómo avanza su pedido.
+
 ## Actualizaciones
 
 Desde **1.5.2**, si al iniciar hay una versión superior a la que estás ejecutando,
@@ -360,6 +432,14 @@ La app detecta cómo fue instalada y gestiona las actualizaciones según el cana
 
 ## Solución de problemas
 
+- **La app crasheaba al arrancar (errores de memoria intermitentes)**: defecto
+  de JUCE 8.0.6 que se dispara cuando el dispositivo de entrada y el de salida
+  por defecto son distintos (por ejemplo, un casco Bluetooth cuyo micrófono y
+  salida se exponen con IDs separados): el combinador de audio escribía fuera
+  de sus buffers y corrompía el heap. Corregido en la **1.6.0**: en macOS la
+  app pide 0 canales de entrada cuando los IDs difieren, evitando el
+  combinador. Coste asumido: en ese caso el micrófono no se activa; con un
+  dispositivo único nada cambia.
 - **"requires macOS 13.3 o superior"**: la app usa un motor de IA embebido y
   binarios vendorizados que exigen macOS 13.3 (Ventura) o superior.
 - **La app no abre en macOS (versión 1.4.0)**: defecto de empaquetado corregido

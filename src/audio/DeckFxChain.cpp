@@ -50,7 +50,13 @@ void FxSlot::process(juce::AudioBuffer<float>& buffer,
     if (!enabled.load())
         return;
 
-    float wet = wetDry.load();
+    // F9: modulación por el filtro del canal. Los atómicos base no se tocan:
+    // la UI sigue mostrando/controlando el valor base del slot.
+    const float mod = (modSource.load() == 0)
+                          ? modDepth.load() * juce::jlimit(-1.0f, 1.0f, macroFilter.load())
+                          : 0.0f;
+    const int modTargetIdx = modTarget.load();
+    const float wet = juce::jlimit(0.0f, 1.0f, wetDry.load() + (modTargetIdx == 0 ? mod : 0.0f));
     if (wet <= 0.001f)
         return;
 
@@ -62,7 +68,7 @@ void FxSlot::process(juce::AudioBuffer<float>& buffer,
         scratch.copyFrom(ch, 0, buffer, ch, 0, numSamples);
     }
 
-    float param = parameter.load();
+    float param = juce::jlimit(0.0f, 1.0f, parameter.load() + (modTargetIdx == 1 ? mod : 0.0f));
     auto fx = static_cast<FxType>(type.load());
 
     // 2. Process DSP into buffer

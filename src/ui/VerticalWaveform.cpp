@@ -1,5 +1,6 @@
 #include "VerticalWaveform.h"
 #include "../services/WaveformTheme.h"
+#include "../services/LanguageManager.h"
 #include <cmath>
 #include "UiPalette.h"
 
@@ -48,10 +49,19 @@ void VerticalWaveform::timerCallback()
         || std::abs(p1 - lastPos1) > 1e-4
         || std::abs(p2 - lastPos2) > 1e-4
         || lastLoop1.differsFrom(deck1)
-        || lastLoop2.differsFrom(deck2))
+        || lastLoop2.differsFrom(deck2)
+        || lastSections1 != deck1.getSectionRevision() || lastSections2 != deck2.getSectionRevision()
+        || lastPeaks1 != deck1.getPeaksLow().size() || lastPeaks2 != deck2.getPeaksLow().size()
+        || lastVocal1 != deck1.getVocalActivity().size() || lastVocal2 != deck2.getVocalActivity().size())
     {
         lastPos1 = p1;
         lastPos2 = p2;
+        lastSections1 = deck1.getSectionRevision();
+        lastSections2 = deck2.getSectionRevision();
+        lastPeaks1 = deck1.getPeaksLow().size();
+        lastPeaks2 = deck2.getPeaksLow().size();
+        lastVocal1 = deck1.getVocalActivity().size();
+        lastVocal2 = deck2.getVocalActivity().size();
         lastLoop1 = { deck1.isLooping(), deck1.getLoopStart(), deck1.getLoopLength() };
         lastLoop2 = { deck2.isLooping(), deck2.getLoopStart(), deck2.getLoopLength() };
         repaint();
@@ -151,6 +161,19 @@ void VerticalWaveform::renderDeckHalf(juce::Graphics& g,
     double minVisibleTime = std::max(0.0, currentTime - pastTimeSpan);
     double maxVisibleTime = std::min(totalDur, currentTime + futureTimeSpan);
 
+    for (const auto& section : player.getSections())
+    {
+        const float top = juce::jmax(0.0f, centerY - static_cast<float>((section.endSec - currentTime) * pixelsPerSecond));
+        const float bottom = juce::jmin(totalHeight, centerY - static_cast<float>((section.startSec - currentTime) * pixelsPerSecond));
+        if (bottom <= top) continue;
+        const bool active = currentTime >= section.startSec && currentTime < section.endSec;
+        const auto colour = sectionColour(section.type);
+        g.setColour(colour.withAlpha(active ? 0.14f : 0.08f));
+        g.fillRect(startX, top, deckWidth, bottom - top);
+        g.setColour(colour.withAlpha(active ? 0.8f : 0.35f));
+        g.drawRect(startX, top, deckWidth, bottom - top, 1.0f);
+    }
+
     // Render 3-band bars en el MISMO orden que el overview horizontal:
     // graves (base) -> medios -> agudos (detalle encima).
     // Índice fraccional + interpolación: variación continua aunque la fila
@@ -224,6 +247,43 @@ void VerticalWaveform::renderDeckHalf(juce::Graphics& g,
     g.setColour(juce::Colours::black.withAlpha(0.25f));
     g.fillRect(startX, centerY, deckWidth, totalHeight - centerY);
 
+    // F3: actividad vocal. Linea fina en el borde exterior de la bandeja, solo
+    // donde hay voz; tramos contiguos para no generar un fillRect por fila.
+    const auto& vocal = player.getVocalActivity();
+    if (vocal.size() >= 2)
+    {
+        const int numVocal = (int)vocal.size();
+        const float lineX = isLeft ? startX + 2.0f : startX + deckWidth - 4.0f;
+        g.setColour(UiPalette::accent.withAlpha(0.85f));
+        float runTop = -1.0f;
+        for (float y = 0.0f; y < totalHeight; y += rowStep)
+        {
+            const double sliceTime = currentTime + (centerY - y) / pixelsPerSecond;
+            float v = 0.0f;
+            if (sliceTime >= 0.0 && sliceTime <= totalDur)
+            {
+                const double fIdx = (sliceTime / totalDur) * (double)numVocal;
+                size_t i0 = (size_t)fIdx;
+                if (i0 >= (size_t)numVocal) i0 = (size_t)numVocal - 1;
+                const size_t i1 = (i0 + 1 < (size_t)numVocal) ? i0 + 1 : i0;
+                const float fr = (float)(fIdx - (double)i0);
+                v = vocal[i0] + fr * (vocal[i1] - vocal[i0]);
+            }
+            if (v > 0.25f)
+            {
+                if (runTop < 0.0f)
+                    runTop = y;
+            }
+            else if (runTop >= 0.0f)
+            {
+                g.fillRect(lineX, runTop, 2.0f, y - runTop);
+                runTop = -1.0f;
+            }
+        }
+        if (runTop >= 0.0f)
+            g.fillRect(lineX, runTop, 2.0f, totalHeight - runTop);
+    }
+
     // Beatgrid lines and downbeat measure numbers (P16: respetan el offset del
     // primer beat; antes se dibujaban desde t=0 y el grid editado no se veía).
     const double firstBeatOffset = player.getFirstBeatOffset();
@@ -260,6 +320,18 @@ void VerticalWaveform::renderDeckHalf(juce::Graphics& g,
                 g.drawHorizontalLine(static_cast<int>(y), startX + (isLeft ? 16.0f : 0.0f), startX + deckWidth - (isLeft ? 0.0f : 16.0f));
             }
         }
+    }
+
+    for (const auto& section : player.getSections())
+    {
+        const float top = juce::jmax(0.0f, centerY - static_cast<float>((section.endSec - currentTime) * pixelsPerSecond));
+        const float bottom = juce::jmin(totalHeight, centerY - static_cast<float>((section.startSec - currentTime) * pixelsPerSecond));
+        const int labelY = juce::jmax(24, static_cast<int>(top) + 3);
+        if (bottom - top < 30.0f || deckWidth < 78.0f || static_cast<float>(labelY + 12) > bottom) continue;
+        g.setColour(sectionColour(section.type));
+        g.drawText(sectionName(section.type, LanguageManager::getInstance().isSpanish()),
+                   static_cast<int>(startX) + (isLeft ? 5 : 24), labelY, static_cast<int>(deckWidth) - 29, 12,
+                   isLeft ? juce::Justification::centredLeft : juce::Justification::centredRight, true);
     }
 }
 

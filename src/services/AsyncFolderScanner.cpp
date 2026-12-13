@@ -168,6 +168,9 @@ bool AsyncFolderScanner::processAudioFile(const juce::File& file, const juce::Fi
         outItem.duration = cachedMeta.duration;
         outItem.bpm = cachedMeta.bpm;
         outItem.key = cachedMeta.key;
+        // F8: secciones/firma para el orden e icono de estructura.
+        outItem.structureSignature = cachedMeta.structureSignature;
+        outItem.sections = cachedMeta.sections;
         return true;
     }
 

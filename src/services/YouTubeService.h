@@ -17,6 +17,9 @@ struct YouTubeSearchResult
     // texto relativo en los resultados ("hace 2 años"), así que se guarda tal
     // cual; queda vacío si no viene (directos, o la ruta de oembed).
     juce::String publishedText;
+    // Reproducciones parseadas del texto relativo ("1,2 M de vistas"); 0 si
+    // el resultado no las expone. La usa la heurística de QRCodeDj.
+    int viewCount { 0 };
 };
 
 class YouTubeService

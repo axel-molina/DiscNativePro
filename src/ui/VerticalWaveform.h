@@ -43,6 +43,9 @@ private:
     float pixelsPerSecond { 70.0f }; // zoom de la vista (20..300)
     double lastPos1 { -1.0 };
     double lastPos2 { -1.0 };
+    juce::uint32 lastSections1 { 0 }, lastSections2 { 0 };
+    size_t lastPeaks1 { 0 }, lastPeaks2 { 0 };
+    size_t lastVocal1 { 0 }, lastVocal2 { 0 };
 
     // Estado del loop de cada deck. Se compara con el del DeckPlayer para
     // repintar al activarlo o desactivarlo aunque el transporte este parado

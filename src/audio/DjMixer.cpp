@@ -337,10 +337,15 @@ void DjMixer::process(juce::AudioBuffer<float>& deck1Buffer,
     // Process Deck multi-FX chains before crossfader (P21: publica la fase de beat en los slots)
     const double phase1 = deck1BeatPhase.load();
     const double phase2 = deck2BeatPhase.load();
+    // F9: el filtro del canal alimenta el macro de los slots como fuente -1..+1.
+    const float macro1 = ch1.filterKnob.load();
+    const float macro2 = ch2.filterKnob.load();
     for (int i = 0; i < DeckFxChain::numSlots; ++i)
     {
         fxChain1.getSlot(i).beatPhase.store(phase1);
         fxChain2.getSlot(i).beatPhase.store(phase2);
+        fxChain1.getSlot(i).macroFilter.store(macro1);
+        fxChain2.getSlot(i).macroFilter.store(macro2);
     }
     fxChain1.process(deck1Buffer, numSamples, deck1Bpm.load());
     fxChain2.process(deck2Buffer, numSamples, deck2Bpm.load());

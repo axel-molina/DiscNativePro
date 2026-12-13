@@ -2,6 +2,7 @@
 #include "../services/WaveformTheme.h"
 #include "../services/LanguageManager.h"
 #include "UiPalette.h"
+#include <algorithm>
 #include <cmath>
 
 ScrollingWaveform::ScrollingWaveform(DeckPlayer& d1, DeckPlayer& d2)
@@ -46,6 +47,7 @@ void ScrollingWaveform::resized()
 
 void ScrollingWaveform::timerCallback()
 {
+    prunePendingBadges();
     const double p1 = deck1.getPosition();
     const double p2 = deck2.getPosition();
     // Repinta tambien con el transporte parado: un seek en pausa mueve la
@@ -54,10 +56,19 @@ void ScrollingWaveform::timerCallback()
         || std::abs(p1 - lastPos1) > 1e-4
         || std::abs(p2 - lastPos2) > 1e-4
         || lastLoop1.differsFrom(deck1)
-        || lastLoop2.differsFrom(deck2))
+        || lastLoop2.differsFrom(deck2)
+        || lastSections1 != deck1.getSectionRevision() || lastSections2 != deck2.getSectionRevision()
+        || lastPeaks1 != deck1.getPeaksLow().size() || lastPeaks2 != deck2.getPeaksLow().size()
+        || lastVocal1 != deck1.getVocalActivity().size() || lastVocal2 != deck2.getVocalActivity().size())
     {
         lastPos1 = p1;
         lastPos2 = p2;
+        lastSections1 = deck1.getSectionRevision();
+        lastSections2 = deck2.getSectionRevision();
+        lastPeaks1 = deck1.getPeaksLow().size();
+        lastPeaks2 = deck2.getPeaksLow().size();
+        lastVocal1 = deck1.getVocalActivity().size();
+        lastVocal2 = deck2.getVocalActivity().size();
         lastLoop1 = { deck1.isLooping(), deck1.getLoopStart(), deck1.getLoopLength() };
         lastLoop2 = { deck2.isLooping(), deck2.getLoopStart(), deck2.getLoopLength() };
         repaint();
@@ -69,6 +80,20 @@ DeckPlayer& ScrollingWaveform::deckForY(float y) const
     return y < (float)getHeight() * 0.5f ? deck1 : deck2;
 }
 
+void ScrollingWaveform::prunePendingBadges()
+{
+    const size_t before = pendingBadges.size();
+    pendingBadges.erase(std::remove_if(pendingBadges.begin(), pendingBadges.end(),
+                                       [this](const PendingBadge& b)
+                                       {
+                                           auto& d = (b.deck == 0) ? deck1 : deck2;
+                                           return !d.isLoaded() || d.getPosition() >= b.startSec - 0.05;
+                                       }),
+                        pendingBadges.end());
+    if (pendingBadges.size() != before)
+        repaint();
+}
+
 void ScrollingWaveform::applyDragPosition(const juce::MouseEvent& e)
 {
     auto& d = (dragDeck == 0) ? deck1 : deck2;
@@ -78,6 +103,10 @@ void ScrollingWaveform::applyDragPosition(const juce::MouseEvent& e)
 
     const double delta = (double)(dragAnchorX - e.position.x) / (double)pixelsPerSecond;
     d.setPosition(juce::jlimit(0.0, dur, dragAnchorPos + delta));
+    // F7: el seek manual invalida la cola pre-cargada de ese deck.
+    pendingBadges.erase(std::remove_if(pendingBadges.begin(), pendingBadges.end(),
+                                       [this](const PendingBadge& b) { return b.deck == dragDeck; }),
+                        pendingBadges.end());
     repaint();
 }
 
@@ -87,6 +116,31 @@ void ScrollingWaveform::mouseDown(const juce::MouseEvent& e)
     if (!d.isLoaded() || d.getLengthInSeconds() <= 0.0)
     {
         dragDeck = -1;
+        return;
+    }
+
+    // F7: Cmd/Ctrl+clic pre-carga un salto al inicio de la sección bajo el
+    // cursor; no mueve la aguja ni inicia arrastre.
+    if (e.mods.isCommandDown() || e.mods.isCtrlDown())
+    {
+        dragDeck = -1;
+        if (!d.hasSections())
+            return;
+        const float centerX = std::floor((float)getWidth() * 0.5f);
+        const double tapped = d.getPosition() + (double)(e.position.x - centerX) / (double)pixelsPerSecond;
+        const int index = d.sectionIndexAt(tapped);
+        if (index < 0)
+            return;
+        const auto& section = d.getSections()[static_cast<size_t>(index)];
+        DeckPlayer::PendingAction action;
+        action.type = DeckPlayer::PendingAction::Type::JumpSection;
+        action.targetSec = section.startSec;
+        action.endSec = section.endSec;
+        if (!d.enqueuePendingAction(action))
+            return;
+        pendingBadges.push_back({ (&d == &deck1) ? 0 : 1, index,
+                                  section.startSec, section.endSec, action.order });
+        repaint();
         return;
     }
 
@@ -102,6 +156,33 @@ void ScrollingWaveform::mouseDrag(const juce::MouseEvent& e)
     if (dragDeck < 0)
         return;
     applyDragPosition(e);
+}
+
+void ScrollingWaveform::mouseUp(const juce::MouseEvent& e)
+{
+    const int which = dragDeck;
+    dragDeck = -1;
+
+    // F5: solo un tap (sin arrastre) y con secciones listas. Salta al inicio de
+    // la sección bajo el cursor; el resto de taps no mueven la aguja (P50).
+    if (which < 0 || !e.mouseWasClicked())
+        return;
+
+    auto& d = (which == 0) ? deck1 : deck2;
+    if (!d.isLoaded() || !d.hasSections())
+        return;
+
+    const float centerX = std::floor((float)getWidth() * 0.5f);
+    const double tapped = d.getPosition() + (double)(e.position.x - centerX) / (double)pixelsPerSecond;
+    const int index = d.sectionIndexAt(tapped);
+    if (index < 0)
+        return;
+
+    d.setPosition(d.getSections()[static_cast<size_t>(index)].startSec);
+    pendingBadges.erase(std::remove_if(pendingBadges.begin(), pendingBadges.end(),
+                                       [which](const PendingBadge& b) { return b.deck == which; }),
+                        pendingBadges.end());
+    repaint();
 }
 
 void ScrollingWaveform::mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& wheel)
@@ -152,6 +233,19 @@ void ScrollingWaveform::drawDeckWaveform(juce::Graphics& g, DeckPlayer& player,
     const double maxVisibleTime = currentPos + (double)(width - centerX) / (double)pixelsPerSecond;
     const int firstBeat = static_cast<int>(std::floor((minVisibleTime - firstBeatOffset) / beatInterval));
     const int lastBeat  = static_cast<int>(std::ceil((maxVisibleTime - firstBeatOffset) / beatInterval));
+
+    for (const auto& section : player.getSections())
+    {
+        const float left = juce::jmax(area.getX(), centerX + static_cast<float>((section.startSec - currentPos) * pixelsPerSecond));
+        const float right = juce::jmin(area.getRight(), centerX + static_cast<float>((section.endSec - currentPos) * pixelsPerSecond));
+        if (right <= left) continue;
+        const bool active = currentPos >= section.startSec && currentPos < section.endSec;
+        const auto colour = sectionColour(section.type);
+        g.setColour(colour.withAlpha(active ? 0.14f : 0.08f));
+        g.fillRect(left, area.getY(), right - left, height);
+        g.setColour(colour.withAlpha(active ? 0.8f : 0.35f));
+        g.drawRect(left, area.getY(), right - left, height, 1.0f);
+    }
 
     // 1. Beatgrid detras de las ondas (estilo VDJ): downbeat brillante,
     // beats secundarios tenues. Los numeros van encima al final.
@@ -226,7 +320,58 @@ void ScrollingWaveform::drawDeckWaveform(juce::Graphics& g, DeckPlayer& player,
     g.setColour(juce::Colours::black.withAlpha(0.25f));
     g.fillRect(area.getX(), area.getY(), centerX - area.getX(), height);
 
-    // 5. Numeros de compas sobre los downbeats (compas.beat, ej. 17.1),
+    // 5. F3: actividad vocal. Linea fina en la banda interior de la lane (zona
+    // casi vacia de barras), solo donde hay voz. Se agrupa en tramos contiguos:
+    // un fillRect por tramo, no por pixel, para el repintado a 60 Hz.
+    const auto& vocal = player.getVocalActivity();
+    if (vocal.size() >= 2)
+    {
+        const int numVocal = (int)vocal.size();
+        const float lineY = invert ? area.getBottom() - 30.0f : area.getY() + 18.0f;
+        g.setColour(UiPalette::accent.withAlpha(0.85f));
+        float runStart = -1.0f;
+        for (float x = area.getX(); x < area.getRight(); x += stepPixels)
+        {
+            const double trackTime = currentPos + (double)(x - centerX) / (double)pixelsPerSecond;
+            float v = 0.0f;
+            if (trackTime >= 0.0 && trackTime <= totalDur)
+            {
+                const double fIdx = (trackTime / totalDur) * (double)numVocal;
+                size_t i0 = (size_t)fIdx;
+                if (i0 >= (size_t)numVocal) i0 = (size_t)numVocal - 1;
+                const size_t i1 = (i0 + 1 < (size_t)numVocal) ? i0 + 1 : i0;
+                const float fr = (float)(fIdx - (double)i0);
+                v = vocal[i0] + fr * (vocal[i1] - vocal[i0]);
+            }
+            if (v > 0.25f)
+            {
+                if (runStart < 0.0f)
+                    runStart = x;
+            }
+            else if (runStart >= 0.0f)
+            {
+                g.fillRect(runStart, lineY, x - runStart, 2.0f);
+                runStart = -1.0f;
+            }
+        }
+        if (runStart >= 0.0f)
+            g.fillRect(runStart, lineY, area.getRight() - runStart, 2.0f);
+    }
+
+    g.setFont(juce::FontOptions(10.0f, juce::Font::bold));
+    for (const auto& section : player.getSections())
+    {
+        const float left = juce::jmax(area.getX(), centerX + static_cast<float>((section.startSec - currentPos) * pixelsPerSecond));
+        const float right = juce::jmin(area.getRight(), centerX + static_cast<float>((section.endSec - currentPos) * pixelsPerSecond));
+        if (right - left < 78.0f) continue;
+        g.setColour(sectionColour(section.type));
+        const float y = invert ? area.getBottom() - 14.0f : area.getY() + 2.0f;
+        g.drawText(sectionName(section.type, LanguageManager::getInstance().isSpanish()),
+                   static_cast<int>(left) + 4, static_cast<int>(y), static_cast<int>(right - left) - 8, 12,
+                   juce::Justification::centredLeft, true);
+    }
+
+    // 6. Numeros de compas sobre los downbeats (compas.beat, ej. 17.1),
     // pegados al borde exterior de cada lane.
     g.setFont(juce::FontOptions(10.0f, juce::Font::bold));
     g.setColour(juce::Colours::white.withAlpha(0.85f));
@@ -245,6 +390,23 @@ void ScrollingWaveform::drawDeckWaveform(juce::Graphics& g, DeckPlayer& player,
         g.drawText(juce::String(measureNum) + ".1",
                    (int)x + 3, (int)textY, 34, 12,
                    juce::Justification::centredLeft, false);
+    }
+
+    // 7. F7: badges numerados de saltos pre-cargados (Cmd/Ctrl+clic).
+    for (const auto& badge : pendingBadges)
+    {
+        if (badge.deck != deckIndex)
+            continue;
+        const float x = centerX + (float)((badge.startSec - currentPos) * (double)pixelsPerSecond);
+        if (x < area.getX() || x > area.getRight())
+            continue;
+        const float badgeY = area.getY() + 4.0f;
+        g.setColour(UiPalette::accent);
+        g.fillEllipse(x - 8.0f, badgeY, 16.0f, 16.0f);
+        g.setColour(juce::Colours::white);
+        g.setFont(juce::FontOptions(10.0f, juce::Font::bold));
+        g.drawText(juce::String(badge.order), (int)(x - 8.0f), (int)badgeY, 16, 16,
+                   juce::Justification::centred, false);
     }
 }
 

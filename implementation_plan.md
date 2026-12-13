@@ -2020,7 +2020,7 @@ de la web con el alcance descrito. Ejecución en curso.
 ```yaml
 request_feedback: true
 user_facing: true
-status: approved_in_progress
+status: released_web_published
 ```
 
 ## Objetivo
@@ -2043,3 +2043,2249 @@ estrena el feed firmado.
 2. Relanzar la app y confirmar proceso.
 3. Tag v1.5.3; CI verde y siete assets.
 4. `appcast.xml` recibe el item firmado y `sign_update` produce la firma.
+
+## Resultado (2026-12-09)
+
+1–4 cumplidos. Run 48189535353 en verde; release publicado
+2026-12-09T03:08:21Z con siete assets (todos HTTP 200) y notas en español.
+`appcast.xml` en main ya tiene el item `Version 1.5.3` con `sparkle:edSignature`
+y `length=162274402`. Web bumpeada a v1.5.3 (commit `32cd3be`, deploy
+48218949043) y verificada en vivo en escritorio y móvil.
+
+Pendiente real: instalar la actualización 1.5.2 → 1.5.3 desde
+Ajustes → Versión → Buscar actualizaciones en un Mac con 1.5.2 instalada
+(el feed y la firma están verificados, pero la instalación in-app no se ha
+ejercitado en hardware).
+
+---
+
+# Plan — Funcionalidades djay Pro 6 en DiscNativePro (alcance S/M + motor de secciones) — 2026-12-09
+
+```yaml
+request_feedback: true
+user_facing: true
+status: approved
+```
+
+Autorización humana explícita: «adelante». Ejecución por fases; primer entregable F0.
+
+## Objetivo y contexto
+
+Tras el análisis del video «Djay Pro 6: la actualización que cambia por completo
+cómo pinchas» (Portal DJ, https://youtu.be/QcVvGkRX7KM) y su matriz de
+factibilidad/esfuerzo/riesgo, el usuario aprobó planificar **todos los puntos de
+esfuerzo S y M**, incluyendo el **motor de secciones mínimo** (Intro / Groove /
+Verso / Estribillo-Buildup / Drop / Puente / Outro) como Fase 0 habilitadora, ya
+que la mayoría de los puntos M dependen de él.
+
+Alcance por fases (cada fase es independiente en compilación y entregable):
+
+| Fase | Funcionalidad | Esfuerzo | Depende de |
+|---|---|---|---|
+| 0 | Motor de secciones (Track Sense mínimo) + persistencia + pintado | L (habilitador aprobado) | — |
+| 1 | 8 hot cues con color | S | — |
+| 2 | Tonalidad por sección (modulaciones) | M | — |
+| 3 | Línea de actividad vocal (desde stems) | M | — |
+| 4 | Capa Shift genérica en MIDI | M | — |
+| 5 | Phrase Loop / Phrase Jump + contador de compases | S-M | F0 |
+| 6 | Cues automáticos (Magic Cues básico) | M | F0 |
+| 7 | Cola de pre-triggering + stems programados + relevo entre platos | M | F0, F4 |
+| 8 | Ordenar biblioteca por estructura | S-M | F0 |
+| 9 | Filtro como macro de efectos | M | — |
+
+**Fuera de alcance** (esfuerzo L/XL, se re-planificará aparte si el usuario lo pide):
+rejilla dinámica de tempo variable, Phrase Align, motor de reglas completo y «Learn
+from Playlist», vista previa con preescucha en biblioteca, efectos por stem,
+integración con Spotify/Apple Music/Tidal/Beatport, section meter dentro del jog.
+
+**Regla transversal**: todo el análisis nuevo (secciones, tonalidad por ventanas,
+sobre vocal) corre **fuera del callback de audio**, en workers con el mismo patrón
+de `generation` + `publishIfCurrent` que ya usa `DeckPlayer::startAnalysis`
+(src/audio/DeckPlayer.cpp:351). Nada de asignaciones ni locks en tiempo real.
+
+## Arquitectura general
+
+- [NEW] `src/audio/SectionAnalyzer.h/.cpp` — análisis offline de secciones.
+- [NEW] `src/audio/TrackSection.h` — `enum class SectionType { Intro, Groove,
+  Verse, Chorus, Buildup, Drop, Bridge, Outro }` + `struct TrackSection {
+  double startSec, endSec; SectionType type; int bars; }` + helpers
+  (nombre es/en, color por tipo). Lo consumen DeckPlayer, ondas, cache y UI.
+- [NEW] `src/ui/SectionPanelComponent.h/.cpp` — panel por deck: sección actual,
+  próxima sección y compases restantes (estilo «section meter» de djay).
+- Los vectores de secciones / tonalidad / sobre vocal se persisten en
+  `library_cache.json` con la misma firma de validez (modTime+size) que el resto
+  del cache, para no re-analizar en cada carga.
+
+---
+
+## Fase 0 — Motor de secciones (Track Sense mínimo)
+
+### Cambios
+
+- [NEW] `src/audio/TrackSection.h` (ver arriba).
+- [NEW] `src/audio/SectionAnalyzer.h/.cpp`
+  - Entrada: `juce::AudioFormatReader*`, `bpm`, `firstBeatOffset` (del
+    BeatDetector) y, si existe, la envolvente vocal (Fase 3; en F0 se usa una
+    heurística de energía por bandas como sustituto).
+  - Algoritmo (heurístico, sin ML, sin redes):
+    1. Posiciones de beat: `offset + n*interval`. Por cada beat, leer una ventana
+       de `interval*0.8` s y calcular RMS total, energía de graves (< 250 Hz) y
+       energía de agudos (> 4 kHz) con dos filtros IIR de un polo reutilizados
+       (sin FFT por beat; la FFT completa es innecesaria para RMS por banda).
+    2. Suavizar con ventana móvil de 4 beats. Curva de novedad = |Δ energía| +
+       |Δ graves|; candidatos a frontera = máximos locales de la novedad a
+       distancia ≥ 8 beats, más el inicio y el final del track.
+    3. Clasificación por heurísticas normalizadas con la media del track:
+       Intro = primera sección con energía < 0.35×media; Outro = última sección
+       con energía < 0.35×media; Drop = energía > 1.3×media; Buildup =
+       subida sostenida segmentada; Puente = valle interior < 0.35×media.
+       Si RMS de agudos > 0.45×RMS total: Chorus cuando energía > 1.1×media,
+       Verso en otro caso; Groove es la etiqueta restante. No se infieren voces
+       ni instrumental real. Unir secciones contiguas iguales; mínimo 8 beats
+       entre fronteras interiores, extremos parciales; máximo 14 secciones.
+    4. `bars` = `round((endSec - startSec) * bpm / 60 / 4)`.
+  - Salida: `std::vector<TrackSection>` + `juce::String structureSignature`
+    (p. ej. `I8-V16-C16-D16-O8`) para la Fase 8.
+  - Limitación: sin downbeat real (se asume compás 4/4 desde
+    `firstBeatOffset`). Precisión semántica no medida: las etiquetas son
+    estimaciones energéticas, no identificación real de versos/voces. La cifra
+    del 70-80% del borrador no estaba validada y no es un criterio de aceptación.
+    Las subidas sostenidas se segmentan aparte para evitar cortes internos.
+- [MODIFY] `src/audio/DeckPlayer.h/.cpp`
+  - `std::vector<TrackSection> sections` (publicado solo en hilo de mensajes vía
+    `publishIfCurrent`), `std::atomic<bool> sectionsReady`.
+  - Getters: `getSections()`, `sectionIndexAt(double sec)`, `getCurrentSection()`,
+    `getNextSection()`, `getSectionBarsRemaining(double sec)`.
+  - `startAnalysis`: tras publicar tonalidad, reutilizar su reader exclusivo
+    y encadenar `SectionAnalyzer::analyze` en el mismo pool de un hilo. El cache
+    válido para archivo+BPM+offset+versión evita el trabajo; la publicación
+    comprueba generaciones independientes de carga y grid.
+  - `loadFile`: limpiar `sections` y `sectionsReady` (como ya hace con BPM/key).
+- [MODIFY] `src/services/LibraryCacheManager.h/.cpp`
+  - `CachedTrackMetadata`: `std::vector<TrackSection> sections;` +
+    `juce::String structureSignature;`
+  - `updateSections(file, sections, bpm, firstBeatOffset)` con entrada mínima y
+    guardado throttled. Mantener resultados al almacenar metadatos del scanner
+    con la misma firma de archivo, incluso si el scanner empezó antes del análisis.
+  - JSON `"sections"`: `{ "s", "e", "t", "b" }` (inicio, fin, tipo, compases),
+    `"structure"`, `"sectionsBpm"`, `"sectionsOffset"` y `"sectionsVersion"`.
+    Invalidar al cambiar archivo, grid o versión de analizador; descartar caché
+    malformada. Archivos viejos sin propiedades → vector vacío.
+  - Cambios manuales de grid cancelan el trabajo pendiente y vuelven a analizar
+    con reader propio; el pitch no modifica la estructura en tiempo-archivo.
+- [MODIFY] `src/ui/ScrollingWaveform.cpp` y `src/ui/VerticalWaveform.cpp`
+  - Detrás de la onda: banda de color por sección (`TrackSection` color, con
+    alpha bajo) y etiqueta del nombre cuando el zoom lo permita (ancho ≥ 78 px;
+    en vertical, además altura ≥ 30 px y espacio para el grid/badges). La sección
+    actual tiene borde más brillante.
+  - El pintado consulta `player.getSections()` (vector publicado en hilo de
+    mensajes; los painter ya son de mensajes → seguro sin locks).
+- [NEW] `src/ui/SectionPanelComponent.h/.cpp` + [MODIFY] `src/ui/DeckComponent.h/.cpp`
+  - Panel compacto por deck debajo de la overview (22 px + 4 px de separación):
+    «DROP · 4 compases» + próxima sección atenuada; textos ES/EN y tooltip
+    que identifica las etiquetas como estimaciones energéticas.
+  - Se oculta si `sectionsReady == false` (no ocupa layout).
+- [MODIFY] `src/ui/OverviewWaveform.cpp` — opcional y barato: mini bandas de color
+  en la onda de resumen (misma data, sin etiquetas).
+
+### Verificación F0
+
+1. Harness offline en /tmp: track sintético generado (silencio 8 s → ruido suave
+   32 s → subida 8 s → ruido fuerte 32 s → silencio 8 s, a 120 BPM): esperar
+   Intro/Verso/Buildup/Drop/Outro detectados en orden y con fronteras dentro de
+   ±2 beats. Track aleatorio (ruido blanco): esperar ≤ 2 secciones y
+   `sectionsReady` sin crash.
+2. Prueba de caché: `updateSections` → `saveCache` → `loadCache` → `getTrack`
+   devuelve las mismas secciones; JSON de un cache viejo (sin `"sections"`) carga
+   sin error.
+3. `cmake --build build --config Release -j 2` → 0 errores / 0 warnings propios.
+4. Auto-relaunch (`pkill -f DiscNativePro || true`; `open
+   build/DiscNativePro_artefacts/Release/DiscNativePro.app`; `pgrep -fl`).
+5. QA nativo: cargar ADICTIVA y Maquillaje → bandas visibles en las 3 ondas, panel
+   de sección actualizándose con la reproducción, sin regresión de seek/loop.
+
+---
+
+## Fase 1 — 8 hot cues con color
+
+### Cambios
+
+- [MODIFY] `src/audio/DeckPlayer.h/.cpp`
+  - `std::array<std::atomic<double>, 4> hotCues` → `8` (ídem `hotCuesActive`,
+    src/audio/DeckPlayer.h:291). Los métodos `setHotCue/jumpToHotCue/
+    clearHotCue/hasHotCue/getHotCue` no cambian de firma; se validan índices 0-7.
+- [MODIFY] `src/ui/DeckComponent.h/.cpp`
+  - `std::array<DjButton, 4> hotCueButtons` → `8` (src/ui/DeckComponent.h:201);
+    fila de 8 pads numerados 1-8 con color de paleta por índice
+    (rojo/naranja/amarillo/verde/cian/azul/violeta/magenta, como los
+    color-coded de djay). `refreshHotCueButtons()` y `persistHotCues()` iteran 8.
+  - En modo 2 bandejas el ancho por pad se reduce (tamaño mínimo táctil 28 px);
+    verificar en 1280×800 que la fila cabe.
+- [MODIFY] `src/services/LibraryCacheManager.h/.cpp`
+  - `CachedTrackMetadata::hotCues` `array<double,4>` → `array<double,8>`;
+    `loadCache` lee `min(hcArr->size(), 8)` (caches viejos de 4 migran solos);
+    `saveCache` escribe 8. `updateHotCues` firma `std::array<double, 8>`.
+- [MODIFY] `src/midi/MidiMapping.cpp`
+  - Registrar `pad_hotcue5_d1..pad_hotcue8_d1` y `_d2` (Pads, sin default de
+    fábrica aún; el default por Shift llega en F4).
+
+### Verificación F1
+
+1. Harness: set/get de los 8 cues; persistencia round-trip (archivo JSON con 8
+   valores); archivo viejo con 4 valores carga y completa con 0.
+2. Build Release 0/0 + relaunch.
+3. QA nativo: fijar/borrar/saltar los 8 cues con ratón; MIDI con Denon pads 1-4
+   sin regresión; layout sin solapamiento en modo 2 bandejas y modo ONDA.
+
+---
+
+## Fase 2 — Tonalidad por sección (modulaciones)
+
+### Decisiones del usuario (AskUserQuestion, 2026-12-09)
+
+1. **UI**: el badge de clave del deck muestra la clave de la sección en curso; si
+   difiere de la clave de entrada se añade el prefijo «Δ» y el borde pasa a un
+   acento de modulación. Sin cambios en la forma de onda.
+2. **Disparo**: automático en cada carga, cacheado en `library_cache.json`.
+3. **Resolución**: ventana 8 s / hop 4 s, con histéresis de 2 ventanas
+   consecutivas antes de aceptar una modulación.
+
+### Hallazgo que obliga a un cambio no previsto
+
+`DeckComponent::getTrackKey()` devolvía `keyBadge.getText()`
+(src/ui/DeckComponent.h:84) y ese texto alimenta tres consumidores:
+`library.updateTrackKey` (MainComponent.cpp:347 y :351 → columna KEY de la
+biblioteca), `ctx.key` del contexto de automix (MainComponent.cpp:652) y la
+clave de las sugerencias (MainComponent.cpp:1093). Si el badge pasa a mostrar la
+clave de la sección, los tres recibirían una clave transitoria. Se desacopla:
+`getTrackKey()` devuelve la clave del reproductor en modo audio y conserva el
+texto del badge en modo vídeo, para no cambiar nada del flujo de YouTube.
+
+### Cambios
+
+- [MODIFY] `src/audio/KeyDetector.h`
+  - [NEW] `struct KeySectionResult { double startSec, endSec; KeyAnalysisResult key; };`
+  - [NEW] `static float estimateTuningCents(juce::AudioFormatReader*)` — PASO 1
+    aislado (máx. 32 frames, ~6 s de audio).
+  - [NEW] `static KeyAnalysisResult analyzeWindow(reader, startSec, spanSec, float tuningCents)`
+    — PASO 2 y PASO 3 sobre un rango explícito con la afinación ya dada.
+  - [NEW] `static std::vector<KeySectionResult> analyzeSections(reader,
+    double windowSec = 8.0, double hopSec = 4.0, const std::function<bool()>& shouldCancel = {})`.
+  - [NEW] `static constexpr int keySectionsVersion = 1;`
+- [MODIFY] `src/audio/KeyDetector.cpp`
+  - Refactor **sin cambiar resultados**: el cuerpo de `analyze` (líneas 197-476)
+    se parte en dos funciones libres del TU anónimo, `estimateTuningInRange`
+    (PASO 1, idéntico) y `analyzeRange` (PASO 2 y 3, idénticos). `analyze(reader,
+    maxSeconds)` queda como wrapper que valida, centra la ventana, estima la
+    afinación y delega → la columna KEY de la biblioteca no cambia. Los retornos
+    anticipados conservan `tuningCents` exactamente como hoy (0.0f si
+    `totalSamples < kFftSize`).
+  - `analyzeSections`: afinación una sola vez sobre el arranque; ventanas
+    deslizantes con una última ventana anclada al final de la pista; se descartan
+    ventanas sin clave fiable (`rootPc < 0`); una modulación solo se acepta si la
+    ventana siguiente repite la misma clave; las ventanas consecutivas con la
+    misma clave se fusionan en un tramo `[start, end)`.
+- [MODIFY] `src/audio/DeckPlayer.h/.cpp`
+  - `std::vector<KeySectionResult> keySections` + `std::atomic<bool>
+    keySectionsReady` + `juce::uint32 keySectionRevision` (hilo de mensajes,
+    igual que `sections`).
+  - `AnalysisShared::keySectionGeneration`.
+  - Getters: `getKeySections()`, `hasKeySections()`, `getKeySectionRevision()`,
+    `keySectionIndexAt(double)`, `getDisplayKey()`, `getDisplayCamelot()`,
+    `getDisplayKeyColour()`, `isKeyModulating()`, `getKeyModulationTooltip()`.
+  - [NEW] `startKeySectionAnalysis()`: se encadena tras `startSectionAnalysis`
+    en el publish de la clave (DeckPlayer.cpp:361). Crea **su propio reader** con
+    `formatManager.createReaderFor(file)` — un `AudioFormatReader` no es seguro
+    para lectura concurrente y así no depende de que `analysisPool()` siga siendo
+    de un solo hilo. Reusa el patrón de `startSectionAnalysis`: generación,
+    `cancelled()`, `publishIfCurrent`, `modTime`/`size` antes de persistir.
+    Cache-first: si `meta.keySectionsVersion == KeyDetector::keySectionsVersion`
+    y los tramos son válidos para la duración, no se relanza el análisis.
+  - `trackKey`/`trackCamelot` se conservan intactos como clave «de entrada» para
+    biblioteca, compatibilidad armónica y automix.
+- [MODIFY] `src/ui/DeckComponent.h`
+  - `getTrackKey()` desacoplado del badge (ver hallazgo).
+- [MODIFY] `src/ui/DeckComponent.cpp`
+  - Los dos puntos de pintado del badge (línea 612, carga; línea 1843,
+    `updateLabels`) pasan a `getDisplayKey()` / `getDisplayKeyColour()` y al
+    estado de modulación, con estado cacheado para no repintar cada tick.
+  - Prefijo «Δ» y borde de modulación; tooltip con la clave de entrada.
+  - Los caminos de vídeo («YT», líneas 829 y 1050) no se tocan.
+- [MODIFY] `src/services/LibraryCacheManager.h/.cpp`
+  - `CachedTrackMetadata`: `std::vector<KeySectionResult> keySections;` +
+    `int keySectionsVersion { 0 };`
+  - [NEW] `updateKeySections(const juce::File&, const std::vector<KeySectionResult>&)`.
+  - JSON `"keySections"`: array de `{ "s", "e", "k" (camelot), "m" (musicalKey) }`
+    + `"keySectionsVersion"`. Carga defensiva con el mismo patrón que `sections`:
+    números finitos, tramos monótonos, camelot no vacío, y `clear()` ante
+    cualquier inconsistencia.
+- [MODIFY] `CMakeLists.txt` — **sin cambios**: no hay archivos nuevos.
+
+### Verificación F2
+
+1. Harness offline: pista sintética con un acorde sostenido en Am (0-30 s) y otro
+   en Bbm (30-60 s) → `analyzeSections` devuelve 2 tramos con claves distintas y
+   la histéresis no produce parpadeo. Pista monótona → 1 solo tramo.
+2. Harness de no-regresión: `analyze()` sobre las mismas pistas devuelve
+   exactamente el mismo `camelot`/`musicalKey`/`tuningCents` antes y después del
+   refactor (se compara contra una corrida previa guardada).
+3. Harness de cache: round-trip `updateKeySections` → `saveCache` → `loadCache`,
+   más el rechazo de JSON corrupto (tramos solapados, camelot vacío, `s > e`).
+4. Medición real: ancho del texto «Δ9A / Em» con la fuente del badge, para
+   confirmar que cabe en los 64 px disponibles.
+5. Build Release 0 errores / 0 warnings propios + relaunch automático.
+6. QA nativo: pista con modulación real → el badge cambia al cruzar la sección y
+   muestra «Δ»; la columna KEY de la biblioteca y el contexto del automix siguen
+   con la clave de entrada.
+
+### Riesgos
+
+- **Coste**: ~90 ventanas de 8 s por pista de 6 min sobre un pool de un solo
+  hilo, encadenado tras las secciones. Todo en background y cacheado; se mide en
+  el harness y se reporta el tiempo real.
+- **Falsas modulaciones**: pasajes de solo percusión o puentes sin armonía dan
+  claves poco fiables. Se mitigan descartando `rootPc < 0` y con la histéresis de
+  2 ventanas. Si aun así parpadea, el umbral de confianza es el siguiente
+  candidato a endurecer.
+- **Fuera de alcance**: el automix y la compatibilidad armónica siguen usando la
+  clave de entrada; la rueda Camelot y las sugerencias no cambian.
+
+### Estado F2 (2026-12-09): MOTOR REFACTORIZADO, AFINACIÓN CORREGIDA, INTEGRACIÓN COMPLETADA
+
+**Hecho y verificado**
+
+- Refactor de `KeyDetector` completado: `analyze()` partido en
+  `estimateTuningInRange` (PASO 1) + `analyzeRange` (PASO 2 y 3) con un
+  `ChromaScratch` reutilizable; `analyze`, `estimateTuningCents`, `analyzeWindow`
+  y `analyzeSections` implementados. `KeyDetector.h` añade `KeySectionResult` y
+  `keySectionsVersion = 1`.
+- **No-regresión probada en el momento del refactor**: el mismo programa compilado
+  contra `/tmp/KeyDetector.orig.cpp` y contra el refactorizado produjo salida
+  **idéntica en los 10 casos** (Am/Bbm puros, modulada a 60 s con ventana de 60 y
+  45 s, pista de 180 s, pista de 3 s, pista de 0.09 s, mono 44.1 kHz, estéreo
+  48 kHz). Esa garantía ya no aplica: el fix de afinación de abajo cambia
+  `analyze()` a propósito.
+- `analyzeSections` cumple los invariantes estructurales: cobertura completa
+  desde 0.0 hasta el fin de la pista, tramos contiguos sin huecos ni solapes,
+  frontera de modulación a 28 s frente a un cambio real en 30 s (error de 2 s
+  con hop de 4 s), cancelación cooperativa y rechazo de entradas inválidas.
+- El texto más largo del badge, «Δ12A / C#m» a 10.5 bold, mide **56.66 px** y
+  cabe en la caja de 64 px disponible.
+- Suite del harness: **33 comprobaciones correctas, 0 fallos** (antes 26 ok y 7
+  fallos). Los siete fallos anteriores —«analyze Am sostenido → 8A / Am», «rootPc
+  9 menor», «afinación cercana a 0 cents», «primer tramo en 8A / Am», «tramo
+  único 8A cubriendo [0, 60]», «blip: la pista sigue reportando 8A» y
+  «estimateTuningCents sobre tonos puros → ~0 cents»— eran todos el mismo bug de
+  afinación y desaparecen con la corrección.
+
+**Los tres problemas abiertos están resueltos**
+
+1. **Coste: era un artefacto de medición, no un problema del detector.** La
+   afirmación anterior de «48.2 s por pista de 6 min» era falsa. El benchmark
+   añadido separa el generador del detector: `solo lectura sintetica (15480
+   frames de 4096) = 50939 ms` frente a `analyzeSections(360 s) = 51279 ms`, o sea
+   **el detector aporta ~340 ms** y el 99.3 % del tiempo era mi `ChordReader`
+   sintético (48 parciales × 4096 muestras × 15 480 frames ≈ 3 000 M de `sin`).
+   Contra audio real el coste es **2.7 s para 248 s, 2.9 s para 261 s y 5.8-6.4 s
+   para 519 s** de pista, en un solo hilo. F2 no tiene bloqueo de rendimiento.
+   La tabla `BinInfo` por bin se aplicó igualmente (resultados idénticos bit a
+   bit, mejora real aunque menor) y `estimateTuningCents` pasó a usar la misma
+   ventana centrada de 60 s que `analyze(reader, 60.0)`, para que la clave de
+   entrada y las claves por tramo compartan una sola referencia de afinación.
+2. **La afinación envenenaba todos los tramos: era un bug de cuantización, ya
+   corregido.** `estimateTuningInRange` usaba `f = k * sr / kFftSize`, la
+   frecuencia del **centro del bin**, no la del pico. A 44.1 kHz el espaciado es
+   10.77 Hz, que a 110 Hz son ~1.7 semitonos: un La a 110 Hz cae en el bin 10
+   (107.67 Hz) → −37.5 cents → bin 12 del histograma con los vecinos vacíos →
+   delta parabólica exactamente 0 → **−38,000000**. Por eso el mismo −38 exacto
+   aparecía tanto en la señal sintética como en una pista real. Corrección:
+   interpolación gaussiana sobre log-magnitud de los tres bins del pico, en el
+   bucle de picos de `estimateTuningInRange` (`src/audio/KeyDetector.cpp`).
+   - Sintético: la afinación pasa de −38 / +27 cents a **+0.63 / −0.19 / +0.62 /
+     +0.63 / +0.35**, y `am60`, `short3` y `mono44100` pasan de **7B/F** a
+     **8A/Am**.
+   - Real: «Entrada 1» pasa de −38 a **+1.98 cents** y su clave de entrada de
+     11B/A a **12A/C#m**, que ahora coincide con el tramo dominante; «Entrada 2»
+     pasa de 4.31 a **0.14 cents**.
+   - **Impacto**: `analyze()` cambia, luego la columna KEY de la biblioteca cambia
+     para las pistas que se reanalicen. La caché ya se migró una vez para
+     aprovechar el fix: una migración offline reescribió **solo** el campo `key`
+     (191 claves cambiaron de 8884 entradas) preservando verbatim el resto de
+     datos de usuario —verificado: mismas rutas y **0** diferencias en cualquier
+     campo distinto de `key`—. Copia de seguridad en
+     `~/Library/DiscNativePro/library_cache.json.bak-20261209`. No se usó
+     `LibraryCacheManager::clear()` porque borra ratings, hot cues, correcciones
+     de grid, secciones y stems, y no existe escaneo automático de carpetas al
+     arrancar que los reponga.
+3. **Histéresis insuficiente ante pasajes breves: resuelto con umbral de
+   confianza.** `kMinSectionConfidence = 0.05f` descarta las ventanas que no
+   pueden abrir tramo ni confirmar una modulación. El blip de 2 s en Bbm dentro de
+   60 s de Am ya no genera el tramo espurio «6B/Bb» (confianza 0.017): ahora
+   devuelve **1 solo tramo** [0 → 60].
+
+**Capa de integración: implementada y compilada**
+
+- `KeyDetector.h`: validador compartido `validKeySections(sections, duration)`
+  (cobertura completa [0, duración], contigua, sin solapes, sin claves `--`), que
+  usan tanto la lectura de caché como la restauración en `DeckPlayer`.
+- `LibraryCacheManager.h/.cpp`: `CachedTrackMetadata` gana `keySections` y
+  `keySectionsVersion`; `storeTrack` preserva los tramos existentes igual que
+  preserva `sections`; `updateKeySections()` escribe solo los tramos (crea una
+  entrada mínima si no existe, nunca borra ratings/hotcues/grid/secciones/stems);
+  `loadCache` parsea `keySections` de forma defensiva y descarta lo que no valida
+  o no coincide con `KeyDetector::keySectionsVersion`; `saveCache` serializa
+  `{ s, e, k, f }` por tramo más `keySectionsVersion`.
+- `DeckPlayer.h/.cpp`: miembros `keySections`, `keySectionsReady`,
+  `keySectionRevision`, `dominantKeySection` y `keySectionGeneration` en
+  `AnalysisShared`. `startKeySectionAnalysis()` se encadena tras el análisis de
+  secciones, usa **su propio `AudioFormatReader`** (un reader no es seguro para
+  lectura concurrente), cancela por generación y solo publica si el archivo no
+  cambió. `loadFile()` resetea los tramos y los restaura desde caché si son
+  válidos. Getters: `getDisplayKey`, `getDisplayCamelot`, `getDisplayKeyColour`,
+  `isKeyModulating`, `getDominantKey`, `keySectionIndexAt` (búsqueda binaria).
+- `DeckComponent.h/.cpp`: `getTrackKey()` deja de leer el badge (biblioteca y
+  automix siguen necesitando la clave de **entrada**); nuevo
+  `refreshKeyBadge(bool force)` pinta la tonalidad del tramo actual con «Δ» y
+  borde de acento cuando difiere de la dominante, más un tooltip bilingüe. Los
+  dos sitios de pintado (carga y `timerCallback`) pasan por él; las rutas de
+  video/YouTube (badge «YT») y la persistencia `updateBpmAndKey` con la clave de
+  entrada quedan intactas.
+- **Decisión sobre la referencia del «Δ»: resuelta — se usa la clave del tramo
+  dominante** (el que más tiempo cubre), no la clave de entrada. Motivo medido:
+  la confianza de la clave de entrada (ventana agregada de 60 s) es 0.020-0.140 en
+  las tres pistas reales medidas, frente a 0.20-0.50 en los tramos de 8 s, porque
+  un agregado de 60 s mezcla muchos acordes y aplana el chroma; con la entrada
+  como referencia el «Δ» se encendería casi siempre. En «El Danubio Azul» la
+  entrada da 8A/Am con confianza 0.035 mientras los tramos dan 10B/D con 0.50 — y
+  la pieza es efectivamente en Re mayor.
+
+**Verificación de la integración**
+
+- Build Release (`cmake --build build --config Release`): 0 errores, 0 warnings
+  propios (solo el warning preexistente del `libonnxruntime.1.dylib`).
+- App relanzada desde `build/DiscNativePro_artefacts/Release/DiscNativePro.app`.
+- El harness del detector sigue en `/tmp/dnp-keysec/` (`chord_reader.h`,
+  `tests.cpp`, `real.cpp`, `build.sh`, `build_real.sh`, `build_fixed.sh`,
+  `KeyDetector.fixed.cpp`) con los flags estrictos exactos del proyecto y los
+  `.o` de JUCE precompilados; la suite sigue en **33 ok / 0 fallos**.
+- Verificación interactiva completada por el usuario el 2026-12-09 sobre la app
+  compilada, con resultado correcto. Evidencia en la caché real: la pista
+  «ENGANCHADO CUMBIA SANTAFESINA» (90,3 min) ya tiene 159 tramos con
+  `keySectionsVersion = 1`, 20 claves distintas, tramo dominante 9B/G y clave de
+  entrada 3A/Bbm.
+- Observaciones medidas que quedan documentadas sin tocar el motor: en ese
+  mashup el «Δ» está encendido el 74 % del tiempo (caso extremo de un
+  enganchado), y la longitud mínima de tramo es `hopSec` (4 s) porque la clave
+  anterior solo necesita una ventana usable para cerrar su tramo.
+
+---
+
+## Fase 3 — Línea de actividad vocal
+
+### Decisiones de implementación (finales)
+
+- 512 buckets uniformes sobre la duración de la pista. RMS del stem de voz
+  (media de suma de cuadrados L+R), normalizado por el percentil 95 (un pico
+  aislado no aplana el resto) y suavizado con filtro de un polo (0.6). Vector
+  persistido con versión (`vocalActivityVersion = 1`); si la versión o el
+  tamaño no coinciden, se descarta y se recalcula.
+- Tres fuentes, todas en el hilo de mensajes al publicar (el callback de audio
+  nunca toca la envolvente):
+  1. 4-stem en RAM: se calcula en el worker de `startStemsLoad` antes de
+     publicar los buffers.
+  2. 2-stem streaming: energía acumulada por bucket en el worker de
+     `startStems2Stream` mientras emite; se publica al cerrar la caché. Un
+     seek invalida la acumulación (no cubre la pista entera).
+  3. Caché 2-stem al cargar (`loadStems2Cache`): si la biblioteca aún no tiene
+     la envolvente (caché de un build anterior), se calcula una vez ahí. El
+     coste queda por debajo de la lectura de los WAV que ya hace la carga.
+- Sin stems no hay línea (limitación declarada en v1: sin heurística espectral).
+- Persistencia: `updateVocalActivity(file, activity, version)` en
+  `LibraryCacheManager`; JSON `"vocal"` (array de 512 floats) + `"vocalVersion"`.
+  `storeTrack` conserva la envolvente si la firma de validez no cambió.
+
+### Cambios
+
+- [MODIFY] `src/audio/DeckPlayer.h/.cpp` — `vocalActivity`, `vocalActivityReady`,
+  constantes `vocalActivityPoints`/`vocalActivityVersion`, `publishVocalActivity`
+  (persiste + publica), helpers `finaliseVocalActivity`/`vocalActivityFromBuffer`
+  en el namespace anónimo; reset y restauración en `loadFile`.
+- [MODIFY] `src/ui/ScrollingWaveform.cpp/.h` y `src/ui/VerticalWaveform.cpp/.h`
+  — línea de 2 px color acento, solo donde `vocalActivity > 0.25`, mismo mapping
+  de tiempo que los peaks, tramos contiguos (un `fillRect` por tramo) y tamaño
+  de la envolvente como disparador de repintado. Horizontal: banda interior de
+  cada lane (deck 1 en `bottom-30`, deck 2 en `top+18`). Vertical: borde
+  exterior de cada mitad.
+- [MODIFY] `src/services/LibraryCacheManager.h/.cpp` — vector + versión,
+  `updateVocalActivity`, preservación en `storeTrack`, parseo defensivo
+  (valores finitos en [0,1], tamaño 1..4096) y serialización.
+- [SKIP] `src/ui/OverviewWaveform.cpp` — la mancha opcional no entra en v1.
+
+### Verificación F3
+
+1. Build Release 0/0 + relaunch.
+2. QA nativo: cargar pista con 2-stem → la línea aparece al completar la
+   separación y coincide a ojo con la voz; 4-stem → línea inmediata; sin stems →
+   sin línea y sin crash. Recargar la pista → línea inmediata desde la caché.
+
+---
+
+## Fase 4 — Capa Shift genérica en MIDI
+
+### Cambios
+
+- [MODIFY] `src/midi/MidiMapping.h`
+  - `MidiActionDefinition`: `bool requiresShift { false };`
+  - `MidiBinding shiftBinding;` + getters/setters en `MidiMappingManager`
+    (persistido en el JSON de mappings como `"shiftBinding"`).
+- [MODIFY] `src/midi/MidiMapping.cpp`
+  - Conflictos: dos acciones colisionan solo si coinciden en binding **y** en
+    `requiresShift`.
+  - Defaults por perfil (decisión final): Pioneer DDJ → nota 0x3F (63) en
+    cualquier canal (tabla Mixxx DDJ-SB2, canal 0 = cualquiera de los decks);
+    Denon → sin asignar (el preset MC3000 no expone una nota SHIFT fiable, el
+    usuario la captura si su firmware la envía); Genérico → sin asignar.
+    Se persiste `shiftBindingCustom` para respetar una reasignación del usuario
+    al cambiar de perfil.
+- [MODIFY] `src/midi/MidiManager.h/.cpp`
+  - `std::atomic<bool> shiftHeld`: un mensaje que matchea `shiftBinding`
+    (NoteOn vel>0 → true; vel 0/NoteOff → false; CC ≥ 64 → true) actualiza el
+    estado y no dispara acción.
+  - `dispatchMappedAction`: si `shiftHeld`, solo matchean acciones con
+    `requiresShift`; si no, solo las normales. Regla determinista y documentada
+    (un pad con y sin shift se resuelve sin ambigüedad).
+  - Los fallbacks hardcodeados Pioneer/Denon (p. ej. Shift+KeyLock →
+    tempo range, src/midi/MidiManager.cpp:1279) se **conservan intactos** en esta
+    fase: solo se añade la capa nueva, sin migrar combos existentes.
+- [MODIFY] `src/ui/MidiMappingTableComponent.h/.cpp`
+  - Columna/selector «Modificador: Ninguno / Shift» en la tabla de mapeo y en la
+    captura (capturar con Shift pulsado marca la acción como shift).
+  - Decisión final: se muestra como prefijo «⇧ » en la celda del control (más
+    compacto que una columna extra; la captura con Shift ya marca la acción).
+- [MODIFY] `src/midi/MidiMapping.cpp` — nuevas acciones shifted:
+  `pad_hotcue5_d1..8_d1` (Shift+pad 1-4), `pad_hotcue5_d2..8_d2`.
+
+### Verificación F4
+
+1. Harness fixture (mismo patrón de tests de mappings): con shiftHeld=false un
+   NoteOn dispara la acción normal; con shiftHeld=true dispara la shifted; la
+   nota SHIFT por sí sola solo cambia el estado; conflicto detectado entre dos
+   shifted del mismo binding; JSON round-trip de `shiftBinding`.
+2. Build Release 0/0 + relaunch.
+3. QA nativo con DDJ-SB2: hot cues 1-4 sin Shift siguen igual; Shift+pad 1 = hot
+   cue 5; la tabla de mapeo muestra el modificador.
+
+---
+
+## Fase 5 — Phrase Loop / Phrase Jump + contador de compases (usa F0)
+
+### Cambios
+
+- [MODIFY] `src/audio/DeckPlayer.h/.cpp`
+  - `phraseLoop()`: sección que contiene `getPosition()` → `setLoop(section.start,
+    section.end - section.start, true)`; si ya hay loop activo dentro de esos
+    límites → `exitLoop()` (toggle).
+  - `phraseJump(int dir)`: `setPosition(sectionIndexAt(pos)+dir → startSec, true)`
+    con clamp al primer/último índice; el salto usa el seek cuantizado existente
+    (mismo camino que `jumpBeats`, src/audio/DeckPlayer.h:155).
+  - Los límites respetan el grid manual override (F0 ya trabaja sobre
+    `bpm`/`offset` efectivos del deck).
+- [MODIFY] `src/ui/DeckComponent.h/.cpp`
+  - Dos `DjButton` nuevos junto a `loopPrevButton/loopBeatsButton/loopNextButton`
+    (src/ui/DeckComponent.h:195): `phraseLoopButton` («SEC») y
+    `phraseJumpButton` («JMP»). Tooltips es/en.
+  - El contador de compases vive en `SectionPanelComponent` (F0): «DROP · 4»
+    decrementando con `getSectionBarsRemaining(pos)`.
+- [MODIFY] `src/midi/MidiMapping.cpp`
+  - `deck1_phrase_loop`, `deck1_phrase_jump_fwd`, `deck1_phrase_jump_back` (y
+    deck 2). Defaults Pioneer: Shift+loop actuales libres; si no hay hueco, sin
+    default de fábrica.
+- [MODIFY] `src/ui/ScrollingWaveform.cpp` — clic sobre una banda de sección con
+  arrastre corto (tap) salta a su inicio (pre-triggering con Shift llega en F7).
+
+### Verificación F5
+
+1. Harness: con secciones fixture (0-16 s Verso, 16-32 s Drop): `phraseLoop` en
+   t=10 fija loop [0,16]; `phraseJump(+1)` en t=10 → 16 s; `phraseJump(-1)` en
+   t=10 → 0 s; toggle apaga el loop; contador en t=20 → 3 compases a 120 BPM.
+2. Build Release 0/0 + relaunch.
+3. QA nativo: pista analizada → SEC encierra el drop completo; JMP cae al inicio
+   de la sección; el panel cuenta compases en vivo; sin secciones (pista sin
+   analizar) los botones no hacen nada y no crashean.
+
+---
+
+## Fase 6 — Cues automáticos (Magic Cues básico) (usa F0)
+
+### Cambios
+
+- [MODIFY] `src/audio/DeckPlayer.h/.cpp`
+  - `std::array<double, 8> autoCues` + `std::atomic<bool> magicCuesActive`
+    (default: valor del setting global, ver abajo).
+  - Al publicar secciones (F0) + vocal (F3): preset fijo «Mezcla»:
+    cue 1 = inicio del Intro (primer beat); cue 2 = 4 compases antes de la
+    primera voz (o inicio del Verso si no hay vocal); cue 3 = inicio del Drop;
+    cue 4 = inicio del Outro; cue 5 = Outro − 8 compases; 6-8 vacíos. Solo se
+    generan si `sectionsReady` y no hay `autoCues` guardados para el archivo.
+  - `getEffectiveHotCue(i)`: `magicCuesActive ? autoCues[i] : hotCues[i]`;
+    `setHotCue`/`clearHotCue` del usuario apagan `magicCuesActive` para esa pista
+    (los cues del usuario mandan; regla simple y sin motor de reglas).
+  - `jumpToHotCue`/`hasHotCue` usan el cue efectivo.
+- [MODIFY] `src/ui/DeckComponent.h/.cpp`
+  - `DjButton magicToggleButton` («MAGIC») junto a la fila de cues: enciende/
+    apaga `magicCuesActive` por deck; los pads muestran los cues efectivos
+    (colores de paleta ya existentes de F1).
+- [MODIFY] `src/services/LibraryCacheManager.h/.cpp`
+  - `autoCues` (array 8) + `magicOn` (bool) en `CachedTrackMetadata`;
+    `updateAutoCues(...)`; JSON `"autoCues"` / `"magicOn"`.
+- [MODIFY] `src/ui/SettingsModalComponent.cpp`
+  - Sección Análisis: toggle «Cues automáticos al cargar (MAGIC)» (default ON),
+    persistido en settings.json como `magicCuesDefault`, consumido en `loadFile`
+    para inicializar `magicCuesActive`.
+
+### Verificación F6
+
+1. Harness: con secciones fixture, el preset genera las 5 posiciones esperadas
+   dentro de ±1 beat; `setHotCue` del usuario apaga magic y conserva los cues
+   previos; round-trip de cache de `autoCues`/`magicOn`; setting global por
+   defecto.
+2. Build Release 0/0 + relaunch.
+3. QA nativo: cargar pista sin cues → aparecen los MAGIC; pulsar MAGIC → vuelven
+   los del usuario (o vacío); fijar un cue manual → MAGIC se apaga solo.
+
+---
+
+## Fase 7 — Cola de pre-triggering + stems programados + relevo (usa F0 y F4)
+
+### Cambios
+
+- [MODIFY] `src/audio/DeckPlayer.h/.cpp`
+  - `struct PendingAction { enum Type { JumpSection, LoopSection, StopAtBoundary,
+    StemSet } type; int sectionIndex; int stemIndex; float stemGain; int order; };`
+  - Anillo lock-free de 8 con `std::atomic<int>` head/tail (escritura solo desde
+    hilo de mensajes; drenado solo en el hilo de audio). `enqueueAction(...)`
+    devuelve false si está lleno; `clearPendingActions()` en `loadFile` y en seek
+    iniciado por usuario.
+  - Drenado en `getNextAudioBlock`: si la posición cruza `sections[idx].startSec`
+    (comparación por bloque, sin locks) ejecutar en orden:
+    JumpSection → `applyPendingSeek(start)`; LoopSection → `setLoop(...)`;
+    StopAtBoundary → `pause()`; StemSet → `stemGain[i].store(gain)`.
+  - `pendingPreview()`: copia de la cola para pintar los numeritos.
+- [MODIFY] `src/ui/ScrollingWaveform.cpp`
+  - `Cmd/Ctrl+clic` en una banda de sección → `enqueueAction(JumpSection, idx)`
+    con badge numerado sobre la banda (1, 2, ...); clic normal sigue siendo seek.
+- [MODIFY] `src/ui/DeckComponent.h/.cpp`
+  - Shift+clic en `stemButtons` (src/ui/DeckComponent.h:228) → encola
+    `StemSet` con ganancia invertida en el borde de la sección actual (el
+    «a capela en la próxima frase» de djay); el botón muestra un borde con el
+    orden de cola.
+  - Shift+clic en PLAY → encola `StopAtBoundary` para ese deck (y en el otro
+    deck encola arranque — ver relevo abajo).
+- Relevo automático entre platos ([MODIFY] `src/audio/AudioEngine.h/.cpp` o en
+  `DjMixer`): flags por deck `stopAtSectionEnd` / `startAtSectionEnd`; cuando el
+  hilo de audio detecta el cruce del borde del deck A con `stopAtSectionEnd`:
+  pausa A y, si B tiene `startAtSectionEnd`, arranca B. UI: Shift+PLAY en A y
+  Shift+PLAY en B encolan ambos flags (botones parpadean hasta ejecutarse). El
+  crossfader queda manual (djay lo mueve solo; fuera de alcance M).
+- [MODIFY] `src/midi/MidiMapping.cpp`
+  - Acciones shifted con la capa de F4: `deck1_queue_jump_drop`,
+    `deck1_queue_loop_section`, `deck1_stop_at_boundary`,
+    `deck2_start_at_boundary` (defaults por perfil solo donde haya pads libres).
+
+### Verificación F7
+
+1. Harness (sin audio real, con fixture de transporte): encolar JumpSection en
+   t=9.9 con sección en t=10 → tras el bloque que cruza 10.0 la posición es el
+   inicio de la sección; orden respetado con 3 acciones; anillo lleno rechaza la
+   9ª; `clearPendingActions` en load; StemSet escribe el gain atómico.
+2. Build Release 0/0 + relaunch.
+3. QA nativo: Cmd+clic en DROP y luego en OUTRO → la pista salta sola en cada
+   borde; Shift+clic en VOC → a capela automática al terminar la sección;
+   Shift+PLAY en ambos decks → relevo en el borde; todo con las manos fuera del
+   teclado.
+
+---
+
+## Fase 8 — Ordenar biblioteca por estructura (usa F0)
+
+### Cambios
+
+- [MODIFY] `src/ui/LibraryComponent.cpp`
+  - El `BackgroundBpmScanner` (src/ui/LibraryComponent.cpp:796) encadena, tras
+    BPM+key: si la pista no tiene `sections` en cache, corre `SectionAnalyzer`
+    (mismo worker, prioridad baja, guardado throttled). Esto llena la firma de
+    estructura de toda la biblioteca sin bloquear el escaneo.
+  - Nueva opción de orden en el menú del header: «ESTRUCTURA» → agrupar por
+    `structureSignature` (orden de grupo: Intro/Verso/Chorus/Drop... duración
+    normalizada) y por título dentro del grupo; icono de estructura en la celda
+    de título (4-6 guiones de colores por tipo de sección).
+- [MODIFY] `src/services/LibraryCacheManager.h/.cpp`
+  - Ya incluido en F0 (`structureSignature`); `updateSections` lo recalcula.
+
+### Verificación F8
+
+1. Harness: firma de estructura estable para la pista sintética de F0
+   (`I2-V8-B2-D8-O2` normalizada); dos tracks con la misma firma quedan
+   adyacentes en el orden.
+2. Build Release 0/0 + relaunch.
+3. QA nativo: ordenar por estructura agrupa a capelas/outros largos; el escaneo
+   en lote no congela la UI (secciones se pintan a medida que llegan).
+
+---
+
+## Fase 9 — Filtro como macro de efectos
+
+### Cambios
+
+- [MODIFY] `src/audio/DeckFxChain.h/.cpp`
+  - `FxSlot` (src/audio/DeckFxChain.h:33): nuevos atómicos
+    `int modSource { -1 }` (0 = filtro del canal, -1 = off),
+    `float modDepth { 0.0f }`, `int modTarget { 0 }` (0 = wetDry, 1 = parameter)
+    y `float macroFilter { 0.0f }` (escrito por el mixer cada bloque).
+  - En `process()`: `efectivo = base + modDepth * macroFilter` (clamp 0..1) antes
+    de usar `wetDry`/`parameter`; los atómicos base se conservan intactos (el
+    knob de la UI sigue mostrando el valor base).
+- [MODIFY] `src/audio/DjMixer.cpp`
+  - Antes de `fxChain.process`: `slot.macroFilter = channel.filterKnob.load()`
+    (sin locks, sin asignaciones).
+- [MODIFY] `src/ui/FxSlotComponent.h/.cpp`
+  - Mini-toggle «FILT» + profundidad por slot (visible al activar): enciende
+    `modSource=0` y ajusta `modDepth` (default 0.25). La UI no toca los atómicos
+    base al modular.
+- Persistencia: settings.json `fxMacro` (array por deck+slot:
+  `{ "modSource", "modDepth", "modTarget" }`), leído/escrito en
+  `FxPanelComponent` (mismo patrón que el resto de settings).
+- Fuera de alcance explícito: enrutar el efecto a un solo stem (L, requiere
+  cadena FX por buffer de stem) y el combo filtro+FX completo de djay.
+
+### Verificación F9
+
+1. Harness: con `macroFilter=+1` y `modDepth=0.5`, el parámetro efectivo pasa de
+   0.5 a 1.0 (clamp); con `modSource=-1` no cambia nada; el proceso no asigna
+   memoria (revisar código, sin new en el path).
+2. Build Release 0/0 + relaunch.
+3. QA nativo: girar FILTER con el link activo en Echo → el eco reacciona; el knob
+   de parámetro del slot sigue mostrando el valor base; sin regresión en EQ/FX.
+
+---
+
+## Plan de verificación global
+
+1. Cada fase termina con: build Release 0 errores / 0 warnings propios, auto-
+   relaunch de la app y chequeo del proceso (regla del proyecto).
+2. Los harness offline de cada fase quedan documentados en `walkthrough.md` con
+   su ruta temporal y resultados.
+3. Al cierre de la última fase: QA nativa integral sobre una sesión real
+   (2 bandejas + MIDI + stems + ondas) verificando que las fases conviven.
+
+## Criterios de aceptación globales
+
+- CA1: ninguna fase introduce asignaciones ni locks en el callback de audio.
+- CA2: la biblioteca, los decks y el cache siguen usando la misma firma de
+  validez (modTime/size); archivos `library_cache.json` viejos cargan sin
+  migración manual.
+- CA3: cada funcionalidad nueva es opcional/ocultable cuando su análisis no está
+  listo (nunca bloquea ni muestra datos inventados).
+- CA4: las 71 acciones MIDI actuales y los defaults de fábrica siguen
+  funcionando sin cambios salvo los explícitamente nuevos.
+- CA5: 0 warnings propios en cada build Release.
+
+## Fix de arranque: overflow del AudioIODeviceCombiner de JUCE (aprobado por el usuario)
+
+### Contexto
+
+Tras el build de F1 la app abortaba de forma intermitente en sitios sin relación
+entre sí: corrupción de la free-list de malloc, `~DynamicObject`, Keychain,
+ColorSync y subida de textura en AGXMetal. Ninguno de esos sitios es el culpable:
+son víctimas de un heap ya corrompido.
+
+AddressSanitizer (build separado en `build-asan`, JUCE reutilizado con
+`FETCHCONTENT_SOURCE_DIR_JUCE`) dio la causa exacta:
+
+```
+ERROR: AddressSanitizer: heap-buffer-overflow
+WRITE of size 2048 at 0 bytes after 1296-byte region
+  #1 AudioIODeviceCombiner::DeviceWrapper::audioDeviceIOCallbackWithContext
+  #2 CoreAudioInternal::audioCallback
+allocated by:
+  #1 CoreAudioInternal::allocateTempBuffers
+  #3 CoreAudioIODevice::open
+  #5 AudioIODeviceCombiner::open
+  #6 AudioIODeviceCombiner::restart
+```
+
+El dispositivo por defecto del sistema es el casco Bluetooth OneOdio A70, que
+expone entrada (1 canal, 16 kHz) y salida (2 canales, 44.1 kHz) como device IDs
+distintos. En `juce_CoreAudio_mac.cpp:2250`, `createDevice()` solo evita el
+combinador si `inputDeviceID == outputDeviceID`; al diferir, construye
+`AudioIODeviceCombiner`, que dimensiona los temp buffers con el `bufferSize` de un
+dispositivo mientras el callback del otro entrega más samples. Es un bug de JUCE
+8.0.6, **no de F0 ni de F1**: ninguna de las dos fases toca el código de
+dispositivos de audio.
+
+Descartado durante el diagnóstico: objetos stale / ODR (los `.o` huérfanos con
+sufijo « 2» son del 5 dic y no aparecen en `link.txt`), índices fuera de rango en
+los hot cues, carreras en `sections` (todos los escritores y pintores son del hilo
+de mensajes), y el contenido de `library_cache.json` / `midi_mapping.json`
+(restaurados, la app sigue viva con ambos). Guard Malloc no lo señala como
+overflow lineal.
+
+### Cambios
+
+- `[MODIFY]` `src/audio/AudioEngine.cpp`:
+  - `#include <CoreAudio/CoreAudio.h>` bajo `JUCE_MAC`.
+  - Helper `defaultInputAndOutputShareDevice()` en el namespace anónimo: compara
+    `kAudioHardwarePropertyDefaultInputDevice` y
+    `kAudioHardwarePropertyDefaultOutputDevice` con `AudioObjectGetPropertyData`.
+    Compara device IDs, no nombres: el setup de JUCE reporta el mismo nombre
+    («OneOdio A70») para ambos aunque los IDs difieran.
+  - `openDefaultAudioDevice()`: pide 0 entradas en macOS cuando los IDs difieren,
+    en lugar de 2. Sin canales de entrada JUCE no construye el combinador. El
+    fallback a `(0, 4)` y `micAvailable` ya existían; `Array::operator[]` de JUCE
+    es seguro ante índice −1 (`getValueWithDefault`), así que la ruta sin entradas
+    devuelve el dispositivo de salida puro.
+
+### Verificación
+
+- Build Release: 0 errores, 0 warnings propios (solo el warning previo de ONNX
+  Runtime macOS 14.0 frente al target 13.3).
+- Build ASan incremental: 0 errores. La app ASan corre 60 s con **cero reportes de
+  AddressSanitizer**; antes del fix caía en menos de 45 s con el overflow.
+- App Release relanzada y en ejecución.
+
+### Alcance y coste
+
+El micrófono no se activa cuando entrada y salida por defecto son dispositivos
+distintos (caso Bluetooth). Con un dispositivo único (DDJ-SB2, bocinas del Mac si
+comparten ID) el comportamiento no cambia. La guarda cubre la apertura por defecto;
+una selección manual posterior en Settings que vuelva a mezclar dispositivos
+distintos queda fuera de este fix.
+
+## Estado: F0 Y F1 IMPLEMENTADAS Y VERIFICADAS OFFLINE — QA INTERACTIVO PENDIENTE
+
+Autorización explícita recibida: «adelante» para F0 y «arranca con la siguiente
+fase» para F1. El fix del combinador de audio se aprobó aparte, eligiendo
+«Evitar el combinador» entre las tres opciones presentadas.
+
+- F0: 182 comprobaciones de motor/cache más 73 de integración, 72 capturas
+  nativas, build Release sin errores ni warnings propios y app relanzada.
+- F1: 63 comprobaciones de integración (8 cues en `DeckPlayer`, round-trip y
+  migración de caché de 4→8, acciones MIDI 5–8, layout de 8 pads en clásico y
+  ONDA), 4 capturas nativas, sin reportes de AddressSanitizer. Ancho de pad
+  medido: 29 px en clásico y 30 px en ONDA (mínimo táctil 28 px).
+- Build Release de F1: 0 errores, 0 warnings propios; app relanzada (PID 23449).
+- Fix de audio: build Release limpio y build ASan sin reportes tras 60 s; app
+  Release relanzada y en ejecución.
+
+La sesión interactiva con música/controladora reales permanece pendiente; las
+etiquetas de sección son heurísticas sin precisión semántica medida.
+Se detiene aquí para revisión. F2–F9 todavía no implementadas; sin commits,
+push, cambios de versión ni cambios en la web.
+
+---
+
+## Fase 10 — Selector de columnas de la biblioteca (mostrar/ocultar)
+
+request_feedback: true
+user_facing: true
+
+### Contexto y decisiones del usuario (2026-12-10)
+
+Hallazgos en el código actual:
+
+- Solo 3 columnas (`#`, icono, `CARGAR`) llevan `appearsOnColumnMenu`
+  (src/ui/LibraryComponent.cpp:1219-1224), así que el menú nativo de clic
+  derecho del header solo ofrece esas tres: las 8 columnas de datos
+  (TÍTULO, ARTISTA, ÁLBUM, DURACIÓN, BPM, KEY, VALORACIÓN, ESTRUCTURA) no se
+  pueden ocultar.
+- `restoreColumnLayout()` (src/ui/LibraryComponent.cpp:1445) rechaza el layout
+  completo si alguna columna tiene `visible="false"`, de modo que ocultar una
+  columna hoy se pierde al reabrir la app.
+- `tableColumnsChanged()` (src/ui/LibraryComponent.cpp:1506) está vacío: un
+  cambio de visibilidad solo se guardaría al destruir el componente.
+- `defaultWidths[10]` indexado por id (src/ui/LibraryComponent.cpp:1572) lee
+  fuera de rango con el id 11 (ESTRUCTURA) en el doble clic de borde.
+
+Decisiones del usuario (AskUserQuestion):
+
+1. Botón visible «COLUMNAS» en la barra de la biblioteca **y** clic derecho en
+   el header con todas las columnas.
+2. Se puede ocultar cualquier columna salvo la última visible.
+3. No se habilita el reordenamiento por arrastre (D9 sigue vigente).
+
+### Cambios
+
+- [MODIFY] `src/ui/LibraryComponent.h`
+  - Nuevo miembro `DjButton columnsBtn;` junto a `addBtn` (línea 207).
+  - Métodos privados nuevos: `void showColumnChooser();`,
+    `void applyColumnVisibility(int columnId, bool shouldBeVisible);`,
+    `int countVisibleColumns() const;`,
+    `void enforceAtLeastOneVisibleColumn();`,
+    `void saveColumnLayoutSoon();`
+  - Nuevo miembro `int lastVisibleColumnId { 3 };` para poder revertir si el
+    menú nativo de JUCE deja la tabla sin columnas visibles.
+
+- [MODIFY] `src/ui/LibraryComponent.cpp`
+  1. Flags (líneas 1219-1224): añadir `appearsOnColumnMenu` a `sortableFlags`
+     para que las 8 columnas de datos aparezcan en el menú nativo de clic
+     derecho. `fixedFlags` ya lo incluye. Sin `draggable` (D9).
+  2. Botón (junto al alta de `addBtn`): `columnsBtn` con icono
+     `LucideIcons::IconType::Sliders` (ya existe en el enum: no se añaden
+     iconos ni archivos nuevos), texto «COLUMNAS», `setFontSize(11.0f)`,
+     `setCornerRadius(3.0f)`, los mismos `setCustomColours` que `addBtn`,
+     tooltip bilingüe «Elige qué columnas mostrar» / «Choose which columns to
+     show» y `onClick = [this]() { showColumnChooser(); }`.
+  3. `showColumnChooser()`: `juce::PopupMenu` con las 11 columnas en el orden
+     visual actual (ids 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 10), cada ítem con
+     `isTicked = header.isColumnVisible(id)`; si solo queda una visible, ese
+     ítem se añade deshabilitado; separador e ítem «Mostrar todas»
+     (id reservado 1000). `showMenuAsync` con callback que llama a
+     `applyColumnVisibility` o muestra todas.
+  4. `applyColumnVisibility(id, visible)`: si `!visible` y
+     `countVisibleColumns() <= 1`, no hace nada; en el resto,
+     `table.getHeader().setColumnVisible(id, visible)`.
+  5. `enforceAtLeastOneVisibleColumn()`: si `countVisibleColumns() == 0`,
+     vuelve a mostrar `lastVisibleColumnId` (cubre el menú nativo de JUCE, que
+     no pasa por nuestro callback). En cada cambio con columnas visibles se
+     actualiza `lastVisibleColumnId`.
+  6. `tableColumnsChanged()` (línea 1506): pasa a llamar
+     `enforceAtLeastOneVisibleColumn()`, `table.updateContent()`,
+     `table.repaint()` y `saveColumnLayoutSoon()`, respetando
+     `suppressLayoutSave`.
+  7. `saveColumnLayoutSoon()`: `layoutSaveTimer.startTimer(300)` (mismo
+     throttle que el resize).
+  8. `restoreColumnLayout()` (línea 1445): se elimina el rechazo de
+     `visible="false"`; se mantienen las validaciones de id (1..11), ids
+     duplicados y rangos de ancho; se exige `columnCount` 10 u 11 con todas las
+     ids presentes; se añade la condición «al menos una columna visible» y se
+     llama a `enforceAtLeastOneVisibleColumn()` tras `restoreFromString`.
+  9. `mouseDown()` (línea 1572): `defaultWidths` pasa a tabla por id de 11
+     entradas (ids 1..11) para que el doble clic en el borde de ESTRUCTURA no
+     lea fuera de rango.
+  10. `resized()` (líneas 2870-2873): `columnsBtn` a la derecha de `addBtn`
+      (96 px + 4 px de separación) y `searchBox` conserva el resto con
+      `reduced(2, 0)`.
+
+### Fuera de alcance
+
+- Reordenar columnas arrastrando el header (D9 sigue vigente).
+- Columnas nuevas o cambios de anchos por defecto.
+- Nada en el hilo de audio ni en `library_cache.json`.
+
+### Verificación
+
+1. Build Release (`cmake --build build`): 0 errores, 0 warnings propios.
+2. Auto-relaunch (`pkill -f DiscNativePro || true`, `open
+   build/DiscNativePro_artefacts/Release/DiscNativePro.app`, `pgrep -fl`).
+3. QA manual:
+   - El botón «COLUMNAS» abre el menú con las 11 columnas y sus checks.
+   - Ocultar BPM/KEY/ESTRUCTURA: desaparecen header y celdas; el orden y el
+     ancho del resto no cambian; el ordenamiento por columna sigue funcionando.
+   - Con una sola columna visible, su ítem aparece deshabilitado (botón) y el
+     clic derecho la revierte al instante.
+   - «Mostrar todas» restaura las 11 columnas.
+   - Clic derecho en el header lista ahora todas las columnas.
+   - Cerrar y reabrir la app: la visibilidad elegida se conserva en
+     settings.json (`libraryColumnLayout`).
+   - Un layout antiguo de 10 columnas y un layout con columnas ocultas cargan
+     sin descartarse.
+   - Doble clic en el borde de ESTRUCTURA: ancho por defecto correcto, sin
+     crash.
+   - 1280×800 con el panel Automix abierto: el buscador conserva ancho usable y
+     la barra queda simétrica.
+   - Sin regresión en selección múltiple ni en el arrastre a playlists.
+
+### Estado
+
+Aprobada por el usuario («procede», 2026-12-10) e implementada: build Release
+con 0 errores y 0 warnings propios, app relanzada (PID 28985). Detalle y lista
+de QA interactivo pendiente en `walkthrough.md` (sección «Fase 10 — Selector de
+columnas de la biblioteca»).
+
+---
+
+## Fase 11 — Cobertura de traducciones en los developments F0–F10
+
+request_feedback: true
+user_facing: true
+
+### Contexto
+
+Auditoría de solo lectura (2026-12-10) de todos los developments con texto o
+label. Mecanismo de la app: `LanguageManager::tr` / `trUtf8` / `TR` +
+`rememberTranslation`; al cambiar el idioma, `notifyListeners()` invoca
+`languageChanged()` en cada listener y `refreshTooltips()` re-sustituye tooltips
+por coincidencia exacta (src/services/LanguageManager.cpp:142-145).
+
+### Ya se adapta (verificado, sin cambios necesarios)
+
+- **SectionPanelComponent (F5)**: `refresh()` lee `isSpanish()` en cada llamada
+  (src/ui/SectionPanelComponent.cpp:26); nombres de sección, «compás/compases» y
+  tooltip se construyen en el idioma activo.
+- **ScrollingWaveform / VerticalWaveform (F5)**: `sectionName(type, isSpanish())`
+  en tiempo de paint (src/ui/ScrollingWaveform.cpp:369,
+  src/ui/VerticalWaveform.cpp:332).
+- **MidiMappingTableComponent (F4/F5/F7)**: listener + `refreshLanguage()`
+  (src/ui/MidiMappingTableComponent.cpp:254-274) y nombres de acción ES/EN
+  elegidos en paint (431, 614, 655).
+- **MidiMapping (F4/F5/F7)**: cada acción registra `nameEs`/`nameEn`
+  (src/midi/MidiMapping.cpp:111-112).
+- **FxSlotComponent / FxPanelComponent (F9)**: tooltips con `trUtf8`; «FILT»,
+  «ON», «D»/«W», nombres de FX y textos de parámetro son neutros.
+- **SettingsModalComponent (F6)**: `refreshLanguage()` (860+) re-traduce el
+  toggle Magic Cues (916) y el par bilingüe del buscador (2039).
+- **LibraryComponent**: `refreshLanguage()` (1755) cubre columnas 3, 4, 5, 6, 9
+  y 10, `addBtn`, placeholder, botones Automix, cola, tooltips del rail y título
+  de carpeta; los menús contextuales (2626-2650) y `showColumnChooser()` (1537)
+  se construyen bajo demanda con `trUtf8` / nombres del header.
+- **AIMatchView / YouTubeLibraryView / UsbLibraryView / SoundCloudLibraryView**:
+  listener + `refreshLanguage()`.
+
+### Gaps encontrados
+
+- **G1 (UI, no solo traducción) — MAG/SEC/JMP sin texto visible.** `DjButton`
+  (src/ui/DjButton.h:10-13) pasa el nombre a `juce::Button` pero no a
+  `buttonText`, y `paintButton` dibuja `buttonText` (vacío). Los tres botones se
+  declaran con texto en el constructor (src/ui/DeckComponent.h:209, 225, 226) y
+  nunca reciben `setText`, así que hoy se pintan vacíos.
+- **G2 — LibraryComponent::refreshLanguage() no cubre F8 ni Fase 10.** La
+  columna 11 «ESTRUCTURA» (src/ui/LibraryComponent.cpp:1250) y el botón
+  «COLUMNAS» (1210) quedan en español al pasar a inglés; el menú del selector
+  usa los nombres del header y hereda el problema.
+- **G3 — Tooltip de stems (F7) compuesto y con nombres solo en inglés.**
+  src/ui/DeckComponent.cpp:521-525 concatena `trUtf8(...) +
+  DeckPlayer::stemName(i) + trUtf8(...)`, y `stemName`
+  (src/audio/DeckPlayer.h:97) devuelve `{"vocals","drums","bass","other"}`.
+  `refreshTooltips()` solo sustituye coincidencias exactas, así que un tooltip
+  compuesto nunca se re-traduce.
+- **G4 — `DeckComponent::languageChanged()` incompleto**
+  (src/ui/DeckComponent.cpp:555): solo actualiza título/artista cuando no hay
+  pista cargada y repinta; no re-aplica los tooltips compuestos.
+- **G5 — Tooltip del badge de tonalidad (F2) compuesto**
+  (src/ui/DeckComponent.cpp:1839-1843): solo se reconstruye cuando cambia el
+  texto del badge, por lo que puede quedarse en el idioma anterior.
+
+### Cambios propuestos
+
+`[MODIFY]` src/ui/DeckComponent.cpp
+
+1. Constructor: `magicCuesButton.setText("MAG")`,
+   `phraseLoopButton.setText("SEC")`, `phraseJumpButton.setText("JMP")`
+   (textos neutros; el problema es de visibilidad, no de idioma).
+2. Helper estático de archivo `stemLabel(int index)` que devuelve el nombre del
+   stem en el idioma activo con `LanguageManager::trUtf8` (ES: voz / batería /
+   bajo / otros · EN: vocals / drums / bass / other) y método privado
+   `updateStemButtonTooltips()` que re-aplica los cuatro tooltips; se invoca en
+   el constructor y en `languageChanged()`.
+3. `languageChanged()`: añadir `updateStemButtonTooltips()` y
+   `refreshKeyBadge(true)` para reescribir el tooltip del badge en el idioma
+   actual.
+
+`[MODIFY]` src/ui/DeckComponent.h
+
+4. Declarar `void updateStemButtonTooltips();` en la sección privada.
+
+`[MODIFY]` src/ui/LibraryComponent.cpp
+
+5. `refreshLanguage()`: añadir
+   `table.getHeader().setColumnName(11, LanguageManager::trUtf8("ESTRUCTURA", "STRUCTURE"))`
+   y `columnsBtn.setText(LanguageManager::trUtf8("COLUMNAS", "COLUMNS"))`. El
+   constructor ya llama a `refreshLanguage()` (línea 1408), así que cubre
+   arranque y cambio de idioma.
+
+### Fuera de alcance
+
+- No se toca `DeckPlayer::stemName` (su único consumidor es este tooltip) ni el
+  motor de audio.
+- No se modifica `LanguageManager` ni el mecanismo de `refreshTooltips()`: los
+  tooltips compuestos se re-aplican desde `languageChanged()`.
+- No se traducen términos técnicos neutros (nombres de FX, divisiones rítmicas,
+  MAG/SEC/JMP, STEMS, VOC/DRM/BAS/OTH).
+- Los mensajes de estado ya emitidos (`setQueueMessage`) no se re-traducen
+  retroactivamente: se construyen con `trUtf8` en el momento de emitirse.
+- Sin cambios de versión, commits, push, CI ni en DiscNativeProWeb.
+
+### Verificación
+
+1. Build Release (`cmake --build build`): 0 errores, 0 warnings propios.
+2. Auto-relaunch (`pkill -f DiscNativePro || true`, `open
+   build/DiscNativePro_artefacts/Release/DiscNativePro.app`, `pgrep -fl`).
+3. QA manual:
+   - Los botones MAG, SEC y JMP muestran su texto.
+   - Ajustes → Idioma → English: la cabecera «ESTRUCTURA» pasa a «STRUCTURE»,
+     el botón «COLUMNAS» a «COLUMNS» y el menú del selector lista los nombres en
+     inglés; al volver a Español se restauran.
+   - Con stems separados, el tooltip de cada botón de stem aparece en el idioma
+     activo (con el nombre del stem traducido) y cambia al alternar el idioma
+     sin reiniciar la app.
+   - Con una pista modulando («Δ» en el badge), el tooltip de tonalidad cambia
+     de idioma al alternar.
+   - Sin regresión en el resto de tooltips ni en los textos ya traducidos.
+
+### Estado
+
+Aprobada por el usuario («procede», 2026-12-10) e implementada: build Release con
+0 errores y 0 warnings propios, app relanzada (PID 39883). Verificación con
+captura nativa de la ventana y `tools/check-button-tooltips.sh`, además de la
+lista de QA interactivo pendiente, en `walkthrough.md` (sección «Fase 11 —
+Cobertura de traducciones en los developments F0–F10»).
+
+## Fase 12 — Fila KEY / BEAT GRID legible en modo ONDA
+
+request_feedback: true
+user_facing: true
+
+### Problema (reportado por el usuario, 2026-12-11)
+
+En modo ONDA «casi desaparece la fila de KEY y BEAT GRID». Causa: presupuesto
+de altura insuficiente en la fila de decks.
+
+El `DeckComponent` en ONDA exige, en el peor caso (panel de secciones visible +
+fila de stems visible, p. ej. pista con stems separados):
+
+| bloque | px |
+|---|---|
+| márgenes `reduced(8, 6)` | 12 |
+| header (track + bpm) | 44 + 6 |
+| overview waveform | 28 + 6 |
+| panel de secciones (F5) | 22 + 4 |
+| fila hot cues | 28 + 6 |
+| fila stems (F2) | 22 + 4 |
+| fila performance | 24 + 6 |
+| bloque inferior (transporte 36 + 8 + KEY 28 + 8) | 80 |
+| **total** | **292** |
+
+`MainComponent::resized()` recorta esa fila a 260 px (src/ui/MainComponent.cpp:830,
+decisión P75) → faltan 32 px. Como el bloque inferior es el último tallado
+(src/ui/DeckComponent.cpp:2346-2347), absorbe todo el déficit: `bottomSection`
+recibe 48 px en vez de 80, y tras el transporte (36) y el separador (8) la
+`keyRow` (28 solicitados) queda en **4 px** → los botones KEY / Δ / BEAT GRID se
+dibujan casi nulos.
+
+En el caso sin stems ni panel de secciones (240 px solicitados) hoy sí caben,
+por eso se ve bien con pistas sin analizar y mal con stems cargados.
+
+### Decisiones aprobadas por el usuario
+
+1. **Subir la franja decks+mixer de 260 → 300 px** (no compactar filas internas).
+   Coste asumido: el browser pierde ~40 px de alto; sigue respetando su mínimo
+   de 190 px.
+2. **Guarda con mínimo razonable** para ventanas bajas: la fila KEY no puede
+   colapsar; se sacrifica aire y rueda del jog antes que la legibilidad.
+
+### Cambios propuestos
+
+**[MODIFY] `src/ui/MainComponent.cpp`**
+
+- En el namespace anónimo (líneas 224-232) agregar:
+
+  ```cpp
+  // Alto fijo de la fila decks+mixer en modo ONDA. Una sola constante porque
+  // libHeight (línea ~801) y el recorte de la franja (~830) deben usar la misma
+  // base: si divergen, la fila KEY/BEAT GRID se come el déficit (P75 → F12).
+  constexpr int kWaveDeckRowHeight = 300;
+  ```
+
+- `resized()`: sustituir el literal `260` por `kWaveDeckRowHeight` en la fórmula
+  de `libHeight` y en `area = area.removeFromTop(juce::jmin(260, area.getHeight()))`,
+  y actualizar los comentarios P75 para que digan 300 (no borrar la referencia
+  histórica).
+
+**[MODIFY] `src/ui/DeckComponent.cpp`** — `resized()`, bloque inferior (2343-2390)
+
+- Reemplazar `const int bottomHeight = ondaMode ? 36 + 8 + 28 + 8 : 36;` por un
+  cálculo que recorte los aires y luego la fila, con suelo de 20 px:
+
+  ```cpp
+  // F12: en ventanas cortas el bloque inferior era lo último en tallarse y la
+  // fila KEY/GRID terminaba en ~4 px. Primero se comen los aires (8→4) y luego
+  // la propia fila, con un mínimo de 20 px legible; el déficit restante lo
+  // absorbe el jog wheel.
+  int keyGap = 8, keyRowH = 28, keyAir = 8;
+  if (ondaMode)
+  {
+      const int wanted = 36 + keyGap + keyRowH + keyAir;
+      if (const int avail = area.getHeight(); avail < wanted)
+      {
+          keyGap = keyAir = 4;
+          keyRowH = juce::jmax(20, avail - 36 - 8);
+      }
+  }
+  const int bottomHeight = ondaMode ? 36 + keyGap + keyRowH + keyAir : 36;
+  ```
+
+- Usar `keyGap` / `keyRowH` / `keyAir` en los tres `removeFromTop` literales de
+  la rama ONDA (líneas 2373, 2376 y 2389) para que reserva y reparto coincidan.
+
+Con 300 px el peor caso (292) cabe con 8 px de holgura, así que la guarda no
+activa en la ventana estándar; sólo actúa al achicar la ventana por debajo de
+~300 px de alto para la franja.
+
+### Fuera de alcance
+
+- No se cambia el alto de las filas internas (hot cues, stems, performance,
+  transporte) ni el de la franja de ondas (`wavesHeight`, P75).
+- No se toca el layout del modo clásico (2 Bandejas), que usa `bottomHeight = 36`
+  y apila KEY/GRID en la columna lateral.
+- No hay cambios en audio, ni en el callback de tiempo real.
+- Mismos valores en macOS/Windows/Linux: `resized()` es código compartido, no hay
+  ramas por plataforma.
+
+### Verificación
+
+1. `cmake --build build -j8` → 0 errores y 0 warnings propios ( única excepción
+   conocida: `ld: warning: ... libonnxruntime.1.dylib ... newer version 14.0`).
+2. Relanzar la app (regla de relanzamiento de AGENTS.md) y capturar la ventana
+   nativa con la técnica ya usada en F11 (`screencapture -x -l<windowID>` +
+   recorte Swift).
+3. Comprobar visualmente, en ONDA y con una pista con stems separados + panel de
+   secciones visible: fila KEY/BEAT GRID completa (≈28 px), KEY / ▼0▲ / BEAT GRID
+   legibles y clicables, sin solaparse con transporte ni con el borde del deck.
+4. Comprobar que el browser sigue con ≥190 px y sin huecos/recortes nuevos, y que
+   el mixer central no se deforma con 300 px de alto.
+5. Volver a modo 2 Bandejas y confirmar que KEY/GRID laterales quedan igual que
+   antes (regresión nula en el modo clásico).
+6. QA interactivo (usuario): arrastrar la ventana a alto mínimo y verificar que
+   la fila KEY no desaparece.
+
+### Estado
+
+Aprobada por el usuario («procede», 2026-12-11) e implementada: build Release con
+0 errores y 0 warnings propios, app relanzada (PID 53047). Medición real con log
+temporal ya retirado: `deckRowH=300`, `bottomH=80`, `keyRowH=28`, `libH=302`; en
+el primer `resized()` sin alto la guarda actúa (`keyRowH=20`). Capturas en
+`/tmp/dnp_fase12_onda.png` (ONDA) y `/tmp/dnp_fase12_final.png` (build final).
+Detalle y QA interactivo pendiente en `walkthrough.md` (sección «Fase 12 — Fila
+KEY / BEAT GRID legible en modo ONDA»).
+
+---
+
+# Correcciones de la auditoría — Lote 1 (diff F0–F12) + Lote 2 (preexistentes) — 2026-12-11
+
+request_feedback: true
+user_facing: true
+
+## Objetivo y contexto
+
+Dos revisiones independientes del trabajo sin commitear (37 archivos, +5.048/−270
+en `axel-molina/djay-pro6-sm-plan` → ahora `axel-molina/v1.4.1`) convergieron en
+un mismo núcleo: la arquitectura de audio y de secretos está sólida, y el riesgo
+real está en **concurrencia/lifetimes de UI+MIDI+audio** y en la **cadena de
+suministro de los ejecutables que la app baja y corre**.
+
+Este plan corrige los defectos **verificados línea por línea en el código**. Cada
+entrada cita archivo:y línea comprobada en el árbol de trabajo actual, no en el
+informe original. Las afirmaciones del informe externo que no se sostuvieron
+(quedan listadas en «Descartado» al final) no generan cambios.
+
+Alcance: dos lotes. El Lote 1 son defectos introducidos o amplificados por el diff
+sin commitear. El Lote 2 son bugs preexistentes de alto impacto que las mismas
+revisiones confirmaron. Ningún cambio toca CI, dependencias, versiones ni el repo
+hermano `DiscNativeProWeb`.
+
+## Decisiones ya tomadas por el usuario (2026-12-11)
+
+1. **M2** → subir el mínimo de ventana a **1120 px** (no modo compacto, no dejarlo).
+2. **A3** → **debounce + worker en segundo plano** (no solo debounce, no aligerar payload).
+
+---
+
+# Lote 1 — defectos del diff sin commitear
+
+## 1.1 [A1] MIDI Learn ejecuta UI y disco en el hilo MIDI — crítico
+
+**Verificado.** `MidiManager::handleIncomingMidiMessage` (callback de JUCE = hilo
+MIDI) llama `processLearningMessage` en [src/midi/MidiManager.cpp:977](src/midi/MidiManager.cpp#L977).
+Ese método es **nuevo en F7** y en [src/midi/MidiMapping.cpp:338-381](src/midi/MidiMapping.cpp#L338):
+
+- :371 `if (auto* a = findAction(targetId)) a->requiresShift = shiftHeld;` — correcto.
+- :377 `onLearningFinished(targetId, findAction(targetId)->binding)` — **desreferencia
+  sin null-check**. Si la acción desapareció entre :371 y :377 (importación de un
+  preset, limpieza), es un crash.
+- :379 `saveToUserFile()` — **E/S de disco en el hilo MIDI**.
+- :374 `setBinding` → `onMappingChanged` → `callAsync` (ya correcto,
+  [src/ui/MidiMappingTableComponent.cpp:226-228](src/ui/MidiMappingTableComponent.cpp#L226)).
+
+Y en [src/ui/MidiMappingTableComponent.cpp:229-240](src/ui/MidiMappingTableComponent.cpp#L229)
+el comentario de :224-225 dice *«las actualizaciones de UI se postergan al hilo de
+mensajes»* pero `onLearningStarted` (:233-234) y `onLearningFinished` (:237-238)
+hacen `table.updateContent(); table.repaint();` **directamente**, y solo
+`handleLearningFinished` va envuelto en `callAsync` (:239). Mismo patrón de
+comentario-que-miente que A2.
+
+**Cambio — [MODIFY] `src/midi/MidiManager.cpp`**
+
+Agregar un miembro `std::atomic<bool> learnHandoffPending { false };` en
+`src/midi/MidiManager.h` y reescribir el bloque :974-979:
+
+```cpp
+    // 1. Process MIDI Learn if active
+    // A1: el aprendizaje muta la tabla de mappings y guarda el preset en disco.
+    // Ambos son del hilo de mensajes: el hilo MIDI solo entrega el mensaje y
+    // reclama la siguiente llegada para no duplicar el aprendizaje durante el
+    // traspaso (isLearning() sigue siendo true hasta que el worker lo apaga).
+    if (mappingManager.isLearning())
+    {
+        if (!learnHandoffPending.exchange(true))
+        {
+            const bool shift = shiftHeld.load();
+            juce::MessageManager::callAsync([this, message, shift]() mutable
+            {
+                learnHandoffPending.store(false);
+                mappingManager.processLearningMessage(message, shift);
+            });
+        }
+        return;
+    }
+```
+
+**Cambio — [MODIFY] `src/midi/MidiMapping.cpp`** (`processLearningMessage`, :367-380)
+
+```cpp
+    juce::String targetId = learningActionId;
+    learningActive = false;
+    learningActionId = {};
+
+    // A1: findAction puede devolver nullptr si el preset se importó o se limpió
+    // entre el inicio del aprendizaje y este mensaje. Sin guarda, la línea del
+    // callback desreferenciaba un puntero nulo.
+    auto* action = findAction(targetId);
+    if (action == nullptr)
+    {
+        if (onLearningFinished)
+            onLearningFinished(targetId, {});
+        return false;
+    }
+
+    action->requiresShift = shiftHeld;
+    setBinding(targetId, newBinding);
+
+    if (onLearningFinished)
+        onLearningFinished(targetId, action->binding);
+
+    // Ya se ejecuta en el hilo de mensajes (ver MidiManager.cpp): el guardado
+    // del preset deja de bloquear el hilo MIDI.
+    saveToUserFile();
+    return true;
+```
+
+**Cambio — [MODIFY] `src/ui/MidiMappingTableComponent.cpp`** (:229-240)
+
+```cpp
+    mappingMgr.onLearningStarted = [this](const juce::String& actionId) {
+        // A1: este callback llega desde el hilo de mensajes (MidiManager lo
+        // posterga con callAsync); updateContent/repaint van dentro también.
+        juce::MessageManager::callAsync([this, actionId]() {
+            if (const auto* def = mappingMgr.findAction(actionId))
+                previousBinding = def->binding;
+            learningActionId = actionId;
+            table.updateContent();
+            table.repaint();
+        });
+    };
+    mappingMgr.onLearningFinished = [this](const juce::String& actionId) {
+        juce::MessageManager::callAsync([this, actionId]() {
+            table.updateContent();
+            table.repaint();
+            handleLearningFinished(actionId);
+        });
+    };
+```
+
+Nota: `processLearningMessage` sigue pudiendo llamar `saveToUserFile()` en el hilo
+de mensajes. Es un JSON pequeño y los demás caminos de la UI ya hacen lo mismo; no
+se introduce un hilo para eso.
+
+**Fuera de alcance (ver «Diferido»):** el mutex de `MidiMappingManager` (ítem 7 del
+informe externo). Con A1 el único lector en el hilo MIDI es `matchMessage`; la
+mutación concurrente desde la UI es preexistente y necesita diseño propio.
+
+## 1.2 [A2] La cola SPSC de F7 tiene dos escritores de `pendingHead` — crítico
+
+**Verificado.** [src/audio/DeckPlayer.cpp:1347-1355](src/audio/DeckPlayer.cpp#L1347):
+
+```cpp
+void DeckPlayer::clearPendingActions()
+{
+    // El hilo de audio es el único que avanza la cabeza; aquí solo se vacía
+    pendingHead.store(pendingTail.load(std::memory_order_acquire), std::memory_order_release);
+```
+
+El comentario es exacto sobre la intención y el código lo viola: `pendingHead` se
+escribe también en el drenaje del hilo de audio (:1388
+`pendingHead.store((head + 1) % pendingCapacity, ...)`). `clearPendingActions()` se
+llama desde `loadFile` (:274, bajo `lock`) y desde `seek(userInitiated)` (:1265).
+
+Ventana de carrera: el hilo de audio lee `head` en :1379 y **después** hace el
+`store(head + 1)` en :1388. Si `clearPendingActions` corre en medio y pone
+`head = tail`, el `store` posterior mueve la cabeza a `head + 1`, que puede quedar
+por debajo de `tail` → las acciones descartadas **reviven** y se ejecutan en el
+bloque siguiente (p. ej. un `StopAtBoundary` obsoleto que pausa el deck nuevo).
+
+Esto rompe el invariante documentado del anillo: productor único (hilo de mensajes)
+y consumidor único (hilo de audio) sobre `pendingHead`.
+
+**Cambio — [MODIFY] `src/audio/DeckPlayer.cpp`** (`drainPendingActions`, :1377-1388)
+
+```cpp
+    for (;;)
+    {
+        const int head = pendingHead.load(std::memory_order_acquire);
+        if (head == pendingTail.load(std::memory_order_acquire))
+            return;
+
+        const PendingAction& next = pendingActions[(size_t)head];
+        if (pos + 1e-6 < next.targetSec)
+            return;
+
+        const PendingAction action = next;
+
+        // A2: comparación e intercambio en un solo paso. clearPendingActions()
+        // (hilo de mensajes) puede mover la cabeza entre la lectura de :1379 y
+        // este store; con un store simple la cabeza retrocedía y la acción
+        // revivía. Si el CAS falla, la cola fue vaciada y la acción se descarta.
+        int expected = head;
+        if (!pendingHead.compare_exchange_strong(expected, (head + 1) % pendingCapacity,
+                                                 std::memory_order_release,
+                                                 std::memory_order_acquire))
+            return;
+
+        switch (action.type)
+        ...
+```
+
+`clearPendingActions()` **no cambia**: con el CAS del consumidor, `store(tail)` es
+seguro porque el productor (`enqueuePendingAction`) y `clearPendingActions` corren
+en el mismo hilo (mensajes), y el consumidor ya no puede pisar una cabeza movida.
+
+Además, corregir el comentario de :1349-1350 para que diga lo que hace el código:
+
+```cpp
+    // El consumidor (hilo de audio) solo avanza la cabeza con compare_exchange,
+    // así que un store aquí es seguro: si el drenaje estaba a mitad, su CAS
+    // falla y la acción a medio consumir queda descartada en vez de revivir.
+```
+
+## 1.3 [M1] `languageChanged()` borra el badge «YT» — alto
+
+**Verificado.** En modo vídeo el badge muestra `«YT»` (fijado en
+[src/ui/DeckComponent.cpp:912](src/ui/DeckComponent.cpp#L912) y :1133).
+`languageChanged()` llama `refreshKeyBadge(true)` en :585 y
+`refreshKeyBadge` (:1858-1878) **no tiene guarda de `isVideoMode`**: con `force`
+sobrescribe el texto en :169 con la tonalidad de audio (`deck.getDisplayKey()`,
+típicamente `--`).
+
+Consecuencia encadenada: `DeckComponent::getTrackKey()`
+([src/ui/DeckComponent.h:86](src/ui/DeckComponent.h#L86)) devuelve
+`isVideoMode ? keyBadge.getText() : deck.getTrackKey()`, y ese valor se persiste en
+la biblioteca ([src/ui/MainComponent.cpp:350-357](src/ui/MainComponent.cpp#L350)).
+Tras un cambio de idioma, los temas de YouTube pasan a guardarse con `--` en la
+columna KEY.
+
+**Cambio — [MODIFY] `src/ui/DeckComponent.cpp`** (`refreshKeyBadge`, :1858-1862)
+
+```cpp
+void DeckComponent::refreshKeyBadge(bool force)
+{
+    // M1: en modo vídeo el badge es la marca «YT», no la tonalidad. Sin esta
+    // guarda, languageChanged() lo fuerza a la clave de audio y getTrackKey()
+    // termina persistiendo "--" en la biblioteca para los temas de YouTube.
+    if (isVideoMode)
+        return;
+
+    // F2: el badge muestra la tonalidad del tramo por el que va la reproducción.
+    ...
+```
+
+No se toca `getTrackKey()`: con la guarda el badge conserva `«YT»` y el valor
+persistido vuelve a ser correcto.
+
+## 1.4 [M2] La fila de performance no cabe con la ventana al mínimo — alto
+
+**Verificado con aritmética.** [src/Main.cpp:202](src/Main.cpp#L202)
+`setResizeLimits(900, 600, 3840, 2160)`. En
+[src/ui/MainComponent.cpp:826-842](src/ui/MainComponent.cpp#L826): `area.reduce(6, 4)`
+deja 888 px de ancho a 900 de ventana; `mixerWidth` = 508 (clásico) o 372 (ONDA)
+en :841 → `deckWidth` = 184 o 252. `DeckComponent::resized()` arranca con
+`reduced(8, 6)` → **168 px** (clásico) o **236 px** (ONDA) útiles.
+
+La fila (:2323-2340) pide, con `narrow()` = ×0.85 solo en ONDA (:2281):
+
+| modo | fijos izquierdos | fijos derechos | total | útil | déficit |
+|---|---|---|---|---|---|
+| clásico | 26+32+26+30+28 = 142 | 42+34 = 76 | 218 | 168 | **50** |
+| ONDA | 246×0.85 = 209 | 64×0.85 = 54 | 273 | 236 | **37** |
+
+`removeFromLeft` clampea ([juce_Rectangle.h:535-540](build/_deps/juce-src/modules/juce_graphics/geometry/juce_Rectangle.h#L535)),
+así que tras agotar el izquierdo los `removeFromRight` de SLIP (:2336) y
+LoopRollSize (:2337) devuelven rectángulos vacíos y ROLL (:2340) también: **SLIP
+queda en ~26 px y ROLL/LoopRollSize desaparecen**. Umbral calculado: ~1120 px
+(clásico) y ~1094 px (ONDA) para que quepa ROLL con 60 px.
+
+**Cambio — [MODIFY] `src/Main.cpp`** (:202)
+
+```cpp
+            // M2: la fila de performance de la bandeja pide ~218 px fijos
+            // (clásico) o ~273 px (ONDA) más ROLL. Con 900 px de mínimo cada
+            // bandeja tenía 168/236 px útiles y JUCE dejaba SLIP en 26 px y
+            // ROLL/LoopRollSize en ancho 0. 1120 es el ancho donde toda la fila
+            // cabe con holgura para ROLL.
+            setResizeLimits(1120, 600, 3840, 2160);
+```
+
+Decisión del usuario: se prefiere subir el mínimo a perder ningún control. A 900 px
+cada bandeja medía 184 px, ya inutilizable en modo clásico (mixer de 508 px).
+
+## 1.5 [L3] `stemQueuedTarget` sobrevive a la carga de otra pista — medio
+
+**Verificado.** `stemQueuedTarget` ([src/ui/DeckComponent.h:217](src/ui/DeckComponent.h#L217))
+se fija en `queueStemChangeAtBoundary` (:1922) y se limpia en el timer cuando el
+gain coincide (:1738-1741). `DeckPlayer::loadFile` llama `clearPendingActions()`
+(:274) pero **la UI no lo sabe**: al cargar otra pista el fader se queda marcado
+como «programado» para siempre, porque el gain ya nunca coincidirá.
+
+**Cambio — [MODIFY] `src/ui/DeckComponent.cpp`**
+
+Helper privado nuevo (junto a `queueStemChangeAtBoundary`, :1912):
+
+```cpp
+void DeckComponent::resetStemQueueState()
+{
+    // L3: clearPendingActions() del deck vacía la cola de F7, pero el estado
+    // visual de «programado» vive aquí. Sin este reinicio, la pista nueva
+    // hereda un fader marcado que nunca se limpia.
+    stemQueuedTarget.fill(-1.0f);
+}
+```
+
+Declaración en `src/ui/DeckComponent.h` (zona privada, junto a `stemQueuedTarget`):
+`void resetStemQueueState();`
+
+Llamadas: al final del bloque exitoso de `loadAudioFileNow` (después de :669
+`refreshJogWheelVisibility();`) y en los dos caminos de carga de vídeo
+(después de `isVideoMode = true;` en :868 y :1123).
+
+## 1.6 [L6] La guarda de F12 no acota al alto realmente disponible — medio
+
+**Verificado.** [src/ui/DeckComponent.cpp:2350-2361](src/ui/DeckComponent.cpp#L2350):
+
+```cpp
+keyRowH = juce::jmax(20, avail - 36 - keyGap - keyAir);
+...
+const int bottomHeight = ondaMode ? 36 + keyGap + keyRowH + keyAir : 36;
+auto bottomSection = area.removeFromBottom(bottomHeight);
+```
+
+El suelo de 20 px se aplica al **pedido**, no al `bottomHeight` que se sustrae. Si
+`avail < 36 + keyGap + keyAir` (p. ej. `avail = 40`), `keyRowH` queda en 20 y
+`bottomHeight = 64 > 40`: `removeFromBottom` clampea a 40, el transporte consume 36,
+`keyGap` 4 y la fila KEY se solicita con `removeFromTop(20)` sobre un rectángulo
+ya vacío → **0 px**. Es la misma collapse que F12 intentó evitar, solo que a otro
+umbral.
+
+Es reachable en la ventana mínima: a 900×600 en ONDA con FX + sampler abiertos,
+`libHeight` tiene suelo de 190 px ([src/ui/MainComponent.cpp:808-809](src/ui/MainComponent.cpp#L808))
+y se come la fila: 560 − 190 (lib) − 54 (FX) − 76 (sampler) − 150 (ondas) − 6 − 8
+= **84 px para todo el deck**.
+
+**Cambio — [MODIFY] `src/ui/DeckComponent.cpp`** (:2350-2361)
+
+```cpp
+    int keyGap = 8, keyRowH = 28, keyAir = 8;
+    if (ondaMode)
+    {
+        const int wanted = 36 + keyGap + keyRowH + keyAir;
+        if (const int avail = area.getHeight(); avail < wanted)
+        {
+            keyGap = keyAir = 4;
+            keyRowH = juce::jmax(20, avail - 36 - keyGap - keyAir);
+            // L6: el suelo de 20 px se aplicaba al pedido, no a lo que realmente
+            // había. Si ni siquiera cabe el transporte, la fila KEY se sacrifica
+            // entera: removeFromTop() sobre un rectángulo vacío dejaba los
+            // botones en 0 px igual que antes de F12.
+            if (avail < 36 + keyGap + keyAir)
+                keyRowH = keyAir = 0;
+        }
+    }
+    // L6: clamp al alto disponible real, en ambos modos.
+    const int bottomHeight = juce::jmin(ondaMode ? 36 + keyGap + keyRowH + keyAir : 36,
+                                        area.getHeight());
+    auto bottomSection = area.removeFromBottom(bottomHeight);
+```
+
+Con `keyRowH = 0`, `bottomSection.removeFromTop(0)` devuelve un rectángulo vacío y
+los `setBounds` de KEY / Δ / BEAT GRID (:2392-2402) los dejan invisibles en vez de
+regalarles 0 px a los botones del transporte.
+
+**Nota de alcance:** esto arregla el bloque inferior. Una auditoría completa del
+layout en ventanas de 600 px (filas de hot cues, stems y performance también colapsan)
+queda **fuera de este lote**; se documenta en «Diferido».
+
+---
+
+# Lote 2 — preexistentes de alto impacto
+
+## 2.1 [B1] `updatePlaybackSpeed()` desreferencia fuera del lock — crítico
+
+**Verificado, y peor de lo que decía el informe externo.**
+[src/audio/DeckPlayer.cpp:1471-1503](src/audio/DeckPlayer.cpp#L1471) no toma `lock`
+y desreferencia `stretcher` (:1485-1492) y `resamplingSource` (:1493-1501).
+
+Caminos que la llaman **sin el lock**:
+
+- `setPitchBend` (:1465-1469) ← `JogWheel` (:107, :124, hilo de mensajes),
+  `MidiManager` (:175, :350, **hilo MIDI**), `DeckComponent` (:216, :228, mensajes)
+  y **`AudioEngine::processPhaseAlign`** (:851-984), que se invoca en
+  [src/audio/AudioEngine.cpp:474](src/audio/AudioEngine.cpp#L474) — **antes** de
+  `deck1.getNextAudioBlock(d1Info)` (:494), o sea antes del `ScopedTryLock` que
+  `DeckPlayer::getNextAudioBlock` toma en :704.
+- `setKeylock` / `setKeyShiftSemitones` ([src/audio/DeckPlayer.h:69](src/audio/DeckPlayer.h#L69), :74).
+
+`loadFile()` hace `resamplingSource.reset()` bajo `lock` en :209 y lo recrea en
+:355. Un pitch-bend (MIDI o phase-align) justo durante una carga = lectura del
+`unique_ptr` en paralelo con su destrucción → **uso tras free**.
+
+Aclaración que corrige al informe: `stretcher` se construye una sola vez en el
+constructor (:150) y **nunca se destruye**, y sus setters son átomicos puros
+([src/audio/StretchAdapter.h:42,46,50](src/audio/StretchAdapter.h#L42)). El objeto
+en riesgo es únicamente `resamplingSource`.
+
+**Cambio — [MODIFY] `src/audio/DeckPlayer.h`**
+
+```cpp
+    // B1: updatePlaybackSpeed() se llama desde mensajes, hilo MIDI y hilo de
+    // audio, y ninguno sostiene `lock`. Aquí solo se publica la intención; el
+    // apply (que desreferencia resamplingSource) lo hace quien tiene el lock.
+    std::atomic<bool> speedApplyPending { true };
+```
+
+```cpp
+    void updatePlaybackSpeed();   // :282 — sigue pública, ahora solo publica
+    void applyPlaybackSpeed();    // nuevo, privado: requiere `lock` tomado
+```
+
+**Cambio — [MODIFY] `src/audio/DeckPlayer.cpp`**
+
+`updatePlaybackSpeed()` (:1471-1503) queda en una sola línea:
+
+```cpp
+void DeckPlayer::updatePlaybackSpeed()
+{
+    // B1: solo publica. Desreferenciar resamplingSource aquí es una ventana de
+    // uso-tras-free contra loadFile() (:209 reset() bajo lock), y este método se
+    // llama desde el hilo MIDI (:350) y desde el hilo de audio
+    // (processPhaseAlign corre en AudioEngine.cpp:474, antes del try-lock).
+    speedApplyPending.store(true, std::memory_order_release);
+}
+```
+
+`applyPlaybackSpeed()` recibe el cuerpo actual de :1474-1502, con guardas:
+
+```cpp
+void DeckPlayer::applyPlaybackSpeed()
+{
+    // Requiere `lock` tomado. Lo llaman getNextAudioBlock (bajo su try-lock) y
+    // los caminos que ya lo tienen: prepareToPlay (:674) y loadFile (:366).
+    // 0% pitch = ratio 1.0; +8% pitch = ratio 1.08; -8% pitch = ratio 0.92
+    float totalSpeed = 1.0f + (pitchPercent.load() / 100.0f) + pitchBend.load();
+    totalSpeed = juce::jlimit(0.2f, 2.0f, totalSpeed);
+
+    const int st = keyShiftSemitones.load();
+    const double shift = std::pow(2.0, (double)st / 12.0);
+
+    if (keylock.load())
+    {
+        if (stretcher == nullptr)
+            return;
+        stretcher->setTempoRate((double)totalSpeed);
+        stretcher->setInputRateFactor(rateFactor.load()); // P26
+        const double ratePitchCorrection = 12.0 * std::log2(rateFactor.load());
+        stretcher->setTransposeSemitones((double)st + ratePitchCorrection);
+        if (resamplingSource != nullptr)
+            resamplingSource->setResamplingRatio(1.0);
+    }
+    else if (resamplingSource != nullptr)
+    {
+        resamplingSource->setResamplingRatio((double)totalSpeed * shift * rateFactor.load());
+    }
+}
+```
+
+Aplicación en `getNextAudioBlock`, justo después de la guarda de punteros (:711-715)
+y **antes** del early-return de pausa (:722), para que el ratio quede vigente también
+en pausa:
+
+```cpp
+    if (resamplingSource == nullptr || bufferingSource == nullptr)
+    {
+        bufferToFill.clearActiveBufferRegion();
+        return;
+    }
+
+    // B1: el apply vive aquí porque este camino ya sostiene `lock` (try-lock en
+    // :704). Un cambio de pitch desde MIDI o desde processPhaseAlign se aplica
+    // en el bloque siguiente (~5-10 ms), igual que el nudge del jog.
+    if (speedApplyPending.exchange(false, std::memory_order_acq_rel))
+        applyPlaybackSpeed();
+```
+
+Y en los caminos que ya tienen el lock, sustituir la llamada por el apply directo:
+
+- `loadFile` :366 → `applyPlaybackSpeed();`
+- `prepareToPlay` :674 → `applyPlaybackSpeed();`
+
+Efecto secundario positivo: `setResamplingRatio` deja de llamarse en cada evento de
+bend (se llama solo cuando el flag está asserted), que era una de las quejas de
+performance del informe externo.
+
+## 2.2 [B2] Slip sin `/100` — crítico (bug determinista, una línea)
+
+**Verificado.** [src/audio/DeckPlayer.cpp:812](src/audio/DeckPlayer.cpp#L812):
+
+```cpp
+const double tempoRate = juce::jlimit(0.25, 4.0, 1.0 + (double) pitchPercent.load());
+```
+
+`pitchPercent` se guarda **en porcentaje** (confirmado en
+[src/audio/AudioEngine.cpp:769-773](src/audio/AudioEngine.cpp#L769)
+`((targetBpm/bpm) - 1.0) * 100.0` y en el uso correcto de :480
+`1.0f + deck.getPitchPercent() / 100.0f + deck.getPitchBend()`, y en
+`updatePlaybackSpeed` :1474). Los demás sitios del slip sí dividen.
+
+Con pitch +8 % → `1.0 + 8.0 = 9.0` → clampeado a **4.0**: la posición virtual avanza
+4× de más durante el scratch. Con −8 % → `1.0 − 8.0 = −7.0` → clampeado a **0.25**:
+la posición virtual corre hacia adelante al doble de lento. Al soltar, el deck
+retoma en otro lugar. Commit `a1edd66`, preexistente.
+
+**Cambio — [MODIFY] `src/audio/DeckPlayer.cpp`** (:812)
+
+```cpp
+            // B2: pitchPercent se guarda EN PORCENTAJE (AudioEngine.cpp:769-773).
+            // Sin /100, +8 % pedía ratio 9.0 y el jlimit lo dejaba en 4.0: la
+            // posición virtual avanzaba 4x de más y al soltar el deck retomaba
+            // en otro lugar.
+            const double tempoRate = juce::jlimit(0.25, 4.0,
+                1.0 + (double) pitchPercent.load() / 100.0);
+```
+
+## 2.3 [A3] `saveCache()` serializa toda la caché en el hilo de mensajes — alto
+
+**Verificado.** [src/services/LibraryCacheManager.cpp:642-730](src/services/LibraryCacheManager.cpp#L642):
+`saveCache()` copia el mapa completo (:649 `snapshot = cache`, copia profunda de
+todos los `std::vector`) y serializa **todo**, incluidas `sections` (:675-685),
+`keySections` (:690-700) y `vocalActivity` (:702-709, hasta 4096 floats por pista
+convertidos uno a uno en `juce::var`).
+
+Sitios de guardado verificados:
+
+| línea | función | hilo | debounce |
+|---|---|---|---|
+| :18 | `~LibraryCacheManager` | exit | — (flush final) |
+| :55 | `clear()` | mensajes | — |
+| :121-124 | `storeTrack` | scanner (background) | 5 s |
+| :163-166 | `updateBpmAndKey` | mensajes | 3 s |
+| :199-202 | `updateGrid` | mensajes | 3 s |
+| :232-235 | `updateHotCues` | mensajes | 3 s |
+| **:272** | **`updateRating`** | **mensajes (clic de estrella)** | **ninguno** |
+| :301-304 | `updateStemsStatus` | mensajes | 3 s |
+| :352-353 | `updateSections` (F0) | mensajes | 3 s |
+| :377-378 | `updateKeySections` (F2) | mensajes | 3 s |
+| :404-405 | `updateVocalActivity` (F3) | mensajes | 3 s |
+| :431-432 | `updateAutoCues` (F6) | mensajes | 3 s |
+
+El payload creció con F0/F2/F3/F6: antes de ese diff la serialización era barata,
+ahora puede ser de segundos. Y `updateRating` es el único sin debounce — un clic en
+una estrella serializa la biblioteca entera en el hilo de mensajes
+(decisión D9 documentada en :270-271, que quedó obsoleta al engordar el payload).
+
+**Decisión del usuario:** debounce **+ worker en segundo plano**.
+
+**Cambio — [MODIFY] `src/services/LibraryCacheManager.h`**
+
+```cpp
+    void loadCache();
+    void saveCache();          // síncrono: flush final y clear()
+    void requestSave();        // A3: encola el volcado y lo hace el worker
+```
+
+```cpp
+private:
+    ...
+    std::mutex cacheMutex;
+    std::unordered_map<juce::String, CachedTrackMetadata> cache;
+    bool isDirty { false };
+    juce::uint32 lastSaveTick { 0 };
+
+    // A3: el volcado serializa TODA la caché (secciones, keySections y hasta
+    // 4096 floats de vocalActivity por pista). En el hilo de mensajes eso era
+    // un congelamiento de segundos; ahora lo hace un worker dedicado.
+    class SaveWorker final : public juce::Thread
+    {
+    public:
+        explicit SaveWorker(LibraryCacheManager& owner) : manager(owner) {}
+        void run() override;
+    private:
+        LibraryCacheManager& manager;
+    };
+
+    std::unique_ptr<SaveWorker> saveWorker;
+    std::atomic<bool> saveRequested { false };
+    std::mutex workerMutex;    // protege el arranque perezoso de saveWorker
+
+    void ensureSaveWorker();
+```
+
+`#include <atomic>` y `#include <memory>` hacen falta (hoy solo están `<mutex>`,
+`<array>`, `<unordered_map>`, `<vector>`).
+
+**Cambio — [MODIFY] `src/services/LibraryCacheManager.cpp`**
+
+```cpp
+void LibraryCacheManager::ensureSaveWorker()
+{
+    std::lock_guard<std::mutex> guard(workerMutex);
+    if (saveWorker == nullptr)
+    {
+        saveWorker = std::make_unique<SaveWorker>(*this);
+        saveWorker->startThread();
+    }
+}
+
+void LibraryCacheManager::SaveWorker::run()
+{
+    while (!threadShouldExit())
+    {
+        if (manager.saveRequested.exchange(false))
+            manager.saveCache();   // toma cacheMutex internamente
+        else
+            wait(50);
+    }
+}
+
+void LibraryCacheManager::requestSave()
+{
+    // A3: nunca bloquea al llamante. Si ya hay un volcado pedido pendiente, se
+    // coalesce: el siguiente ciclo del worker escribirá el estado más reciente.
+    saveRequested.store(true);
+    ensureSaveWorker();
+}
+```
+
+Destructor (:17-20) — parar el worker y hacer el flush final síncrono:
+
+```cpp
+LibraryCacheManager::~LibraryCacheManager()
+{
+    // A3: el worker se para antes del flush final para que no haya dos escritores
+    // del archivo. saveCache() toma cacheMutex, así que el orden importa.
+    if (saveWorker != nullptr)
+    {
+        saveWorker->stopThread(500);
+        saveWorker.reset();
+    }
+    saveCache();
+}
+```
+
+Sustituir por `requestSave()` los **nueve** sitios con debounce (:123, :165, :201,
+:234, :303, :353, :378, :405, :432) y convertir `updateRating` (:250-273) al mismo
+patrón que los demás:
+
+```cpp
+    it->second.rating = juce::jlimit(0, 5, rating);
+    isDirty = true;
+    }
+
+    // A3 (reemplaza la decisión D9): el guardado ya no puede ser síncrono aquí,
+    // porque saveCache() serializa toda la caché incluidas las secciones y la
+    // actividad vocal. Mismo debounce de 3 s que los demás update*, y en worker.
+    if (juce::Time::getMillisecondCounter() - lastSaveTick > 3000)
+        requestSave();
+```
+
+`clear()` (:55) y el destructor (:18) **siguen síncronos**: son acciones raras y el
+flush final no puede posponerse.
+
+Riesgo conocido y asumido: el worker escribe `library_cache.json` en paralelo a las
+lecturas de `getTrack()`. `saveCache()` ya toma `cacheMutex` para el snapshot y usa
+`TemporaryFile` + `overwriteTargetFileWithTemporary()` (:725-729), así que las
+lecturas nunca ven un archivo a medio escribir. La escritura atómica ya estaba bien;
+lo que falta era sacarla del hilo de mensajes.
+
+## 2.4 [B3] BroadcastService pasa un comando POSIX por `cmd.exe` en Windows — alto
+
+**Verificado.** [src/audio/BroadcastService.cpp:7-13](src/audio/BroadcastService.cpp#L7):
+`BROADCAST_POPEN` es `_popen` en Windows y `popen` en POSIX. `shellQuote` (:20-23)
+envuelve en **comillas simples**, que `cmd.exe` no interpreta. El comando se arma en
+:328-335 con `shellQuote(config.ingestUrl)`.
+
+Dos problemas distintos en Windows:
+
+1. **Inyección**: una `&`, `|` o `>` en la ingestUrl ejecuta comandos (no hay shell
+   quoting que los proteja en cmd.exe).
+2. **Roto de plano**: `'C:\ruta\ffmpeg.exe'` llega a cmd.exe con las comillas como
+   parte del nombre → el proceso no arranca si la ruta lleva comillas simples o si
+   cmd.exe la recorta. En POSIX funciona porque `shellQuote` es la convención
+   correcta.
+
+Además, en POSIX la stream key viaja en `argv`, visible en `ps` para otros usuarios
+locales (riesgo bajo en un escritorio de un solo usuario; se documenta, no se arregla).
+
+**Decisión de diseño:** POSIX **no cambia** (`popen` + `shellQuote` ya es correcto y
+seguro). Solo Windows pasa a `CreateProcess` sin shell, con `CreatePipe` para el
+stdin de ffmpeg.
+
+**Cambio — [MODIFY] `src/audio/BroadcastService.h`** (:80)
+
+```cpp
+#if JUCE_WINDOWS
+    // B3: sin cmd.exe. stdin de ffmpeg es el extremo de escritura de un pipe
+    // creado con CreatePipe; el log lleva su propio handle de archivo.
+    void* ffmpegStdin { nullptr };     // HANDLE de WriteFile
+#else
+    std::FILE* ffmpegPipe { nullptr };  // Rtmp
+#endif
+```
+
+**Cambio — [MODIFY] `src/audio/BroadcastService.cpp`**
+
+- `launchFfmpeg()` (:~310-350): conservar la construcción de `cmd` con `shellQuote`
+  para POSIX. Para Windows, construir el command line con comillas dobles (regla del
+  CRT, no de cmd.exe), abrir el archivo de log con `CreateFileW`, crear el pipe con
+  `CreatePipe` + `SetHandleInformation(readEnd, HANDLE_FLAG_INHERIT, 0)`, y lanzar con
+  `STARTUPINFO` / `STARTF_USESTDHANDLES` (`hStdInput` = extremo de lectura,
+  `hStdError` = log), `bInheritHandles = TRUE`, `CREATE_NO_WINDOW`. Guardar
+  `ffmpegStdin = writeEnd`.
+- `writePcmToFfmpeg()` (:365-369): POSIX conserva `std::fwrite`; Windows usa
+  `WriteFile` sobre `ffmpegStdin` (bucle corto, porque `WriteFile` puede escribir
+  menos de lo pedido).
+- `closeFfmpeg()` (:355-359): POSIX conserva `BROADCAST_PCLOSE`; Windows hace
+  `CloseHandle(ffmpegStdin)`.
+- Retirar los macros `BROADCAST_POPEN` / `BROADCAST_PCLOSE` (:8-12) si ya no se usan
+  en ningún otro sitio (verificar con grep antes de borrarlos).
+
+**Riesgo:** es el ítem más invasivo del lote (cambio de plataforma con handles del
+SO). Se ejecuta **último** y se puede saltear sin afectar al resto: el broadcast en
+Windows hoy o inyecta o no arranca, así que cualquier estado intermedio no es peor
+que el actual.
+
+---
+
+# Diferido — requiere decisión propia (no se ejecuta en este lote)
+
+| Ítem | Por qué no entra |
+|---|---|
+| **B4** UpdateService sin integridad ([src/services/UpdateService.cpp:240-243](src/services/UpdateService.cpp#L240)) | Verificado: **cero** coincidencias de `checksum`/`sha256`/`verify`/`signature` en todo el archivo. La mitigación real exige **firmar los instaladores** (Authenticode en Windows, notarización en macOS), lo que cambia CI y requiere certificados. Lo que sí se puede hacer sin decisión: piso de versión (anti-downgrade) y validación de host/nombre del asset. |
+| **B5** yt-dlp de `latest` sin checksum ([src/services/YouTubeAudioDownloader.cpp:257](src/services/YouTubeAudioDownloader.cpp#L257), :399) | El patrón correcto ya existe en el repo (ffmpeg Linux pinea SHA-256 en [src/services/FfmpegLocator.cpp:337-338](src/services/FfmpegLocator.cpp#L337)), pero **pinear exige elegir**: o se fija un tag (reproducible, pero yt-dlp se queda viejo cuando YouTube cambia) o se sigue `latest` (fresco, sin verificar). Decisión de producto. |
+| **Ítem 7** `MidiMappingManager` sin mutex | Con A1 el hilo MIDI ya solo lee (`matchMessage`). Mutar `actions` desde la UI en paralelo es preexistente; protegerlo con un mutex choca con `dispatchMappedAction(*matched, ...)` (:992-994), que usa el puntero devuelto después de soltar el lock. Necesita diseño (copiar el match o confinamiento total al hilo de mensajes). |
+| **B6** 2-stem: `memcpy` al anillo antes de `isCurrent()` ([src/audio/DeckPlayer.cpp:1929-1939](src/audio/DeckPlayer.cpp#L1929) vs :1973) | Confirmado, pero es un bug de race condition difícil de reproducir y su arreglo toca el protocolo del anillo. Lote propio. |
+| **B7** `std::thread(...).detach()` con `this` crudo ([src/ui/DeckComponent.cpp:1420-1449](src/ui/DeckComponent.cpp#L1420)) | Confirmado. El repo ya tiene `SafePointer` (usado en 20+ sitios), pero hay ~15 focos y varios con captura de `std::function`. Lote propio. |
+| **B8** `~MainComponent()` sin `midiManager.shutdown()` ([src/ui/MainComponent.cpp:516-521](src/ui/MainComponent.cpp#L516)) | **No verificado por mí**: `MidiManager` tiene destructor *y* `shutdown()`, así que la magnitud real depende de qué hace el destructor. Hay que leerlo antes de prometer un fix. |
+| **B9** `videoId` sin escapar en el embed ([src/ui/YouTubeEmbedHtml.cpp:18-25](src/ui/YouTubeEmbedHtml.cpp#L18)) | Confirmado, confinado al WebView (no hay bridge a nativo). Se arregla mejor junto con la validación de charset de `extractVideoId` (mi L5), que cierra las dos cosas a la vez. |
+| **XXE** en importadores (Mixxx/VDJ) | Confirmado: JUCE 8.0.6 sí expande entidades `SYSTEM` ([juce_XmlDocument.cpp:804-820](build/_deps/juce-src/modules/juce_core/xml/juce_XmlDocument.cpp#L804)) y los importadores no rechazan `<!DOCTYPE`. Arreglo barato (rechazar DOCTYPE + tope de MB), pero es seguridad de superficie, no corrección. Lote propio. |
+| **Performance RT** | Las 5 afirmaciones que comprobé son exactas (`sin()` por muestra en [DeckFxChain.cpp:214](src/audio/DeckFxChain.cpp#L214), `% maxDelay` por muestra en :95/:102, `log10` por muestra en [MasterLimiter.cpp:163](src/audio/MasterLimiter.cpp#L163), `reverb.setParameters()` cada bloque en [DjMixer.cpp:425-431](src/audio/DjMixer.cpp#L425)). Son optimizaciones, no bugs; requieren medición antes/después. Lote propio. |
+| **Layout en ventanas de 600 px** | Con M2 el ancho queda acotado, pero la altura mínima sigue colapsando las filas superiores del deck (hot cues, stems, performance). Lote propio. |
+| **CI / build / dependencias** | Fuera de alcance: no se tocan workflows, versiones ni dependencias sin pedido explícito. |
+
+# Descartado del informe externo (verificado y refutado)
+
+- **«API key de YouTube en la query string sin escapar»** — a medias falso. La
+  búsqueda **sí** se escapa con `juce::URL::addEscapeChars(query, true)`
+  ([src/services/YouTubeService.cpp:804](src/services/YouTubeService.cpp#L804)). Lo
+  que no se escapa es `vid` en :539, y la key es alfanumérica (no inyecta). Pasar la
+  key al header `X-Goog-Api-Key` es higiene, no vulnerabilidad. **Sin cambio.**
+- **«Borrado de archivos sin confirmación»** — ya contemplado. El código lo documenta
+  como decisión explícita en [src/ui/LibraryComponent.cpp:2669](src/ui/LibraryComponent.cpp#L2669)
+  y no forma parte del diff. **Sin cambio.**
+- **«Sin suite de tests»** — exacto (0 tests versionados, 0 jobs con sanitizers), pero
+  no es un defecto del diff; el flujo del repo es build + relanzamiento + QA manual.
+  Promover los harness de `/tmp` a `tests/` es un lote propio.
+- **`data race` en `sections` / `keySections`** — **refutado**. Todas las escrituras
+  pasan por `publishIfCurrent` → `callAsync` (hilo de mensajes) y
+  `loadStems2Cache` se invoca también en ese hilo. No hay carrera.
+
+# Plan de verificación
+
+1. **Compilación**: `cmake --build build -j8` → 0 errores y 0 warnings propios.
+   Única excepción conocida y permitida: `ld: warning: building for macOS-13.3, but
+   linking with dylib '@rpath/libonnxruntime.1.dylib' which was built for newer
+   version 14.0`.
+2. **Relanzamiento obligatorio** (AGENTS.md): `pkill -f DiscNativePro || true`,
+   esperar 1 s, `open "build/DiscNativePro_artefacts/Release/DiscNativePro.app"`,
+   confirmar con `pgrep -fl DiscNativePro`.
+3. **A1 — MIDI Learn**: con una controladora conectada, activar Learn sobre una
+   acción, mover un control → la tabla se refresca y el binding queda guardado.
+   Repetir con la controladora **desenchufada a mitad** del aprendizaje (caso del
+   `findAction` nulo) → no debe crashear. Verificar que el archivo de preset se
+   escribe (comprobar mtime).
+4. **A2 — cola SPSC**: cargar una pista con secciones, programar un `JumpSection`
+   futuro y **cargar otra pista justo antes del borde** → el deck nuevo no debe
+   ejecutar la acción vieja (ni saltar ni pausar). Repetir con `StopAtBoundary`.
+5. **M1 — badge YT**: cargar un vídeo de YouTube, cambiar el idioma de la app →
+   el badge debe seguir diciendo «YT» y la columna KEY de la biblioteca debe
+   conservar «YT» (no «--»). Volver a modo audio y comprobar que la tonalidad
+   vuelve a aparecer.
+6. **M2 — ancho mínimo**: intentar achicar la ventana → debe detenerse en 1120 px.
+   A 1120 px, en modo clásico y en ONDA, comprobar que **ROLL**, **LoopRollSize** y
+   **SLIP** son visibles y clicables (antes: 0 px y 26 px).
+7. **L3 — stems programados**: programar un cambio de stem en el borde de una
+   sección, cargar otra pista → el fader del stem nuevo no debe aparecer marcado
+   como «programado».
+8. **L6 — ventana mínima**: ONDA con FX + sampler abiertos y la ventana en su
+   tamaño mínimo → PLAY / CUE / SYNC siempre visibles; la fila KEY desaparece
+   entera (no se dibuja a 0 px ni se come el transporte).
+9. **B1 — pitch bajo carga**: cargar una pista larga mientras se mantiene el
+   pitch-bend del jog (o con el phase-align activo en los dos decks) → sin crash.
+   Repetir con Key Lock ON y OFF. Comprobar que el nudge sigue respondiendo (el
+   apply pasa al bloque siguiente, ~5-10 ms).
+10. **B2 — slip**: poner pitch en +8 %, activar SLIP y hacer scratch → al soltar,
+    la posición debe coincidir con la que el deck habría tenido al tempo nominal.
+    Antes: se desplazaba ~4×. Repetir con −8 %.
+11. **A3 — caché**: valorar varias estrellas en una biblioteca grande con pistas
+    analizadas (secciones + vocalActivity) → la UI **no** se congela. Verificar que
+    `library_cache.json` se escribe (mtime) y que al reabrir la app los ratings,
+    secciones y tonalidades por tramo siguen ahí. Cerrar la app y comprobar que el
+    flush final persiste (destructor síncrono).
+12. **B3 — broadcast**: en macOS comprobar que el broadcast RTMP sigue arrancando y
+    transmitiendo (regresión nula en POSIX). En Windows, si hay máquina para
+    probarlo: arrancar broadcast con una URL válida y con una URL que contenga `&`
+    → el segundo no debe ejecutar nada. Si no se puede probar en Windows, declararlo
+    explícitamente en el informe y no dar el ítem por verificado.
+13. **QA interactivo (usuario)**: los puntos 3, 5, 6, 7, 8 y 10 requieren
+    confirmación visual.
+
+# Criterios de aceptación
+
+- 0 errores y 0 warnings propios en el build Release.
+- Los 12 ítems (A1, A2, M1, M2, L3, L6, B1, B2, A3, B3) implementados sin
+  placeholders ni TODO.
+- Ningún cambio en el callback de audio introduce asignaciones ni bloqueos:
+  `applyPlaybackSpeed()` solo toca átomos y setters ya existentes; el CAS de A2 es
+  lock-free; `saveCache()` sale del hilo de mensajes.
+- Cero regresiones visibles en el modo clásico y en ONDA (comprobación 6 y 8).
+- `walkthrough.md` documenta cada ítem con su verificación.
+
+# Orden de ejecución y riesgo
+
+| # | Ítem | Riesgo | Archivos |
+|---|---|---|---|
+| 1 | B2 slip `/100` | mínimo (1 línea) | DeckPlayer.cpp |
+| 2 | M2 ancho mínimo | mínimo (1 línea) | Main.cpp |
+| 3 | M1 guarda badge YT | mínimo | DeckComponent.cpp |
+| 4 | L3 reset stem queue | bajo | DeckComponent.cpp/.h |
+| 5 | L6 guarda bottom | bajo | DeckComponent.cpp |
+| 6 | A2 CAS en la cola | bajo | DeckPlayer.cpp |
+| 7 | A1 MIDI Learn | medio (hilos + UI) | MidiManager.cpp/.h, MidiMapping.cpp, MidiMappingTableComponent.cpp |
+| 8 | B1 apply fuera del lock | medio-alto (camino RT) | DeckPlayer.cpp/.h |
+| 9 | A3 worker de caché | medio (thread nuevo + ciclo de vida) | LibraryCacheManager.cpp/.h |
+| 10 | B3 broadcast sin shell | **alto** (handles del SO, solo Windows) | BroadcastService.cpp/.h |
+
+Se compila y se relanza la app después de cada grupo (1-6, luego 7-9, luego 10), no
+solo al final, para acotar cualquier regresión.
+
+# Estado
+
+**Aprobado y ejecutado.** El usuario autorizó la ejecución con «adelante» (2026-12-11).
+Los diez ítems del lote (B2, M2, M1, L3, L6, A2, A1, B1, A3, B3) están implementados y
+compilados con 0 errores / 0 warnings propios tras cada grupo (1-6, 7-9, 10), con la app
+relanzada y confirmada con `pgrep` en cada checkpoint. Documentado en `walkthrough.md`,
+sección «Correcciones de auditoría — Lote 1 (diff F0–F12) + Lote 2 (preexistentes)».
+
+Única desviación respecto a lo escrito aquí: **L3** se aplicó en un sitio de llamada en vez
+de tres (en la ruta híbrida de video el deck no cambia de pista; ver walkthrough).
+**B3** no es verificable en macOS: la ruta Windows se escribió sin shell pero no se compiló
+en este equipo, y queda pendiente de prueba en Windows.
+
+---
+
+# Plan: Integración QRCodeDj ↔ DiscNativePro (pedidos automatizados del público)
+
+Plan fuente (aprobado por el usuario el 2026-12-11): `~/.qoder/plans/peaceful-gorge-stag.md`.
+Este bloque documenta la parte DiscNativePro de ese plan; la parte QRCodeDj
+(migración Supabase + UI del panel) vive en el repo `QRCodeDj`.
+
+## Objetivo
+
+Que un DJ suscripto a QRCodeDj apruebe canciones pedidas por su público y que
+DiscNativePro automatice el circuito completo: buscar en YouTube → descargar con
+el descargador interno → agregar a la biblioteca → playlist «Pedidos QRCodeDj» →
+cola de AutoMix, con reporte de estado (searching / downloading % / added / failed)
+de vuelta a la web.
+
+## Decisiones confirmadas por el usuario
+
+1. Transporte: polling HTTP contra Supabase (RPCs `dj_*`), ~12 s configurable.
+2. Vinculación: token de conexión generado en el panel QRCodeDj, pegado en
+   Ajustes → QRCodeDj, guardado en SecretStore; revocable desde la web.
+3. Al aprobar: automatización total (búsqueda → descarga → biblioteca → playlist → AutoMix).
+4. Reporte de estado a la web: sí.
+
+## Fases
+
+### Fase 1 — QRCodeDj: migración + RPCs (repo QRCodeDj)
+- `migrations/20261211000000_dj_connect.sql`: tabla `connection_tokens` (token
+  sha256, revocable), columnas `automation_*` en `song_requests`, RPCs
+  `dj_poll` / `dj_claim` / `dj_report_status` / `dj_reset_orphans` (security
+  definer, rate-limit 3 s solo en dj_poll, claim atómico con tope 1 concurrente),
+  vista `public_event_queue` con las columnas de automatización.
+- Panel del DJ: generar/copiar/revocar token (Web Crypto, formato `dnp_…`);
+  estado de automatización visible en la lista pública (En preparación…,
+  Buscando…, Descargando N%…, ¡Lista!, No disponible: motivo).
+- **PENDIENTE**: aplicar la migración a Supabase (requiere credencial del
+  usuario: `supabase link --project-ref chhjjmkponnueilpzdkr` o editor SQL).
+
+### Fase 2 — DiscNativePro: servicio QrCodeDjService
+- `[NEW] src/services/QrCodeDjConfig.h` — URL y anon key públicas del proyecto
+  (la anon key viaja en el bundle web; el token JAMÁS se compila).
+- `[NEW] src/services/QrCodeDjService.h/.cpp` — singleton con hilo propio:
+  poll → claim → reporte queued/searching → `YouTubeService::search` +
+  heurística de puntaje (título/artista/duración/vistas) → descarga
+  `cacheOnly` con timeout 15 min y reportes de progreso ≥10 % → guardado en
+  Descargas por el hilo de mensajes → evento `DownloadReady` → espera del
+  handshake de integración (10 s) → reporte added/failed. Cola de reportes
+  best-effort con backoff 2/4/8 s (máx 3 intentos), dedupe por título+artista
+  en la sesión, pausa de 30 s ante token rechazado + evento `TokenRejected`,
+  `dj_reset_orphans` una vez por arranque/token. Sin asignaciones ni locks en
+  el camino de audio (vive fuera del callback RT).
+- Config persistida en `settings.json` bloque `qrCodeDj` (enabled, interval,
+  cooldown, url); token en SecretStore (cuenta `qrcode.token`).
+
+### Fase 3 — DiscNativePro: notificación y pestaña Ajustes
+- `[NEW] src/ui/QrCodeDjNotificationComponent.h/.cpp` — tarjeta inferior
+  derecha (mismo lenguaje visual que la de actualizaciones): título, detalle,
+  barra de progreso, cierre, auto-ocultado ~6 s (12 s para token rechazado).
+- `[MODIFY] src/ui/SettingsModalComponent.h/.cpp` — pestaña 11 «QRCodeDj»:
+  activar, badge de estado (apagado / sin token / conectando / conectado /
+  token rechazado), token (enmascarado) + guardar/quitar, «Probar conexión»,
+  frecuencia de consulta (10–120 s), pausa entre pedidos (10–60 s), URL del
+  servidor, tarjeta informativa. Integrada en buscador de configuraciones,
+  visibilidad por pestaña, sidebar (12 botones) y layout.
+- `[MODIFY] src/ui/MainComponent.h/.cpp` — cableado: listener del servicio en
+  el hilo de mensajes; `DownloadReady` → `library.addTrack` → playlist
+  «Pedidos QRCodeDj» (creada si falta) → `addToAutomixQueue` + réplica del
+  preload del deck libre si AutoMix está activo → `notifyIntegrationDone`.
+- `[MODIFY] src/services/YouTubeService.h/.cpp` — `viewCount` en los
+  resultados (parsea «1,2 M de vistas» / «1.2K views» con multiplicadores
+  mil/millones/mil millones/K/M/B).
+- `[MODIFY] src/ui/LibraryComponent.h/.cpp` — `addTrack` ahora devuelve el
+  `TrackItem` agregado (o el existente en el camino de dedupe).
+- `[MODIFY] CMakeLists.txt` — registra los 4 archivos nuevos.
+
+### Fase 4 — Verificación
+- Compilar `cmake --build build` con 0 errores / 0 warnings; relanzar la app
+  (`pkill -f DiscNativePro || true`, `open build/DiscNativePro_artefacts/Debug/DiscNativePro.app`,
+  `pgrep -fl DiscNativePro`).
+- Aplicar la migración a Supabase (pendiente de credencial del usuario) y
+  probar el circuito punta a punta con un pedido real.
+- Plan de riesgos completo (16 filas): matriz en el plan fuente.
+
+---
+
+## Anexo 12-dic — Diagnóstico del pipeline atascado y visibilidad de pedidos
+
+### Causa raíz hallada (pedidos clavados en «queued»)
+
+- `dj_claim` responde un booleano desnudo (`true`/`false`), pero
+  `juce::JSON::parse()` solo acepta objetos/arrays
+  (`JSONParser::parseObjectOrArray`). En `rpcClaim` el `true` del servidor se
+  parsea como `undefined` → se interpreta como `false` → se loguea «claim
+  rechazado» aunque el claim **sí se conmutó en la base** (fila queda
+  `queued` con `claimed_by` de nuestro token). La app sigue consultando, ya
+  no ve la fila como `idle` y nunca la procesa: huérfana hasta el próximo
+  arranque (`dj_reset_orphans` la libera). Explica Sigues Con Él (17:00),
+  Santa (20:50) y Santa (21:34) sin ningún tercer actor.
+- Efecto colateral: `rpcReport` advertía «sin efecto (0 filas)» para
+  reportes exitosos por el mismo motivo de parseo.
+
+### Fix propuesto
+
+- `[MODIFY] src/services/QrCodeDjService.cpp` — `rpcCall()`: tras un 2xx,
+  normalizar respuestas escalares: `trim == "true"` → `var(true)`,
+  `"false"` → `var(false)`, resto → `juce::JSON::parse`. Corrige `rpcClaim`
+  y el aviso espurio de `rpcReport`.
+- `[MODIFY] src/services/QrCodeDjService.cpp` — `run()`: tras el
+  `dj_reset_orphans` de arranque, adelantar `nextPollAtMs` 4 s para no chocar
+  con el rate-limit de 3 s de `dj_poll` (elimina el «RATE_LIMIT» del primer
+  ciclo, que hoy es ruido de log en cada arranque).
+
+### Feature aprobada por el usuario: historial + notificación con progreso
+
+- `[MODIFY] src/services/QrCodeDjService.h/.cpp` — historial en memoria
+  (deque, máx 20) de pedidos vistos: título, artista, estado, progreso %,
+  error y hora local; se registra en `emit()`; getter thread-safe
+  `getHistory()`. No persiste entre sesiones (YAGNI).
+- `[MODIFY] src/ui/QrCodeDjNotificationComponent.h/.cpp` — mientras
+  `state == downloading` (progreso ≥ 0) la tarjeta **no** se auto-oculta y
+  muestra «Descargando N %»; el contador de auto-ocultado solo corre en
+  estados terminales (added/failed) y en token rechazado.
+- `[MODIFY] src/ui/SettingsModalComponent.h/.cpp` — en la pestaña QRCodeDj,
+  panel «Últimos pedidos»: lista de las últimas entradas del historial con
+  estado legible (En cola / Buscando / Descargando N % / Listo / No
+  disponible), barra de progreso y error en rojo; refresco con timer de 1 s
+  mientras la pestaña está visible.
+
+### Verificación
+
+- `cmake --build build` con 0 errores / 0 warnings; relanzar la app con el
+  protocolo de AGENTS.md y confirmar con `pgrep`.
+- Con el evento activo, el arranque debe resetear «Santa» y completar el
+  circuito completo: log «claim OK» → «procesando» → «buscando» →
+  «descargando» → «resultado final: added»; web en «added»; archivo en
+  Descargas; playlist «Pedidos QRCodeDj»; entrada en AutoMix; tarjeta de
+  notificación «Pedido listo» y panel de historial en Ajustes.
+
+---
+
+# Anexo 13-dic — Plan de release 1.6.0
+
+## Contexto
+
+- `main` y la rama `axel-molina/djay-pro6-sm-plan` comparten HEAD (`52d34ce`, v1.5.3).
+  Todo lo nuevo de 1.6.0 vive en el working tree sin commitear: 43 archivos
+  modificados (+7289 líneas) y 14 archivos nuevos. `cmake --build build`
+  verificado limpio (exit 0, 0 errores, 0 warnings propios).
+- Alcance documentado en `walkthrough.md`: roadmap djay Pro 6 F0–F12
+  (secciones estimadas, hot cues con color, fix de cuantización KeyDetector +
+  tramos de tonalidad, línea vocal, capa Shift MIDI, Phrase Loop/Jump, Magic
+  Cues, cola de pre-triggering + stems programados, estructura de biblioteca,
+  filtro como macro, selector de columnas, traducciones, fila KEY/BEAT GRID en
+  ONDA), correcciones de auditoría (Lote 1 diff F0–F12 + Lote 2
+  preexistentes), integración QRCodeDj (incluye los fixes e2e de esta sesión:
+  parse de escalares PostgREST, retardo anti rate-limit, historial y
+  notificación con %) y fix de arranque del overflow de AudioIODeviceCombiner.
+
+## Cambios propuestos
+
+1. `[MODIFY] CMakeLists.txt` — `project(DiscNativePro VERSION 1.5.3)` → `1.6.0`.
+2. `[MODIFY] docs/manual_usuario.md` — secciones nuevas: hot cues con color,
+   Magic Cues, Phrase Loop/Jump, pre-trigger y stems programados, estructura
+   de biblioteca, filtro como macro de efectos, selector de columnas,
+   secciones estimadas/tonalidad, línea de actividad vocal, capa Shift MIDI,
+   pestaña QRCodeDj en Ajustes (pedidos del público) y fixes visibles.
+3. `[MODIFY] README.md` — features destacables del release.
+4. Commit del árbol completo (43 modificados + 14 nuevos, incluido
+   `walkthrough.md`). Se excluyen los artefactos locales sin commitear
+   (`.commandcode/`, `.gitnexus/`, `build-asan/`, `build-release/`,
+   `implementation_plan.md.local-backup`) que se preservan como untracked.
+5. Merge fast-forward a `main`, tag `v1.6.0`, push de `main` + tag → CI
+   Release Binaries (7 artefactos) y appcast Sparkle firmado.
+6. Web `DiscNativeProWeb` (requiere aprobación aparte, skill release-docs-sync):
+   - Obligatorio: 5 URLs en `src/lib/detectOS.ts` → v1.6.0 y `FALLBACK_TAG`
+     en `src/lib/useReleaseDownloads.ts` → v1.6.0; push a master dispara el
+     deploy a GitHub Pages; verificar marcador de versión en vivo (CDN tarda).
+   - Propuesta de visibilidad (a elegir por el usuario): QRCodeDj como card
+     nueva en FeaturesGrid; mención a Magic Cues / Phrase Loop; resto no mostrar.
+
+## Verificación
+
+- Build local limpio (ya verificado antes de commitear).
+- CI verde en el tag con los 7 artefactos publicados.
+- Web: deploy verde + marcador v1.6.0 en vivo (relectura con delay por caché CDN).
+- App relanzada con el protocolo de AGENTS.md.
+
+## Notas de QA
+
+- QRCodeDj verificado e2e hoy (circuito completo confirmado por el usuario:
+  claim → búsqueda → descarga → added → playlist → AutoMix).
+- Algunos features F0–F12 conservan QA interactivo pendiente del usuario; se
+  publican igualmente por decisión del usuario con esta solicitud.

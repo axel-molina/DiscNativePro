@@ -9,6 +9,8 @@
 #include <functional>
 #include <memory>
 #include <vector>
+#include "TrackSection.h"
+#include "KeyDetector.h"
 
 class StretchAdapter; // PIMPL: signalsmith-stretch (pesado) no contamina los TUs que incluyen esto
 class TwoStemEngine;  // P25: motor 2-stem (declaración adelantada, PIMPL igual)
@@ -133,12 +135,40 @@ public:
     void setScratchVelocity(float revsPerSecond) { scratchVelRevPerSec.store(revsPerSecond); }
     bool isScratching() const { return scratchTouch.load(); }
 
-    // Hot Cues (0 to 3 for 4 hot cues)
+    // Hot Cues (índices 0..numHotCues-1)
+    static constexpr int numHotCues = 8;
+
+    // F1: paleta fija por índice, compartida por los pads y los marcadores de la onda.
+    static juce::Colour hotCueColour(int index)
+    {
+        static constexpr juce::uint32 argb[numHotCues] = {
+            0xffff334b, // rojo
+            0xffff9f1c, // naranja
+            0xfffacc15, // amarillo
+            0xff22c55e, // verde
+            0xff2ec4b6, // cian
+            0xff3b82f6, // azul
+            0xff8b5cf6, // violeta
+            0xffec4899  // magenta
+        };
+        return juce::Colour(argb[static_cast<size_t>(juce::jlimit(0, numHotCues - 1, index))]);
+    }
+
     void setHotCue(int index, double positionSeconds);
     void jumpToHotCue(int index);
     void clearHotCue(int index);
     bool hasHotCue(int index) const;
     double getHotCue(int index) const;
+
+    // F6: Magic Cues. Preset automático sobre la estructura (F0/F3): Intro,
+    // 4 compases antes de la primera voz, Drop, Outro y Outro-8 compases.
+    // Mientras está activo, has/jump/getHotCue usan el preset; guardar o borrar
+    // un cue manual lo desactiva (el usuario toma el control).
+    static constexpr int autoCuesVersion = 1;
+    bool isMagicCuesEnabled() const { return magicOn.load(); }
+    bool hasMagicCues() const { return autoCuesReady.load(); }
+    void setMagicCuesEnabled(bool enabled);
+    void recomputeAutoCues();
 
     // Loop
     void setLoop(double startSeconds, double lengthSeconds, bool enabled);
@@ -146,6 +176,12 @@ public:
     bool isLooping() const { return loopActive.load(); }
     double getLoopStart() const { return loopStartSeconds.load(); }
     double getLoopLength() const { return loopLengthSeconds.load(); }
+
+    // F5: frase = sección detectada (F0). phraseLoop arma un loop sobre la
+    // sección actual (toggle si ya está activo); phraseJump salta al inicio de
+    // la sección anterior (-1) o siguiente (+1).
+    void phraseLoop();
+    void phraseJump(int direction);
 
     // Performance: beat jump, loop roll momentaneo y slip mode.
     // Matematica pura (testeable sin audio): saltos/anclas cuantizadas al grid.
@@ -181,6 +217,60 @@ public:
     const std::vector<float>& getPeaksHigh() const { return peaksHigh; }
     bool hasWaveformData() const { return !peaksLow.empty(); }
 
+    // Los vectores de secciones pertenecen al hilo de mensajes, nunca al callback de audio.
+    const std::vector<TrackSection>& getSections() const { return sections; }
+    bool hasSections() const { return sectionsReady.load(); }
+    juce::uint32 getSectionRevision() const { return sectionRevision; }
+    int sectionIndexAt(double seconds) const { return ::sectionIndexAt(sections, seconds); }
+    const TrackSection* getCurrentSection() const;
+    const TrackSection* getNextSection() const;
+    int getSectionBarsRemaining(double seconds) const;
+
+    // F7: pre-triggering. Cola SPSC de 8 acciones: se encola desde el hilo de
+    // mensajes y solo se ejecuta en el hilo de audio al cruzar `targetSec`
+    // (sin locks ni asignaciones en el callback).
+    struct PendingAction
+    {
+        enum class Type { JumpSection, LoopSection, StopAtBoundary, StemSet };
+        Type type { Type::JumpSection };
+        double targetSec { 0.0 };
+        double endSec { 0.0 };    // LoopSection: fin de la sección
+        int stemIndex { -1 };     // StemSet
+        float stemGain { 0.0f };  // StemSet
+        int order { 0 };          // 1-based, para los badges de la UI
+    };
+    static constexpr int pendingCapacity = 8;
+    bool enqueuePendingAction(PendingAction action);
+    void clearPendingActions();
+    int getPendingCount() const;
+    void setStemGainDeferred(int stemIndex, float gain, double atSec);
+    // F7: relevo entre decks. `boundaryStopFired` es one-shot: lo consume
+    // AudioEngine en el mismo bloque para arrancar el otro deck.
+    std::atomic<bool> stopAtBoundary { false };
+    std::atomic<bool> startAtBoundary { false };
+    std::atomic<bool> boundaryStopFired { false };
+
+    // F2: tonalidad por tramo (modulaciones). El vector pertenece al hilo de
+    // mensajes, igual que el de secciones; el callback de audio no lo toca.
+    const std::vector<KeySectionResult>& getKeySections() const { return keySections; }
+    bool hasKeySections() const { return keySectionsReady.load(); }
+    juce::uint32 getKeySectionRevision() const { return keySectionRevision; }
+    int keySectionIndexAt(double seconds) const;
+    // Clave a mostrar en el deck: la del tramo actual, o la de entrada si la
+    // pista aún no tiene tramos analizados.
+    juce::String getDisplayKey() const;
+    juce::String getDisplayCamelot() const;
+    juce::Colour getDisplayKeyColour() const;
+    // true si el tramo actual difiere de la tonalidad dominante de la pista.
+    bool isKeyModulating() const;
+    juce::String getDominantKey() const;
+
+    // F3: envolvente de actividad vocal (0..1, buckets uniformes) para la onda.
+    // Sale de los stems (4-stem en RAM o caché 2-stem); sin stems no hay línea.
+    static constexpr int vocalActivityPoints = 512;
+    static constexpr int vocalActivityVersion = 1;
+    const std::vector<float>& getVocalActivity() const { return vocalActivity; }
+
     juce::String getTrackTitle() const;
     juce::String getTrackArtist() const;
     juce::String getTrackKey() const;
@@ -189,7 +279,13 @@ public:
     const juce::File& getCurrentFile() const { return currentFile; }
 
 private:
+    // B1: publica «el ratio cambió» y nada más. Puede llamarse desde el hilo MIDI
+    // o el de UI sin el lock del deck, y loadFile() destruye resamplingSource
+    // bajo ese lock: desreferenciar los sources aquí era un UAF.
     void updatePlaybackSpeed();
+    // B1: aplica el ratio de verdad. Solo bajo `lock` (hilo de audio con
+    // try-lock, loadFile, prepareToPlay).
+    void applyPlaybackSpeed();
     void updateRateFactor();
     double beatInterval() const;
 
@@ -237,6 +333,12 @@ private:
 
     void applyPendingSeek(double targetSec);
 
+    // F7: cola SPSC. `pendingHead` la consume solo el hilo de audio.
+    std::array<PendingAction, pendingCapacity> pendingActions {};
+    std::atomic<int> pendingHead { 0 };
+    std::atomic<int> pendingTail { 0 };
+    void drainPendingActions();
+
     std::atomic<float> pitchPercent { 0.0f };
     std::atomic<float> pitchBend { 0.0f };
     std::atomic<float> pitchRange { 10.0f };
@@ -244,6 +346,10 @@ private:
     std::atomic<int> jogMode { 0 };
     std::atomic<bool> keylock { true };
     std::atomic<int> keyShiftSemitones { 0 }; // P20: ±6 semitonos
+    // B1: «hay un ratio pendiente de aplicar». Lo escribe updatePlaybackSpeed()
+    // desde cualquier hilo y lo consume el hilo de audio con exchange() una vez
+    // por bloque, así un bend MIDI no recalcula el resampler en cada mensaje.
+    std::atomic<bool> speedApplyPending { true };
 
     // Scratch state (atómicos UI<>audio; anclas solo hilo de audio)
     std::atomic<bool> scratchTouch { false };
@@ -288,14 +394,38 @@ private:
     bool slipActive { false };           // slip enganchado (hilo de audio)
     juce::int64 prevReadPos { -1 };      // para medir el avance real por bloque
 
-    std::array<std::atomic<double>, 4> hotCues;
-    std::array<std::atomic<bool>, 4> hotCuesActive;
+    std::array<std::atomic<double>, numHotCues> hotCues;
+    std::array<std::atomic<bool>, numHotCues> hotCuesActive;
+    // F6: preset automático y switch Magic (atómico: lo lee el hilo MIDI).
+    std::array<std::atomic<double>, numHotCues> autoCues;
+    std::atomic<bool> autoCuesReady { false };
+    std::atomic<bool> magicOn { true };
 
     // Los peaks solo se escriben en el hilo de mensajes (los pintores son de
     // mensajes); el worker de análisis nunca toca estos vectores.
     std::vector<float> peaksLow;
     std::vector<float> peaksMid;
     std::vector<float> peaksHigh;
+    std::vector<TrackSection> sections;
+    std::atomic<bool> sectionsReady { false };
+    juce::uint32 sectionRevision { 0 };
+    double sectionsBpm { 0.0 };
+
+    // F2: tramos de tonalidad. dominantKeySection es el índice del tramo que más
+    // tiempo cubre; es la referencia contra la que se decide si hay modulación.
+    std::vector<KeySectionResult> keySections;
+    std::atomic<bool> keySectionsReady { false };
+    juce::uint32 keySectionRevision { 0 };
+    int dominantKeySection { -1 };
+
+    // F3: envolvente de voz. Solo se escribe en el hilo de mensajes (los
+    // workers publican vía callAsync) y solo lo leen las ondas; el callback
+    // de audio no la toca.
+    std::vector<float> vocalActivity;
+    std::atomic<bool> vocalActivityReady { false };
+    void publishVocalActivity(std::vector<float>&& activity);
+    // F6: guarda autoCues/magicOn en la caché de la pista actual.
+    void persistAutoCues();
 
     // P5: análisis en segundo plano. El worker usa su propio reader (un
     // AudioFormatReader no es seguro para lectura concurrente) y publica los
@@ -304,6 +434,8 @@ private:
     {
         std::atomic<bool> alive { true };  // el destructor lo pone a false
         std::atomic<int> generation { 0 }; // ++ en cada loadFile: descarta trabajos viejos
+        std::atomic<int> sectionGeneration { 0 }; // también invalida cambios de grid
+        std::atomic<int> keySectionGeneration { 0 }; // F2: descarta análisis de clave obsoletos
     };
 
     std::shared_ptr<AnalysisShared> analysis;
@@ -321,7 +453,8 @@ private:
     // P26: factor de conversión file→device (origFileSampleRate/currentSampleRate).
     // Muestras de archivo que hay que consumir por muestra de dispositivo para
     // reproducir a velocidad real. Atómico: lo escriben loadFile/prepareToPlay
-    // (bajo lock) y lo leen updatePlaybackSpeed y el callback.
+    // (bajo lock) y lo leen applyPlaybackSpeed (también bajo lock, B1) y el
+    // callback.
     std::atomic<double> rateFactor { 1.0 };
 
     void startStemsLoad(const juce::String& dir, int generation);
@@ -368,6 +501,8 @@ private:
     std::atomic<bool> stemsPrecompute4 { false };
 
     void startAnalysis(std::shared_ptr<juce::AudioFormatReader> analysisReader, int generation);
+    void startSectionAnalysis(std::shared_ptr<juce::AudioFormatReader> reader = {});
+    void startKeySectionAnalysis();
     static void computeQuickOverview(juce::AudioFormatReader* reader, size_t numPoints,
                                      std::vector<float>& low, std::vector<float>& mid,
                                      std::vector<float>& high);

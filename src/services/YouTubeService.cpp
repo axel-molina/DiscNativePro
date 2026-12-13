@@ -785,6 +785,45 @@ std::vector<YouTubeSearchResult> YouTubeService::searchPublic(const juce::String
                         res.publishedText = pubRuns[0]["text"].toString();
                 }
 
+                // Reproducciones: texto relativo ("1,2 M de vistas" / "1.2K views").
+                res.viewCount = 0;
+                auto vcText = vr["viewCountText"]["simpleText"].toString();
+                if (vcText.isEmpty())
+                {
+                    auto vcRuns = vr["viewCountText"]["runs"];
+                    if (vcRuns.isArray() && vcRuns.size() > 0)
+                        vcText = vcRuns[0]["text"].toString();
+                }
+                if (vcText.isNotEmpty())
+                {
+                    juce::String digits;
+                    for (int d = 0; d < vcText.length(); ++d)
+                    {
+                        const auto ch = vcText[d];
+                        if (juce::CharacterFunctions::isDigit(ch))
+                            digits += ch;
+                        else if (ch == '.' || ch == ',')
+                            digits += '.';
+                        else
+                            break;
+                    }
+                    const auto rest = vcText.toLowerCase();
+                    double mult = 1.0;
+                    if (rest.contains("mil millones") || rest.contains("millardo")
+                        || rest.contains("millard") || rest.contains("billion"))
+                        mult = 1e9;
+                    else if (rest.contains("millones") || rest.contains("million"))
+                        mult = 1e6;
+                    else if (rest.contains("mil") || rest.contains("thousand"))
+                        mult = 1e3;
+                    else if (rest.contains("k"))
+                        mult = 1e3;
+                    else if (rest.contains("m"))
+                        mult = 1e6;
+                    if (digits.isNotEmpty())
+                        res.viewCount = static_cast<int>(digits.getDoubleValue() * mult);
+                }
+
                 // Thumbnail (always clean 16:9 JPEG)
                 res.thumbnailUrl = "https://i.ytimg.com/vi/" + vidId + "/mqdefault.jpg";
 

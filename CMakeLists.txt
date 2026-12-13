@@ -12,7 +12,7 @@ if(APPLE)
         "Minimum macOS version (floor imposed by vendored ONNX dylibs)" FORCE)
 endif()
 
-project(DiscNativePro VERSION 1.5.3 LANGUAGES C CXX)
+project(DiscNativePro VERSION 1.6.0 LANGUAGES C CXX)
 
 if(APPLE)
     enable_language(OBJCXX)
@@ -58,7 +58,7 @@ if(NOT DEFINED APP_VERSION OR "${APP_VERSION}" STREQUAL "")
         string(REGEX REPLACE "^v" "" APP_VERSION "${GIT_DESCRIBE}")
     else()
         # P70: entre tags (p. ej. v1.4.3-50-g...) o dirty, el describe sigue
-        # reportando el tag anterior. Usar la versión del proyecto (1.5.3)
+        # reportando el tag anterior. Usar la versión del proyecto (1.6.0)
         # para que los builds locales anuncien el release en preparación.
         set(APP_VERSION "${PROJECT_VERSION}")
     endif()
@@ -110,6 +110,9 @@ target_sources(DiscNativePro
         src/audio/DjMixer.cpp
         src/audio/BeatDetector.h
         src/audio/BeatDetector.cpp
+        src/audio/TrackSection.h
+        src/audio/SectionAnalyzer.h
+        src/audio/SectionAnalyzer.cpp
         src/audio/DynamicBeatgrid.h
         src/audio/KeyDetector.h
         src/audio/KeyDetector.cpp
@@ -182,6 +185,8 @@ target_sources(DiscNativePro
         src/services/AsyncFolderScanner.cpp
         src/services/SoundCloudService.h
         src/services/SoundCloudService.cpp
+        src/services/QrCodeDjService.h
+        src/services/QrCodeDjService.cpp
         src/ui/TopBarComponent.h
         src/ui/TopBarComponent.cpp
         src/ui/BpmFormat.h
@@ -201,6 +206,8 @@ target_sources(DiscNativePro
         src/ui/CenterColumnComponent.cpp
         src/ui/ScrollingWaveform.h
         src/ui/ScrollingWaveform.cpp
+        src/ui/SectionPanelComponent.h
+        src/ui/SectionPanelComponent.cpp
         src/ui/DeckComponent.h
         src/ui/DeckComponent.cpp
         src/ui/GridEditorComponent.h
@@ -250,6 +257,10 @@ target_sources(DiscNativePro
         src/ui/LucideIcons.h
         src/ui/LucideIcons.cpp
         src/ui/DjButton.h
+        src/ui/QrCodeDjNotificationComponent.h
+        src/ui/QrCodeDjNotificationComponent.cpp
+        src/ui/QrCodeDjHistoryComponent.h
+        src/ui/QrCodeDjHistoryComponent.cpp
 )
 
 # P37: tipografía unificada embebida en el binario (SIL OFL). Pesos estáticos:

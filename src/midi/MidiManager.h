@@ -4,6 +4,7 @@
 #include <juce_events/juce_events.h>
 #include "../audio/AudioEngine.h"
 #include "MidiMapping.h"
+#include <atomic>
 #include <functional>
 #include <unordered_map>
 
@@ -91,6 +92,15 @@ private:
     double jogScratchVel[2] { 0.0, 0.0 };
     juce::uint32 jogLastTickMs[2] { 0, 0 };
     int lastSyncCc[2] { -1, -1 };
+
+    // F4: capa Shift. Lo escribe el callback MIDI y lo lee el propio callback;
+    // atómico por claridad, aunque hoy solo lo toca un hilo.
+    std::atomic<bool> shiftHeld { false };
+
+    // A1: hay un mensaje de MIDI Learn encolado hacia el hilo de mensajes. El
+    // hilo MIDI lo pone con CAS y el lambda lo limpia al ejecutar, así una ráfaga
+    // del control encola una sola acción en vez de una por mensaje.
+    std::atomic<bool> learnHandoffPending { false };
 
     // P27: follower de LED — envía solo transiciones de estado.
     void updateLeds();

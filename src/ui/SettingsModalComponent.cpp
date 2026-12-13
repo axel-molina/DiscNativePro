@@ -11,6 +11,7 @@
 #include "../services/MixxxPresetCatalog.h"
 #include "../services/MixxxMappingImporter.h"
 #include "../services/VdjMappingImporter.h"
+#include "../services/QrCodeDjService.h"
 #include "../audio/Mp3Exporter.h"
 #include "UiPalette.h"
 
@@ -40,6 +41,32 @@ namespace
         return LanguageManager::trUtf8("Modelos faltantes: ", "Missing models: ") + missing
             + LanguageManager::trUtf8(". Los instaladores oficiales incluyen ambos; usá los botones de abajo para recuperarlos.",
                                       ". Official installers include both; use the buttons below to recover them.");
+    }
+
+    // F6: default global de Magic Cues en settings.json (merge con el resto).
+    bool readMagicCuesDefault()
+    {
+        auto file = AudioEngine::getSettingsFile();
+        if (!file.existsAsFile())
+            return true;
+        auto json = juce::JSON::parse(file);
+        if (!json.isObject() || !json.hasProperty("magicCuesDefault"))
+            return true;
+        return json["magicCuesDefault"];
+    }
+
+    void writeMagicCuesDefault(bool enabled)
+    {
+        auto file = AudioEngine::getSettingsFile();
+        auto json = file.existsAsFile() ? juce::JSON::parse(file) : juce::var();
+        auto* obj = json.isObject() ? json.getDynamicObject() : nullptr;
+        if (obj == nullptr)
+        {
+            obj = new juce::DynamicObject();
+            json = juce::var(obj);
+        }
+        obj->setProperty("magicCuesDefault", enabled);
+        file.replaceWithText(juce::JSON::toString(json, true));
     }
 
     // P29: reporte de importación de mappings (Mixxx / VDJ) en un diálogo.
@@ -72,9 +99,10 @@ namespace
                                                             "Without equivalent (not imported):") + "\n";
                 const int shown = juce::jmin(8, unknown.size());
                 for (int i = 0; i < shown; ++i)
-                    msg += "  • " + unknown[i] + "\n";
+                    msg += "  " + juce::String::fromUTF8("\u2022") + " " + unknown[i] + "\n";
                 if (unknown.size() > shown)
-                    msg += "  … +" + juce::String(unknown.size() - shown) + "\n";
+                    msg += "  " + juce::String::fromUTF8("\u2026") + " +"
+                         + juce::String(unknown.size() - shown) + "\n";
             }
         }
 
@@ -230,6 +258,7 @@ SettingsModalComponent::SettingsModalComponent(AudioEngine& engine, MidiManager&
     setupTabBtn(tabDesignBtn, LucideIcons::IconType::Sliders, "Diseño", 8);
     setupTabBtn(tabVersionBtn, LucideIcons::IconType::Tag, "Versión", 9);
     setupTabBtn(tabTransmitBtn, LucideIcons::IconType::Radio, "Transmitir", 10);
+    setupTabBtn(tabQrCodeDjBtn, LucideIcons::IconType::Download, "QRCodeDj", 11);
 
     // 3. Setup Tab Contents
     bodyViewport.setViewedComponent(&bodyContent, false);
@@ -246,6 +275,7 @@ SettingsModalComponent::SettingsModalComponent(AudioEngine& engine, MidiManager&
     setupDonateTab();
     setupDesignTab();
     setupVersionTab();
+    setupQrCodeDjTab();
 
     // P42: cabecera de busqueda de configuraciones
     addAndMakeVisible(settingsSearchBox);
@@ -425,6 +455,16 @@ void SettingsModalComponent::setupGeneralTab()
     autoCueToggle.setToggleState(true, juce::dontSendNotification);
     autoCueToggle.setColour(juce::ToggleButton::textColourId, juce::Colours::white.withAlpha(0.85f));
     bodyContent.addChildComponent(autoCueToggle);
+
+    magicCuesDefaultToggle.setButtonText(juce::String::fromUTF8("Magic Cues: preset automático en los hot cues al cargar (MAGIC)"));
+    magicCuesDefaultToggle.setTooltip(LanguageManager::trUtf8("Activa el preset de cues automáticos por defecto en cada pista",
+                                                             "Enables the automatic cue preset by default on each track"));
+    magicCuesDefaultToggle.setToggleState(readMagicCuesDefault(), juce::dontSendNotification);
+    magicCuesDefaultToggle.setColour(juce::ToggleButton::textColourId, juce::Colours::white.withAlpha(0.85f));
+    magicCuesDefaultToggle.onClick = [this]() {
+        writeMagicCuesDefault(magicCuesDefaultToggle.getToggleState());
+    };
+    bodyContent.addChildComponent(magicCuesDefaultToggle);
 
     ytAutoplayToggle.setToggleState(YouTubeService::isVideoAutoplayEnabled(), juce::dontSendNotification);
     ytAutoplayToggle.setColour(juce::ToggleButton::textColourId, juce::Colours::white.withAlpha(0.85f));
@@ -877,6 +917,8 @@ void SettingsModalComponent::refreshLanguage()
     pitchRangeCombo.setSelectedId(curPitch > 0 ? curPitch : 1, juce::dontSendNotification);
 
     autoCueToggle.setButtonText(LanguageManager::trUtf8("Auto-CUE: Posicionar cabezal en el primer beat al cargar pista", "Auto-CUE: Position playhead at first beat on track load"));
+    magicCuesDefaultToggle.setButtonText(LanguageManager::trUtf8("Magic Cues: preset automático en los hot cues al cargar (MAGIC)",
+                                                                 "Magic Cues: automatic hot cue preset on track load (MAGIC)"));
     ytAutoplayToggle.setButtonText(LanguageManager::trUtf8("Autoplay YouTube: Reproducir automáticamente el video al cargarlo en bandeja",
                                                             "YouTube autoplay: Start playing the video automatically when loaded on a deck"));
     ytAutoplayToggle.setTooltip(LanguageManager::trUtf8("El video arranca al cargarlo en la bandeja", "Video starts playing when loaded to a deck"));
@@ -1960,10 +2002,265 @@ void SettingsModalComponent::refreshBroadcastStatus()
     }
 }
 
+void SettingsModalComponent::setupQrCodeDjTab()
+{
+    auto styleEditor = [](juce::TextEditor& ed) {
+        ed.setFont(juce::FontOptions(UiType::body));
+        ed.setColour(juce::TextEditor::backgroundColourId, juce::Colour::fromRGB(17, 19, 26));
+        ed.setColour(juce::TextEditor::textColourId, juce::Colours::white);
+        ed.setColour(juce::TextEditor::outlineColourId, juce::Colour::fromRGB(38, 43, 58));
+    };
+    auto styleLabel = [](juce::Label& lb) {
+        lb.setFont(juce::FontOptions(UiType::body, juce::Font::plain));
+        lb.setColour(juce::Label::textColourId, juce::Colour::fromRGB(180, 185, 200));
+        lb.setJustificationType(juce::Justification::centredLeft);
+    };
+    auto styleButton = [](DjButton& btn, const juce::Colour& bg, const juce::Colour& fg) {
+        btn.setFontSize(UiType::caption);
+        btn.setCornerRadius(3.0f);
+        btn.setCustomColours(bg, fg, fg, juce::Colour::fromRGB(45, 50, 65));
+    };
+
+    auto& svc = QrCodeDjService::getInstance();
+
+    qrTitleLabel.setText(juce::String::fromUTF8("QRCodeDj — Pedidos del público"), juce::dontSendNotification);
+    qrTitleLabel.setFont(juce::FontOptions(UiType::heading, juce::Font::bold));
+    qrTitleLabel.setColour(juce::Label::textColourId, UiPalette::accentBright);
+    bodyContent.addChildComponent(qrTitleLabel);
+
+    qrDescLabel.setText(juce::String::fromUTF8(
+        "Conecta tu cuenta QRCodeDj: los pedidos que apruebes se buscan y descargan "
+        "solos, entran en la biblioteca y en la playlist «Pedidos QRCodeDj»."),
+        juce::dontSendNotification);
+    qrDescLabel.setFont(juce::FontOptions(UiType::caption));
+    qrDescLabel.setColour(juce::Label::textColourId, juce::Colour::fromRGB(160, 165, 180));
+    bodyContent.addChildComponent(qrDescLabel);
+
+    qrEnabledToggle.setButtonText(LanguageManager::trUtf8("Recibir pedidos del público",
+                                                          "Receive requests from the crowd"));
+    qrEnabledToggle.setColour(juce::ToggleButton::textColourId, juce::Colour::fromRGB(220, 225, 235));
+    qrEnabledToggle.setToggleState(svc.isEnabled(), juce::dontSendNotification);
+    qrEnabledToggle.onClick = [this]() {
+        QrCodeDjService::getInstance().setEnabled(qrEnabledToggle.getToggleState());
+        refreshQrCodeDjStatus();
+    };
+    bodyContent.addChildComponent(qrEnabledToggle);
+
+    qrStatusBadge.setFont(juce::FontOptions(UiType::body, juce::Font::bold));
+    bodyContent.addChildComponent(qrStatusBadge);
+
+    styleLabel(qrTokenLabel);
+    qrTokenLabel.setText(LanguageManager::trUtf8("Token de conexión (se genera en el panel QRCodeDj):",
+                                                 "Connection token (generated in the QRCodeDj panel):"),
+                         juce::dontSendNotification);
+    bodyContent.addChildComponent(qrTokenLabel);
+
+    styleEditor(qrTokenEditor);
+    qrTokenEditor.setPasswordCharacter((juce::juce_wchar)'*');
+    qrTokenEditor.setTextToShowWhenEmpty(
+        svc.hasToken()
+            ? LanguageManager::trUtf8("Ya hay un token guardado (escribí uno nuevo para reemplazarlo)",
+                                      "A token is already saved (type a new one to replace it)")
+            : LanguageManager::trUtf8("dnp_…", "dnp_…"),
+        juce::Colour::fromRGB(100, 108, 125));
+    bodyContent.addChildComponent(qrTokenEditor);
+
+    qrSaveTokenBtn.setText(LanguageManager::trUtf8("Guardar token", "Save token"));
+    styleButton(qrSaveTokenBtn, juce::Colour::fromRGB(32, 35, 48), UiPalette::accentBright);
+    qrSaveTokenBtn.onClick = [this]() {
+        const auto t = qrTokenEditor.getText().trim();
+        if (t.isEmpty())
+        {
+            qrTestStatusLabel.setText(LanguageManager::trUtf8("Escribí el token primero.",
+                                                              "Type the token first."),
+                                      juce::dontSendNotification);
+            qrTestStatusLabel.setColour(juce::Label::textColourId, juce::Colour::fromRGB(251, 191, 36));
+            return;
+        }
+        if (!QrCodeDjService::getInstance().setToken(t))
+        {
+            qrTestStatusLabel.setText(LanguageManager::trUtf8("No se pudo guardar (almacén seguro no disponible).",
+                                                              "Could not save (secure store unavailable)."),
+                                      juce::dontSendNotification);
+            qrTestStatusLabel.setColour(juce::Label::textColourId, juce::Colour::fromRGB(248, 113, 113));
+            return;
+        }
+        qrTokenEditor.setText({}, juce::dontSendNotification);
+        qrTestStatusLabel.setText(LanguageManager::trUtf8("Token guardado.",
+                                                          "Token saved."),
+                                  juce::dontSendNotification);
+        qrTestStatusLabel.setColour(juce::Label::textColourId, juce::Colour::fromRGB(74, 222, 128));
+        refreshQrCodeDjStatus();
+    };
+    bodyContent.addChildComponent(qrSaveTokenBtn);
+
+    qrClearTokenBtn.setText(LanguageManager::trUtf8("Quitar", "Remove"));
+    styleButton(qrClearTokenBtn, juce::Colour::fromRGB(32, 35, 48), juce::Colour::fromRGB(220, 225, 235));
+    qrClearTokenBtn.onClick = [this]() {
+        QrCodeDjService::getInstance().clearToken();
+        qrTokenEditor.setText({}, juce::dontSendNotification);
+        qrTestStatusLabel.setText({}, juce::dontSendNotification);
+        refreshQrCodeDjStatus();
+    };
+    bodyContent.addChildComponent(qrClearTokenBtn);
+
+    qrTestBtn.setText(LanguageManager::trUtf8("Probar conexión", "Test connection"));
+    styleButton(qrTestBtn, juce::Colour::fromRGB(32, 35, 48), UiPalette::accentBright);
+    qrTestBtn.onClick = [this]() {
+        qrTestStatusLabel.setText(LanguageManager::trUtf8("Probando…", "Testing…"),
+                                  juce::dontSendNotification);
+        qrTestStatusLabel.setColour(juce::Label::textColourId, juce::Colour::fromRGB(140, 145, 160));
+        juce::Component::SafePointer<SettingsModalComponent> safeThis(this);
+        QrCodeDjService::getInstance().testConnection(
+            [safeThis](bool ok, juce::String message) {
+                if (safeThis == nullptr)
+                    return;
+                safeThis->qrTestStatusLabel.setText(message, juce::dontSendNotification);
+                safeThis->qrTestStatusLabel.setColour(
+                    juce::Label::textColourId,
+                    ok ? juce::Colour::fromRGB(74, 222, 128) : juce::Colour::fromRGB(248, 113, 113));
+                safeThis->refreshQrCodeDjStatus();
+            });
+    };
+    bodyContent.addChildComponent(qrTestBtn);
+
+    qrTestStatusLabel.setFont(juce::FontOptions(UiType::caption));
+    bodyContent.addChildComponent(qrTestStatusLabel);
+
+    styleLabel(qrIntervalLabel);
+    qrIntervalLabel.setText(LanguageManager::trUtf8("Frecuencia de consulta:",
+                                                    "Polling interval:"),
+                            juce::dontSendNotification);
+    bodyContent.addChildComponent(qrIntervalLabel);
+    const int intervals[7] = { 10, 12, 15, 20, 30, 60, 120 };
+    for (int i = 0; i < 7; ++i)
+        qrIntervalCombo.addItem(juce::String(intervals[i]) + " s", i + 1);
+    {
+        int current = svc.getIntervalSeconds();
+        int sel = 2;
+        for (int i = 0; i < 7; ++i)
+            if (intervals[i] == current)
+            {
+                sel = i + 1;
+                break;
+            }
+        qrIntervalCombo.setSelectedId(sel, juce::dontSendNotification);
+    }
+    qrIntervalCombo.onChange = [this, intervals]() {
+        const int idx = qrIntervalCombo.getSelectedId();
+        if (idx >= 1 && idx <= 7)
+            QrCodeDjService::getInstance().setIntervalSeconds(intervals[idx - 1]);
+    };
+    bodyContent.addChildComponent(qrIntervalCombo);
+
+    styleLabel(qrCooldownLabel);
+    qrCooldownLabel.setText(LanguageManager::trUtf8("Pausa entre pedidos:",
+                                                    "Cooldown between requests:"),
+                            juce::dontSendNotification);
+    bodyContent.addChildComponent(qrCooldownLabel);
+    const int cooldowns[4] = { 10, 20, 30, 60 };
+    for (int i = 0; i < 4; ++i)
+        qrCooldownCombo.addItem(juce::String(cooldowns[i]) + " s", i + 1);
+    {
+        int current = svc.getCooldownSeconds();
+        int sel = 2;
+        for (int i = 0; i < 4; ++i)
+            if (cooldowns[i] == current)
+            {
+                sel = i + 1;
+                break;
+            }
+        qrCooldownCombo.setSelectedId(sel, juce::dontSendNotification);
+    }
+    qrCooldownCombo.onChange = [this, cooldowns]() {
+        const int idx = qrCooldownCombo.getSelectedId();
+        if (idx >= 1 && idx <= 4)
+            QrCodeDjService::getInstance().setCooldownSeconds(cooldowns[idx - 1]);
+    };
+    bodyContent.addChildComponent(qrCooldownCombo);
+
+    styleLabel(qrUrlLabel);
+    qrUrlLabel.setText(LanguageManager::trUtf8("Servidor (Supabase):", "Server (Supabase):"),
+                       juce::dontSendNotification);
+    bodyContent.addChildComponent(qrUrlLabel);
+    styleEditor(qrUrlEditor);
+    qrUrlEditor.setText(svc.getSupabaseUrl(), juce::dontSendNotification);
+    qrUrlEditor.onFocusLost = [this]() {
+        QrCodeDjService::getInstance().setSupabaseUrl(qrUrlEditor.getText());
+    };
+    bodyContent.addChildComponent(qrUrlEditor);
+
+    qrInfoCard.setText(juce::String::fromUTF8(
+        "Cómo funciona: el público pide canciones desde la página QR del evento y vos las "
+        "aprobás en el panel QRCodeDj. Esta app las busca en YouTube, las descarga y las suma "
+        "a la playlist «Pedidos QRCodeDj». Si AutoMix está en marcha, entran solas en la cola. "
+        "Los pedidos que ya no existen se reportan como no disponibles."),
+        juce::dontSendNotification);
+    qrInfoCard.setFont(juce::FontOptions(UiType::caption));
+    qrInfoCard.setColour(juce::Label::textColourId, juce::Colour::fromRGB(140, 148, 166));
+    qrInfoCard.setJustificationType(juce::Justification::topLeft);
+    bodyContent.addChildComponent(qrInfoCard);
+
+    qrHistoryTitle.setText(LanguageManager::trUtf8("Últimos pedidos", "Recent requests"),
+                           juce::dontSendNotification);
+    qrHistoryTitle.setFont(juce::FontOptions(UiType::body, juce::Font::bold));
+    qrHistoryTitle.setColour(juce::Label::textColourId, juce::Colour::fromRGB(220, 225, 235));
+    bodyContent.addChildComponent(qrHistoryTitle);
+
+    bodyContent.addChildComponent(qrHistoryPanel);
+
+    refreshQrCodeDjStatus();
+}
+
+void SettingsModalComponent::refreshQrCodeDjStatus()
+{
+    auto& svc = QrCodeDjService::getInstance();
+    const int state = svc.getState();
+
+    juce::String text;
+    juce::Colour colour;
+    switch (state)
+    {
+        case 0:
+            text = LanguageManager::trUtf8("Desactivado — no se consultan pedidos",
+                                           "Disabled — requests are not polled");
+            colour = juce::Colour::fromRGB(148, 163, 184);
+            break;
+        case 1:
+            text = LanguageManager::trUtf8("Falta el token de conexión",
+                                           "Connection token missing");
+            colour = juce::Colour::fromRGB(251, 191, 36);
+            break;
+        case 2:
+            text = LanguageManager::trUtf8("Conectando…", "Connecting…");
+            colour = UiPalette::accentBright;
+            break;
+        case 3:
+            text = LanguageManager::trUtf8("Conectado — pedidos activos",
+                                           "Connected — requests active");
+            colour = juce::Colour::fromRGB(74, 222, 128);
+            break;
+        default:
+            text = LanguageManager::trUtf8("Token rechazado (revocado o inválido)",
+                                           "Token rejected (revoked or invalid)");
+            colour = juce::Colour::fromRGB(248, 113, 113);
+            break;
+    }
+    if (svc.isBusy())
+        text += " · " + LanguageManager::trUtf8("procesando pedido…", "processing request…");
+    qrStatusBadge.setText(text, juce::dontSendNotification);
+    qrStatusBadge.setColour(juce::Label::textColourId, colour);
+}
+
 void SettingsModalComponent::timerCallback()
 {
     if (activeTab == 10)
         refreshBroadcastStatus();
+    if (activeTab == 11)
+    {
+        refreshQrCodeDjStatus();
+        qrHistoryPanel.refresh();
+    }
 
     // P42: debounce del buscador (1 tick @ 2 Hz ≈ 500 ms tras la ultima tecla)
     if (searchDebounceTicks > 0 && --searchDebounceTicks == 0)
@@ -1998,6 +2295,7 @@ void SettingsModalComponent::setupSearchIndex()
     add(0, "Modo del jog wheel", "Jog wheel mode", &jogModeCombo);
     add(0, "Rango de pitch por defecto", "Default pitch range", &pitchRangeCombo);
     add(0, "Auto-CUE (primer beat al cargar)", "Auto-CUE (first beat on load)", &autoCueToggle);
+    add(0, "Magic Cues (preset al cargar)", "Magic Cues (preset on load)", &magicCuesDefaultToggle);
     add(0, "Autoplay de YouTube", "YouTube autoplay", &ytAutoplayToggle);
     add(0, "Tasa de refresco de formas de onda", "Waveform refresh rate", &waveformFpsCombo);
     add(0, "Carpeta de grabaciones de sesión", "Session recordings folder", &recFolderEditor);
@@ -2065,6 +2363,14 @@ void SettingsModalComponent::setupSearchIndex()
     add(10, "Bitrate de exportación a MP3", "MP3 export bitrate", &podcastBitrateCombo);
     add(10, "Exportar a MP3", "Export to MP3", &podcastExportBtn);
 
+    // Tab 11: QRCodeDj
+    add(11, "Recibir pedidos del público", "Receive requests from the crowd", &qrEnabledToggle);
+    add(11, "Token de conexión QRCodeDj", "QRCodeDj connection token", &qrTokenEditor);
+    add(11, "Guardar token QRCodeDj", "Save QRCodeDj token", &qrSaveTokenBtn);
+    add(11, "Probar conexión QRCodeDj", "Test QRCodeDj connection", &qrTestBtn);
+    add(11, "Frecuencia de consulta de pedidos", "Request polling interval", &qrIntervalCombo);
+    add(11, "Pausa entre pedidos QRCodeDj", "QRCodeDj request cooldown", &qrCooldownCombo);
+
     // Tab 6: IA Match
     add(6, "Recomendaciones con IA", "AI recommendations", &aiEnabledToggle);
     add(6, "Proveedor de IA", "AI provider", &aiProviderCombo);
@@ -2099,10 +2405,12 @@ void SettingsModalComponent::performSearch()
         return;
     }
 
-    static const char* tabNamesEs[11] = { "General", "Dispositivos", "Sonido", "MIDI", "Shortcuts",
-                                          "Streaming", "IA Match", "Donar", "Diseño", "Versión", "Transmitir" };
-    static const char* tabNamesEn[11] = { "General", "Devices", "Sound", "MIDI", "Shortcuts",
-                                          "Streaming", "AI Match", "Donate", "Design", "Version", "Broadcast" };
+    static const char* tabNamesEs[12] = { "General", "Dispositivos", "Sonido", "MIDI", "Shortcuts",
+                                          "Streaming", "IA Match", "Donar", "Diseño", "Versión",
+                                          "Transmitir", "QRCodeDj" };
+    static const char* tabNamesEn[12] = { "General", "Devices", "Sound", "MIDI", "Shortcuts",
+                                          "Streaming", "AI Match", "Donate", "Design", "Version",
+                                          "Broadcast", "QRCodeDj" };
     const bool es = LanguageManager::getInstance().isSpanish();
 
     matchedIndices.clear();
@@ -2873,6 +3181,7 @@ void SettingsModalComponent::updateTabVisibility()
     pitchRangeLabel.setVisible(isGeneral);
     pitchRangeCombo.setVisible(isGeneral);
     autoCueToggle.setVisible(isGeneral);
+    magicCuesDefaultToggle.setVisible(isGeneral);
     ytAutoplayToggle.setVisible(isGeneral);
     generalSectionDisplay.setVisible(isGeneral);
     waveformFpsLabel.setVisible(isGeneral);
@@ -3016,6 +3325,31 @@ void SettingsModalComponent::updateTabVisibility()
         updateTransmitDestinationUI();
     }
 
+    // QRCodeDj components (Tab 11)
+    bool isQr = (activeTab == 11);
+    qrTitleLabel.setVisible(isQr);
+    qrDescLabel.setVisible(isQr);
+    qrEnabledToggle.setVisible(isQr);
+    qrStatusBadge.setVisible(isQr);
+    qrTokenLabel.setVisible(isQr);
+    qrTokenEditor.setVisible(isQr);
+    qrSaveTokenBtn.setVisible(isQr);
+    qrClearTokenBtn.setVisible(isQr);
+    qrTestStatusLabel.setVisible(isQr);
+    qrTestBtn.setVisible(isQr);
+    qrIntervalLabel.setVisible(isQr);
+    qrIntervalCombo.setVisible(isQr);
+    qrCooldownLabel.setVisible(isQr);
+    qrCooldownCombo.setVisible(isQr);
+    qrUrlLabel.setVisible(isQr);
+    qrUrlEditor.setVisible(isQr);
+    qrInfoCard.setVisible(isQr);
+    qrHistoryTitle.setVisible(isQr);
+    qrHistoryPanel.setVisible(isQr);
+
+    if (isQr)
+        refreshQrCodeDjStatus();
+
     if (isStreaming)
     {
         bool hasKey = apiKeyEditor.getText().trim().isNotEmpty();
@@ -3147,6 +3481,7 @@ void SettingsModalComponent::updateTabVisibility()
     updateBtnStyle(tabDesignBtn, activeTab == 8);
     updateBtnStyle(tabVersionBtn, activeTab == 9);
     updateBtnStyle(tabTransmitBtn, activeTab == 10);
+    updateBtnStyle(tabQrCodeDjBtn, activeTab == 11);
 }
 
 void SettingsModalComponent::applySettings()
@@ -3381,7 +3716,7 @@ void SettingsModalComponent::resized()
     sidebarRect = sidebarRect.removeFromLeft(sidebarW); // el sidebar ES la franja izquierda
     sideViewport.setBounds(sidebarRect);
 
-    const int tabsContentH = 4 + 11 * tabBtnH + 10 * tabGap + 4;
+    const int tabsContentH = 4 + 12 * tabBtnH + 11 * tabGap + 4;
     sideContent.setBounds(0, 0, sidebarW, juce::jmax(tabsContentH, sidebarRect.getHeight()));
 
     const int tabBtnX = (sidebarW - tabBtnW) / 2;
@@ -3396,6 +3731,7 @@ void SettingsModalComponent::resized()
     tabDesignBtn.setBounds(tabBtnX, 4 + (tabBtnH + tabGap) * 8, tabBtnW, tabBtnH);
     tabVersionBtn.setBounds(tabBtnX, 4 + (tabBtnH + tabGap) * 9, tabBtnW, tabBtnH);
     tabTransmitBtn.setBounds(tabBtnX, 4 + (tabBtnH + tabGap) * 10, tabBtnW, tabBtnH);
+    tabQrCodeDjBtn.setBounds(tabBtnX, 4 + (tabBtnH + tabGap) * 11, tabBtnW, tabBtnH);
 
     // 2. Tab Body Area (derecha del sidebar) con scroll (el contenido vive en bodyContent)
     auto bodyRect = getLocalBounds();
@@ -3448,6 +3784,9 @@ void SettingsModalComponent::resized()
         gArea.removeFromTop(4);
 
         autoCueToggle.setBounds(gArea.removeFromTop(22));
+        gArea.removeFromTop(4);
+
+        magicCuesDefaultToggle.setBounds(gArea.removeFromTop(22));
         gArea.removeFromTop(4);
 
         ytAutoplayToggle.setBounds(gArea.removeFromTop(22));
@@ -3933,6 +4272,60 @@ void SettingsModalComponent::resized()
         downloadProgressBar.setBounds(vArea.removeFromTop(8));
         vArea.removeFromTop(4);
         downloadStatusLabel.setBounds(vArea.removeFromTop(20));
+    }
+
+    // --- Tab 11: QRCodeDj Layout (Unconditionally set bounds) ---
+    {
+        auto qArea = body;
+        qrTitleLabel.setBounds(qArea.removeFromTop(22));
+        qArea.removeFromTop(4);
+        qrDescLabel.setBounds(qArea.removeFromTop(50));
+        qArea.removeFromTop(8);
+
+        qrEnabledToggle.setBounds(qArea.removeFromTop(24));
+        qArea.removeFromTop(4);
+        qrStatusBadge.setBounds(qArea.removeFromTop(20));
+        qArea.removeFromTop(12);
+
+        qrTokenLabel.setBounds(qArea.removeFromTop(20));
+        qArea.removeFromTop(4);
+
+        auto tokenRow = qArea.removeFromTop(28);
+        qrClearTokenBtn.setBounds(tokenRow.removeFromRight(80));
+        tokenRow.removeFromRight(8);
+        qrSaveTokenBtn.setBounds(tokenRow.removeFromRight(120));
+        tokenRow.removeFromRight(8);
+        qrTokenEditor.setBounds(tokenRow);
+        qArea.removeFromTop(6);
+
+        auto testRow = qArea.removeFromTop(28);
+        qrTestBtn.setBounds(testRow.removeFromLeft(140));
+        testRow.removeFromLeft(8);
+        qrTestStatusLabel.setBounds(testRow);
+        qArea.removeFromTop(12);
+
+        auto intervalRow = qArea.removeFromTop(26);
+        qrIntervalLabel.setBounds(intervalRow.removeFromLeft(170));
+        qrIntervalCombo.setBounds(intervalRow.removeFromLeft(110));
+        qArea.removeFromTop(8);
+
+        auto cooldownRow = qArea.removeFromTop(26);
+        qrCooldownLabel.setBounds(cooldownRow.removeFromLeft(170));
+        qrCooldownCombo.setBounds(cooldownRow.removeFromLeft(110));
+        qArea.removeFromTop(8);
+
+        auto urlRow = qArea.removeFromTop(26);
+        qrUrlLabel.setBounds(urlRow.removeFromLeft(170));
+        qrUrlEditor.setBounds(urlRow);
+        qArea.removeFromTop(12);
+
+        // 6 líneas de texto a 11.5 px necesitan ~90 px; con 64 px la última se recortaba.
+        qrInfoCard.setBounds(qArea.removeFromTop(96));
+        qArea.removeFromTop(16);
+
+        qrHistoryTitle.setBounds(qArea.removeFromTop(20));
+        qArea.removeFromTop(6);
+        qrHistoryPanel.setBounds(qArea.removeFromTop(150));
     }
 
     }; // layoutTabs

@@ -11,13 +11,14 @@
   - Jog wheels interactivos con simulación de vinilo, scratch y pitch bend.
   - Detección precisa de BPM y beat grid en tiempo real.
   - Hot Cues, loops automáticos cuantizados y sincronización inteligente (Sync).
+  - Desde **v1.6.0**: **8 hot cues con color por pista**, **Magic Cues** (preset automático de cues desde la estructura de la pista), **Phrase Loop/Jump** («SEC» / «JMP») sobre **secciones estimadas** (intro, verso, drop, outro…), badge KEY con la tonalidad del tramo («Δ» cuando difiere de la clave dominante) y cola de **acciones programadas**: Cmd/Ctrl+clic en una sección para saltar, Shift+clic en un stem para cambiarlo en el borde de sección y Shift+clic en PLAY para el relevo entre decks.
   - Región de loop marcada en la onda central y el overview; pitch bend momentáneo (+/−) mientras se mantiene apretado; rango de pitch por defecto ±10 %.
-  - **Modo Ondas** (waves de precisión): dos formas de onda panorámicas conmutables desde la barra superior, con beat grid real por pista y numeración `compás.beat`, zoom compartido con la rueda, arrastre relativo que no salta la aguja y medidor de fase entre bandejas.
+  - **Modo Ondas** (waves de precisión): dos formas de onda panorámicas conmutables desde la barra superior, con beat grid real por pista y numeración `compás.beat`, zoom compartido con la rueda, arrastre relativo que no salta la aguja y medidor de fase entre bandejas. Desde **v1.6.0** la franja del deck es más alta para que la fila **KEY / BEAT GRID** quede siempre legible.
   - **Sampler de 8 pads** con loop por pad **sincronizado al beat grid de su bandeja** (pads 1–4 → Deck 1, 5–8 → Deck 2) y repetición elegible cada 1/2, 1, 2 o 4 beats.
 
 - **Motor de Audio de Grado Profesional**:
   - Ecualizador de 3 bandas (High, Mid, Low) con respuesta suave y curvas Kill.
-  - Filtros dedicados bipolar (Low-Pass / High-Pass) por canal.
+  - Filtros dedicados bipolar (Low-Pass / High-Pass) por canal; desde **v1.6.0** el filtro puede enlazarse como **macro de efectos** en cada slot FX (botón «FILT» con profundidad).
   - Faders de volumen de canal y crossfader central con curvas configurables (Smooth / Scratch).
   - Monitoreo independiente de auriculares (*Cue/Phones*) con balance Master/Cue.
   - Grabación en vivo sin pérdidas (*Lossless Audio Recorder*).
@@ -36,12 +37,16 @@
   - **Modo video híbrido**: la imagen del navegador va muda y el audio entra por la bandeja, así que CUE, preescucha, faders, hotcues y loops siguen funcionando sobre el video; la imagen se re-sincroniza sola si se desfasa. Desde **v1.5.1** el traspaso video→mixer es de **una sola fuente**: el video se silencia antes de que suene la bandeja, sin audio duplicado ni eco al terminar la descarga.
   - Flujo **sin mouse**: al entrar a YouTube el buscador toma el foco y la perilla de la controladora busca, recorre los resultados y carga en la bandeja elegida.
 
+- **Pedidos del público (QRCodeDj)**:
+  - Desde **v1.6.0**, los invitados del evento piden canciones desde la web de QRCodeDj y la app las procesa sola: reclama el pedido, busca en YouTube, descarga el audio y lo deja en **Biblioteca → Descargas**, en la playlist **"Pedidos QRCodeDj"** y en la **cola de Automix**.
+  - Notificación flotante con **"Descargando N %"** y panel **"Últimos pedidos"** con historial de la sesión; cada estado se reporta de vuelta a la web. Se configura en **Ajustes → QRCodeDj** con el token del evento (guardado en el llavero del sistema).
+
 - **Biblioteca y Gestión de Archivos**:
   - Árbol jerárquico de carpetas con navegación de subdirectorios del sistema de archivos.
   - Soporte de metadatos, duración, BPM y tonalidad musical en notación Camelot.
   - Desde **v1.5.2**, al terminar el análisis de una bandeja, el BPM base se actualiza también en la biblioteca y en la cola Automix, sin guardar los cambios de pitch como BPM original.
   - Editor de BPM / beat grid por clic derecho, con audición por preview sin necesidad de cargar la pista a una bandeja.
-  - Ordenamiento por cualquier columna (texto natural, BPM/duración numéricos, KEY en Camelot) y **valoración por estrellas** (0–5) guardada por archivo.
+  - Ordenamiento por cualquier columna (texto natural, BPM/duración numéricos, KEY en Camelot) y **valoración por estrellas** (0–5) guardada por archivo. Desde **v1.6.0**, columna **ESTRUCTURA** (firma de secciones con icono de color, análisis en segundo plano) y selector **«COLUMNAS»** para mostrar u ocultar columnas.
   - **Biblioteca USB**: árbol jerárquico de discos y carpetas, sidebar arrastrable y persistido, orden por columnas y navegación/carga completa desde la controladora.
   - **Automix**: cola reordenable por arrastre con mezcla automática y **AutoMix IA**; panel redimensionable y ocultable, disponible también en la vista USB.
   - Menú contextual para **eliminar archivos del disco** y borrado de la caché temporal de YouTube (tope de 500 MB, se limpia al cerrar).
@@ -53,6 +58,7 @@
   - Detección de conflictos de mapeo con contador ⚠ y diálogo Reemplazar / Cancelar al aprender.
   - Importación de presets de la comunidad Mixxx y mappings de VirtualDJ.
   - Acciones para el sampler (alternar panel y 8 pads), navegación de biblioteca (local, YouTube y USB) y categoría **Stems** con los 10 ON/OFF aprendibles.
+  - **Capa Shift genérica** (v1.6.0): cada acción vive en la capa normal o en la Shift (prefijo «⇧ »); los hot cues 5–8 vienen de fábrica en Shift y MIDI Learn distingue si SHIFT está apretado.
   - **Pioneer DDJ-SB2**: crossfader de 14 bits (CC31+CC63) sin saltos en la UI, CUE post-fader y scrub con el jog sin que la pista arranque. Desde **v1.5.2**, HEADPHONES MIX se interpreta como un solo control de 14 bits (CC5+CC37) para mezclar CUE/MASTER, sin alterar PHONES; LEVEL es volumen de hardware. Corregido el mensaje de apagado de los LEDs CUE y la restauración de mappings personalizados.
   - Medidor de uso de memoria RAM en tiempo real en la barra superior.
   - Selector de dispositivos de audio y configuración de frecuencias de muestreo / tamaño de búfer.

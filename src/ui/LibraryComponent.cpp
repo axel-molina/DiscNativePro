@@ -15,6 +15,7 @@
 #include "../audio/SampleTrackGenerator.h"
 #include "../audio/BeatDetector.h"
 #include "../audio/KeyDetector.h"
+#include "../audio/SectionAnalyzer.h"
 #include "CoverArtGenerator.h"
 #include <cstdio>
 #include <cmath>
@@ -796,7 +797,12 @@ private:
 class LibraryComponent::BackgroundBpmScanner : public juce::Thread
 {
 public:
-    BackgroundBpmScanner(juce::AudioFormatManager& fm, std::function<void(const juce::File&, double, const juce::String&, double)> onAnalysisReady)
+    // F8: además de BPM/key/duración, el scanner publica la firma de estructura
+    // (F0) y sus secciones para pintar el icono de la fila.
+    using ReadyCallback = std::function<void(const juce::File&, double, const juce::String&, double,
+                                             juce::String, std::vector<TrackSection>)>;
+
+    BackgroundBpmScanner(juce::AudioFormatManager& fm, ReadyCallback onAnalysisReady)
         : juce::Thread("AudioBackgroundScanner"), formatManager(fm), callback(std::move(onAnalysisReady))
     {
     }
@@ -856,9 +862,19 @@ public:
                                                 ? (double) reader->lengthInSamples / reader->sampleRate
                                                 : 0.0;
 
+                    CachedTrackMetadata cachedMeta;
+                    const bool haveCache = LibraryCacheManager::getInstance().getTrack(nextFile, cachedMeta);
+
                     auto beatRes = BeatDetector::analyze(reader.get());
+                    const double detectedBpm = (beatRes.bpm >= 40.0 && beatRes.bpm <= 250.0) ? beatRes.bpm : 0.0;
+
+                    // F8: con el escaneo de estructura toda la biblioteca pasa
+                    // por este hilo; no repetir la detección de tono si la
+                    // caché ya tiene key válida.
                     juce::String detectedKey;
-                    if (!threadShouldExit())
+                    const bool keyMissing = ! haveCache || cachedMeta.key.isEmpty()
+                                         || cachedMeta.key == "--";
+                    if (keyMissing && !threadShouldExit())
                     {
                         auto keyRes = KeyDetector::analyze(reader.get(), 45.0);
                         detectedKey = (keyRes.formattedKey.isNotEmpty() && keyRes.formattedKey != "--")
@@ -866,13 +882,48 @@ public:
                                       : keyRes.camelot;
                     }
 
+                    // F8: si la pista aún no tiene secciones válidas en cache,
+                    // correr SectionAnalyzer en este mismo worker de prioridad
+                    // baja. La firma alimenta el orden «ESTRUCTURA».
+                    juce::String structure;
+                    std::vector<TrackSection> sections;
+                    if (!threadShouldExit())
+                    {
+                        const bool cachedSections = haveCache
+                            && cachedMeta.sectionsVersion == SectionAnalyzer::version
+                            && validTrackSections(cachedMeta.sections, duration);
+                        if (cachedSections)
+                        {
+                            sections = cachedMeta.sections;
+                            structure = cachedMeta.structureSignature.isNotEmpty()
+                                            ? cachedMeta.structureSignature
+                                            : sectionStructureSignature(sections);
+                        }
+                        else if (detectedBpm > 0.0)
+                        {
+                            sections = SectionAnalyzer::analyze(reader.get(), detectedBpm, beatRes.offset,
+                                                                [this] { return threadShouldExit(); });
+                            if (!sections.empty() && !threadShouldExit())
+                            {
+                                LibraryCacheManager::getInstance().updateSections(
+                                    nextFile, sections, detectedBpm, beatRes.offset);
+                                structure = sectionStructureSignature(sections);
+                            }
+                            else
+                            {
+                                sections.clear();
+                            }
+                        }
+                    }
+
                     if (callback && !threadShouldExit())
                     {
-                        double detectedBpm = (beatRes.bpm >= 40.0 && beatRes.bpm <= 250.0) ? beatRes.bpm : 0.0;
                         LibraryCacheManager::getInstance().updateBpmAndKey(nextFile, detectedBpm, detectedKey, duration);
 
-                        juce::MessageManager::callAsync([cb = callback, f = nextFile, bpm = detectedBpm, key = detectedKey, dur = duration]() {
-                            cb(f, bpm, key, dur);
+                        juce::MessageManager::callAsync([cb = callback, f = nextFile, bpm = detectedBpm,
+                                                         key = detectedKey, dur = duration,
+                                                         sig = structure, secs = std::move(sections)]() {
+                            cb(f, bpm, key, dur, sig, secs);
                         });
                     }
                 }
@@ -884,7 +935,7 @@ public:
 
 private:
     juce::AudioFormatManager& formatManager;
-    std::function<void(const juce::File&, double, const juce::String&, double)> callback;
+    ReadyCallback callback;
     juce::CriticalSection queueLock;
     std::vector<juce::File> pendingFiles;
 };
@@ -892,8 +943,10 @@ private:
 LibraryComponent::LibraryComponent(juce::AudioFormatManager& fm)
     : formatManager(fm)
 {
-    bpmScanner = std::make_unique<BackgroundBpmScanner>(formatManager, [this](const juce::File& file, double bpm, const juce::String& key, double duration) {
+    bpmScanner = std::make_unique<BackgroundBpmScanner>(formatManager, [this](const juce::File& file, double bpm, const juce::String& key, double duration, juce::String signature, std::vector<TrackSection> sections) {
         updateTrackBpmAndKey(file, bpm, key, duration);
+        if (signature.isNotEmpty() || ! sections.empty())
+            updateTrackStructure(file, signature, sections);
     });
 
     folderScanner = std::make_unique<AsyncFolderScanner>(formatManager);
@@ -907,7 +960,8 @@ LibraryComponent::LibraryComponent(juce::AudioFormatManager& fm)
                 item.id = juce::String(allTracks.size() + 1);
                 allTracks.push_back(item);
 
-                if ((item.bpm <= 0.0 || item.key == "--" || item.key.isEmpty()) && !item.isDemo)
+                if ((item.bpm <= 0.0 || item.key == "--" || item.key.isEmpty() || item.sections.empty())
+                    && !item.isDemo)
                 {
                     if (bpmScanner != nullptr)
                         bpmScanner->queueTrack(item.file);
@@ -1151,6 +1205,19 @@ LibraryComponent::LibraryComponent(juce::AudioFormatManager& fm)
     addBtn.setTooltip(LanguageManager::trUtf8("Importa archivos o carpetas a la biblioteca", "Import files or folders into the library"));
     addAndMakeVisible(addBtn);
 
+    // Fase 10: selector de columnas visibles de la tabla.
+    columnsBtn.setIcon(LucideIcons::IconType::Sliders, 13.0f);
+    columnsBtn.setText(juce::String::fromUTF8("COLUMNAS"));
+    columnsBtn.setFontSize(11.0f);
+    columnsBtn.setCornerRadius(3.0f);
+    columnsBtn.setCustomColours(juce::Colour::fromRGB(22, 26, 35),
+                                UiPalette::accentBright,
+                                UiPalette::accentBright,
+                                juce::Colour::fromRGB(38, 43, 56));
+    columnsBtn.onClick = [this]() { showColumnChooser(); };
+    columnsBtn.setTooltip(LanguageManager::trUtf8("Elige qué columnas mostrar", "Choose which columns to show"));
+    addAndMakeVisible(columnsBtn);
+
     // Setup Table Columns
     table.setModel(this);
     table.setColour(juce::TableListBox::backgroundColourId, juce::Colour::fromRGB(12, 13, 18));
@@ -1167,7 +1234,8 @@ LibraryComponent::LibraryComponent(juce::AudioFormatManager& fm)
                          | juce::TableHeaderComponent::appearsOnColumnMenu;
     const int sortableFlags = juce::TableHeaderComponent::visible
                             | juce::TableHeaderComponent::resizable
-                            | juce::TableHeaderComponent::sortable;
+                            | juce::TableHeaderComponent::sortable
+                            | juce::TableHeaderComponent::appearsOnColumnMenu;
 
     table.getHeader().addColumn("#", 1, 38, 28, 55, fixedFlags);
     table.getHeader().addColumn("", 2, 34, 28, 45, fixedFlags);
@@ -1178,6 +1246,8 @@ LibraryComponent::LibraryComponent(juce::AudioFormatManager& fm)
     table.getHeader().addColumn("BPM", 7, 62, 48, 120, sortableFlags);
     table.getHeader().addColumn("KEY", 8, 76, 55, 130, sortableFlags);
     table.getHeader().addColumn(juce::String::fromUTF8("VALORACIÓN"), 9, 104, 84, 160, sortableFlags);
+    // F8: columna ordenable que agrupa por firma de estructura (F0).
+    table.getHeader().addColumn(juce::String::fromUTF8("ESTRUCTURA"), 11, 92, 70, 140, sortableFlags);
     table.getHeader().addColumn(juce::String::fromUTF8("CARGAR"), 10, 74, 68, 110, fixedFlags);
     table.getHeader().setColour(juce::TableHeaderComponent::backgroundColourId, juce::Colour::fromRGB(16, 18, 24));
     table.getHeader().setColour(juce::TableHeaderComponent::textColourId, juce::Colour::fromRGB(142, 149, 165));
@@ -1407,40 +1477,158 @@ void LibraryComponent::restoreColumnLayout()
         return;
     }
 
-    // Valores de la spec §2.4, en el orden de ids 1..10 (D7/B8).
-    static constexpr int limits[10][2] = {
+    // Valores de la spec §2.4 + F8, por id (1..11). El id 11 (ESTRUCTURA)
+    // se muestra antes de CARGAR (id 10), así que la validación es por
+    // pertenencia de ids, no por orden.
+    static constexpr int limits[11][2] = {
         { 28, 55 }, { 28, 45 }, { 100, 900 }, { 80, 600 }, { 70, 500 },
-        { 50, 130 }, { 48, 120 }, { 55, 130 }, { 84, 160 }, { 68, 110 }
+        { 50, 130 }, { 48, 120 }, { 55, 130 }, { 84, 160 }, { 68, 110 },
+        { 70, 140 }
     };
 
-    int expectedId = 1;
+    bool seen[12] = {};
+    int columnCount = 0;
+    int visibleCount = 0;
     for (auto* col : doc->getChildIterator())
     {
-        if (expectedId > 10)
-            return;
-
         const int id = col->getIntAttribute("id");
         const int width = col->getIntAttribute("width");
-        if (col->getTagName() != "COLUMN" || id != expectedId || ! col->getBoolAttribute("visible", true)
-            || width < limits[expectedId - 1][0] || width > limits[expectedId - 1][1])
+        if (col->getTagName() != "COLUMN" || id < 1 || id > 11 || seen[id]
+            || width < limits[id - 1][0] || width > limits[id - 1][1])
             return;
-        ++expectedId;
+        if (col->getBoolAttribute("visible", true))
+            ++visibleCount;
+        seen[id] = true;
+        ++columnCount;
     }
-    if (expectedId != 11)
+    // Layouts antiguos (10 columnas, sin F8) y nuevos (11) son válidos.
+    if (columnCount != 10 && columnCount != 11)
+        return;
+    for (int id = 1; id <= columnCount; ++id)
+        if (! seen[id])
+            return;
+    // Fase 10: las columnas ocultas se aceptan, pero la tabla nunca queda vacía.
+    if (visibleCount == 0)
         return;
 
     // restoreFromString borra columnas si el string es corrupto: solo se llama
     // después de validar, y con suppressLayoutSave activo (R2).
     table.getHeader().restoreFromString(layout);
+    enforceAtLeastOneVisibleColumn();
 }
 
-void LibraryComponent::tableColumnsResized(juce::TableHeaderComponent*)
+void LibraryComponent::showColumnChooser()
+{
+    auto& header = table.getHeader();
+    const int visibleCount = countVisibleColumns();
+
+    juce::PopupMenu menu;
+    for (int i = 0; i < header.getNumColumns(false); ++i)
+    {
+        const int id = header.getColumnIdOfIndex(i, false);
+        const bool isVisible = header.isColumnVisible(id);
+
+        juce::String title = header.getColumnName(id);
+        if (title.isEmpty())
+            title = LanguageManager::trUtf8("ICONO", "ICON");
+
+        // La última columna visible no se puede desmarcar.
+        const bool isEnabled = ! (isVisible && visibleCount <= 1);
+        menu.addItem(id, title, isEnabled, isVisible);
+    }
+
+    menu.addSeparator();
+    menu.addItem(1000, LanguageManager::trUtf8("Mostrar todas", "Show all"));
+
+    menu.showMenuAsync(juce::PopupMenu::Options(),
+                       [this](int result)
+                       {
+                           if (result == 0)
+                               return;
+
+                           if (result == 1000)
+                           {
+                               auto& headerRef = table.getHeader();
+                               for (int i = 0; i < headerRef.getNumColumns(false); ++i)
+                                   headerRef.setColumnVisible(headerRef.getColumnIdOfIndex(i, false), true);
+                               return;
+                           }
+
+                           applyColumnVisibility(result, ! table.getHeader().isColumnVisible(result));
+                       });
+}
+
+void LibraryComponent::applyColumnVisibility(int columnId, bool shouldBeVisible)
+{
+    auto& header = table.getHeader();
+    if (! shouldBeVisible && header.isColumnVisible(columnId) && countVisibleColumns() <= 1)
+        return;
+
+    header.setColumnVisible(columnId, shouldBeVisible);
+}
+
+int LibraryComponent::countVisibleColumns() const
+{
+    const auto& header = table.getHeader();
+    int count = 0;
+    for (int i = 0; i < header.getNumColumns(false); ++i)
+        if (header.isColumnVisible(header.getColumnIdOfIndex(i, false)))
+            ++count;
+    return count;
+}
+
+void LibraryComponent::enforceAtLeastOneVisibleColumn()
+{
+    if (enforcingColumnVisibility)
+        return;
+
+    auto& header = table.getHeader();
+    int visibleCount = 0;
+    int firstVisibleId = 0;
+    for (int i = 0; i < header.getNumColumns(false); ++i)
+    {
+        const int id = header.getColumnIdOfIndex(i, false);
+        if (header.isColumnVisible(id))
+        {
+            if (firstVisibleId == 0)
+                firstVisibleId = id;
+            ++visibleCount;
+        }
+    }
+
+    if (visibleCount > 0)
+    {
+        lastVisibleColumnId = firstVisibleId;
+        return;
+    }
+
+    // El menú nativo de JUCE no pasa por applyColumnVisibility: se revierte aquí.
+    enforcingColumnVisibility = true;
+    header.setColumnVisible(lastVisibleColumnId > 0 ? lastVisibleColumnId : 3, true);
+    enforcingColumnVisibility = false;
+}
+
+void LibraryComponent::saveColumnLayoutSoon()
 {
     if (! suppressLayoutSave)
         layoutSaveTimer.startTimer(300); // D6: una escritura al soltar, no por píxel.
 }
 
-void LibraryComponent::tableColumnsChanged(juce::TableHeaderComponent*) {}
+void LibraryComponent::tableColumnsResized(juce::TableHeaderComponent*)
+{
+    saveColumnLayoutSoon();
+}
+
+void LibraryComponent::tableColumnsChanged(juce::TableHeaderComponent*)
+{
+    if (suppressLayoutSave)
+        return;
+
+    enforceAtLeastOneVisibleColumn();
+    table.updateContent();
+    table.repaint();
+    saveColumnLayoutSoon();
+}
 void LibraryComponent::tableSortOrderChanged(juce::TableHeaderComponent*) {}
 
 void LibraryComponent::tableColumnDraggingChanged(juce::TableHeaderComponent*, int)
@@ -1506,8 +1694,10 @@ void LibraryComponent::mouseDown(const juce::MouseEvent& e)
     const double now = juce::Time::getMillisecondCounterHiRes();
     if (now - lastBoundaryClickMs <= 400.0 && std::abs(e.x - lastBoundaryClickPos.x) <= 5)
     {
-        static constexpr int defaultWidths[10] = { 38, 34, 200, 140, 130, 68, 62, 76, 104, 74 };
-        table.getHeader().setColumnWidth(col, defaultWidths[col - 1]);
+        // Anchos por defecto indexados por id (1..11); el id 11 es ESTRUCTURA.
+        static constexpr int defaultWidths[12] = { 0, 38, 34, 200, 140, 130, 68, 62, 76, 104, 74, 92 };
+        if (col >= 1 && col <= 11)
+            table.getHeader().setColumnWidth(col, defaultWidths[col]);
         lastBoundaryClickMs = 0.0; // Evita que un tercer clic cuente como doble.
         return;
     }
@@ -1570,8 +1760,10 @@ void LibraryComponent::refreshLanguage()
     table.getHeader().setColumnName(6, LanguageManager::trUtf8("DURACIÓN", "DURATION"));
     table.getHeader().setColumnName(9, LanguageManager::trUtf8("VALORACIÓN", "RATING"));
     table.getHeader().setColumnName(10, LanguageManager::trUtf8("CARGAR", "LOAD"));
+    table.getHeader().setColumnName(11, LanguageManager::trUtf8("ESTRUCTURA", "STRUCTURE"));
 
     addBtn.setText(LanguageManager::trUtf8("Añadir", "Add"));
+    columnsBtn.setText(LanguageManager::trUtf8("COLUMNAS", "COLUMNS"));
     searchBox.setTextToShowWhenEmpty(LanguageManager::trUtf8("Explora Mis Archivos...", "Browse My Files..."), juce::Colour::fromRGB(100, 108, 125));
 
     if (automixRunning)
@@ -1678,12 +1870,17 @@ void LibraryComponent::scanDownloadsFolder()
     }
 }
 
-void LibraryComponent::addTrack(const juce::File& file, const juce::String& folderTag, const juce::String& rootFolder, bool isDemo)
+TrackItem LibraryComponent::addTrack(const juce::File& file, const juce::String& folderTag, const juce::String& rootFolder, bool isDemo)
 {
     // Fast O(1) duplicate check
     auto path = file.getFullPathName();
     if (knownTrackPaths.find(path) != knownTrackPaths.end())
-        return;
+    {
+        for (const auto& existing : allTracks)
+            if (existing.file == file)
+                return existing;
+        return {};
+    }
     knownTrackPaths.insert(path);
 
     TrackItem item;
@@ -1704,11 +1901,16 @@ void LibraryComponent::addTrack(const juce::File& file, const juce::String& fold
         item.bpm = cachedMeta.bpm;
         item.key = cachedMeta.key;
         item.rating = cachedMeta.rating;
+        item.structureSignature = cachedMeta.structureSignature;
+        item.sections = cachedMeta.sections;
         allTracks.push_back(item);
 
-        if ((item.bpm <= 0.0 || item.key == "--" || item.key.isEmpty() || item.duration <= 0.0) && bpmScanner != nullptr)
+        const bool sectionsMissing = cachedMeta.sectionsVersion != SectionAnalyzer::version
+                                  || ! validTrackSections(cachedMeta.sections, cachedMeta.duration);
+        if ((item.bpm <= 0.0 || item.key == "--" || item.key.isEmpty() || item.duration <= 0.0
+             || sectionsMissing) && bpmScanner != nullptr)
             bpmScanner->queueTrack(file);
-        return;
+        return item;
     }
 
     // Try reading audio metadata and detect BPM
@@ -1829,7 +2031,14 @@ void LibraryComponent::addTrack(const juce::File& file, const juce::String& fold
 
     // B8/CA10: rating independiente de la validez de metadata (D4).
     item.rating = LibraryCacheManager::getInstance().getRating(file);
+
+    // F8: sin entrada en caché tampoco hay secciones; encolar el escaneo de
+    // estructura (el scanner deduplica archivos ya pendientes).
+    if (! isDemo && bpmScanner != nullptr)
+        bpmScanner->queueTrack(file);
+
     allTracks.push_back(item);
+    return item;
 }
 
 void LibraryComponent::setLibraryMode(LibraryMode mode)
@@ -2234,6 +2443,37 @@ void LibraryComponent::paintCell(juce::Graphics& g, int rowNumber, int columnId,
             break;
         }
 
+        case 11: // F8: icono de estructura (un guion por sección, color por tipo)
+        {
+            if (track.sections.empty())
+            {
+                g.setColour(juce::Colour::fromRGB(80, 86, 100));
+                g.setFont(juce::FontOptions(11.0f));
+                g.drawText("--", cellBounds, juce::Justification::centred, false);
+                break;
+            }
+            const double total = track.sections.back().endSec - track.sections.front().startSec;
+            if (total <= 0.0)
+                break;
+            auto strip = cellBounds.toFloat().reduced(2.0f, 0.0f);
+            strip = strip.withSizeKeepingCentre(strip.getWidth(), 9.0f);
+            float x = strip.getX();
+            for (size_t i = 0; i < track.sections.size(); ++i)
+            {
+                const auto& section = track.sections[i];
+                const float fraction = (float) ((section.endSec - section.startSec) / total);
+                const float w = (i + 1 == track.sections.size())
+                                    ? std::max(1.5f, strip.getRight() - x)
+                                    : std::max(1.5f, strip.getWidth() * fraction - 1.0f);
+                g.setColour(sectionColour(section.type).withAlpha(0.85f));
+                g.fillRoundedRectangle(x, strip.getY(), w, strip.getHeight(), 1.5f);
+                x += w + 1.0f;
+                if (x >= strip.getRight())
+                    break;
+            }
+            break;
+        }
+
         default:
             break;
     }
@@ -2576,6 +2816,18 @@ void LibraryComponent::applySorting()
                 if (a.rating < b.rating) res = -1;
                 else if (a.rating > b.rating) res = 1;
                 break;
+            case 11: // F8: ESTRUCTURA (firma normalizada; sin secciones al final)
+                if (a.structureSignature != b.structureSignature)
+                {
+                    if (a.structureSignature.isEmpty()) res = 1;
+                    else if (b.structureSignature.isEmpty()) res = -1;
+                    else res = a.structureSignature.compareNatural(b.structureSignature);
+                }
+                else
+                {
+                    res = a.title.compareNatural(b.title);
+                }
+                break;
             default:
                 break;
         }
@@ -2752,6 +3004,8 @@ void LibraryComponent::resized()
 
     tableHeaderTitle.setBounds(searchBarRow.removeFromLeft(180));
     addBtn.setBounds(searchBarRow.removeFromRight(76));
+    searchBarRow.removeFromRight(6);
+    columnsBtn.setBounds(searchBarRow.removeFromRight(104));
     searchBarRow.removeFromRight(6);
     searchBox.setBounds(searchBarRow.reduced(2, 0));
 
@@ -3339,6 +3593,34 @@ void LibraryComponent::updateTrackBpmAndKey(const juce::File& file, double bpm, 
 
     if (updated)
     {
+        tableNeedsRepaint = true;
+        if (!isTimerRunning())
+            startTimer(500);
+    }
+}
+
+void LibraryComponent::updateTrackStructure(const juce::File& file, const juce::String& signature,
+                                            const std::vector<TrackSection>& sections)
+{
+    bool updated = false;
+    for (auto* list : { &allTracks, &filteredTracks, &automixQueue })
+    {
+        for (auto& t : *list)
+        {
+            if (t.file == file)
+            {
+                t.structureSignature = signature;
+                t.sections = sections;
+                updated = true;
+                break;
+            }
+        }
+    }
+
+    if (updated)
+    {
+        // Si el orden activo es ESTRUCTURA las filas pueden cambiar de sitio.
+        applySorting();
         tableNeedsRepaint = true;
         if (!isTimerRunning())
             startTimer(500);

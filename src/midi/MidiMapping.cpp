@@ -146,6 +146,33 @@ void MidiMappingManager::initialiseDefaultDefinitions()
     add("deck2_jog_ring", "Jog Wheel Anillo (Pitch Bend)", "Jog Wheel Outer Ring (Nudge)", MidiActionCategory::Transport, 1, MidiMessageType::CC, 2, 33);
     add("deck2_jog_platter", "Jog Wheel Platter (Scratch)", "Jog Wheel Platter (Scratch)", MidiActionCategory::Transport, 1, MidiMessageType::CC, 2, 34);
 
+    // F5: frase (sección detectada). Sin control físico de fábrica: el usuario
+    // los asigna con Learn o los importa de un mapping externo.
+    add("deck1_phrase_loop", "Loop de Sección (Deck 1)", "Section Loop (Deck 1)", MidiActionCategory::Transport, 0, MidiMessageType::None, 0, -1);
+    add("deck1_phrase_fwd", "Salir a Sección +1 (Deck 1)", "Jump to Next Section (Deck 1)", MidiActionCategory::Transport, 0, MidiMessageType::None, 0, -1);
+    add("deck1_phrase_back", "Salir a Sección -1 (Deck 1)", "Jump to Previous Section (Deck 1)", MidiActionCategory::Transport, 0, MidiMessageType::None, 0, -1);
+    add("deck2_phrase_loop", "Loop de Sección (Deck 2)", "Section Loop (Deck 2)", MidiActionCategory::Transport, 1, MidiMessageType::None, 0, -1);
+    add("deck2_phrase_fwd", "Salir a Sección +1 (Deck 2)", "Jump to Next Section (Deck 2)", MidiActionCategory::Transport, 1, MidiMessageType::None, 0, -1);
+    add("deck2_phrase_back", "Salir a Sección -1 (Deck 2)", "Jump to Previous Section (Deck 2)", MidiActionCategory::Transport, 1, MidiMessageType::None, 0, -1);
+
+    // F7: pre-triggering en la capa Shift (sin control de fábrica; Learn).
+    add("deck1_queue_jump_drop", "Pre-cargar Salto al Drop (Deck 1)", "Queue Jump to Drop (Deck 1)", MidiActionCategory::Transport, 0, MidiMessageType::None, 0, -1);
+    actions.back().requiresShift = true;
+    add("deck1_queue_loop_section", "Pre-cargar Loop de Sección (Deck 1)", "Queue Section Loop (Deck 1)", MidiActionCategory::Transport, 0, MidiMessageType::None, 0, -1);
+    actions.back().requiresShift = true;
+    add("deck1_stop_at_boundary", "Detener al Borde de Sección (Deck 1)", "Stop at Section Boundary (Deck 1)", MidiActionCategory::Transport, 0, MidiMessageType::None, 0, -1);
+    actions.back().requiresShift = true;
+    add("deck2_queue_jump_drop", "Pre-cargar Salto al Drop (Deck 2)", "Queue Jump to Drop (Deck 2)", MidiActionCategory::Transport, 1, MidiMessageType::None, 0, -1);
+    actions.back().requiresShift = true;
+    add("deck2_queue_loop_section", "Pre-cargar Loop de Sección (Deck 2)", "Queue Section Loop (Deck 2)", MidiActionCategory::Transport, 1, MidiMessageType::None, 0, -1);
+    actions.back().requiresShift = true;
+    add("deck2_stop_at_boundary", "Detener al Borde de Sección (Deck 2)", "Stop at Section Boundary (Deck 2)", MidiActionCategory::Transport, 1, MidiMessageType::None, 0, -1);
+    actions.back().requiresShift = true;
+    add("deck1_start_at_boundary", "Arrancar al Borde del Otro Deck (Deck 1)", "Start at Other Deck Boundary (Deck 1)", MidiActionCategory::Transport, 0, MidiMessageType::None, 0, -1);
+    actions.back().requiresShift = true;
+    add("deck2_start_at_boundary", "Arrancar al Borde del Otro Deck (Deck 2)", "Start at Other Deck Boundary (Deck 2)", MidiActionCategory::Transport, 1, MidiMessageType::None, 0, -1);
+    actions.back().requiresShift = true;
+
     // -------------------------------------------------------------------------
     // 3. MEZCLADOR
     // -------------------------------------------------------------------------
@@ -185,6 +212,24 @@ void MidiMappingManager::initialiseDefaultDefinitions()
     add("pad_hotcue2_d2", "Hot Cue 2 (Deck 2)", "Hot Cue 2 (Deck 2)", MidiActionCategory::Pads, 1, MidiMessageType::NoteOn, 9, 1);
     add("pad_hotcue3_d2", "Hot Cue 3 (Deck 2)", "Hot Cue 3 (Deck 2)", MidiActionCategory::Pads, 1, MidiMessageType::NoteOn, 9, 2);
     add("pad_hotcue4_d2", "Hot Cue 4 (Deck 2)", "Hot Cue 4 (Deck 2)", MidiActionCategory::Pads, 1, MidiMessageType::NoteOn, 9, 3);
+
+    // F4: cues 5-8 viven en la capa Shift — SHIFT + pads 1-4 (misma fila de
+    // pads). En el DDJ-SB2 el botón SHIFT no cambia la nota del pad: la
+    // software layer decide según el estado de SHIFT.
+    for (int i = 5; i <= 8; ++i)
+    {
+        add("pad_hotcue" + juce::String(i) + "_d1",
+            (juce::String("Hot Cue ") + juce::String(i) + " (Deck 1)").toRawUTF8(),
+            (juce::String("Hot Cue ") + juce::String(i) + " (Deck 1)").toRawUTF8(),
+            MidiActionCategory::Pads, 0, MidiMessageType::NoteOn, 8, i - 5);
+        actions.back().requiresShift = true;
+
+        add("pad_hotcue" + juce::String(i) + "_d2",
+            (juce::String("Hot Cue ") + juce::String(i) + " (Deck 2)").toRawUTF8(),
+            (juce::String("Hot Cue ") + juce::String(i) + " (Deck 2)").toRawUTF8(),
+            MidiActionCategory::Pads, 1, MidiMessageType::NoteOn, 9, i - 5);
+        actions.back().requiresShift = true;
+    }
 
     // P15: performance (beat jump usa el size selector de la UI; roll es hold)
     add("pad_jumpback_d1", "Beat Jump Atrás (Deck 1)", "Beat Jump Back (Deck 1)", MidiActionCategory::Pads, 0, MidiMessageType::NoteOn, 8, 4);
@@ -253,10 +298,12 @@ MidiActionDefinition* MidiMappingManager::findAction(const juce::String& id)
     return nullptr;
 }
 
-const MidiActionDefinition* MidiMappingManager::matchMessage(const juce::MidiMessage& msg) const
+const MidiActionDefinition* MidiMappingManager::matchMessage(const juce::MidiMessage& msg, bool shiftHeld) const
 {
     for (const auto& a : actions)
     {
+        if (a.requiresShift != shiftHeld)
+            continue;
         if (a.binding.matches(msg))
             return &a;
     }
@@ -288,7 +335,7 @@ void MidiMappingManager::cancelLearning()
     }
 }
 
-bool MidiMappingManager::processLearningMessage(const juce::MidiMessage& msg)
+bool MidiMappingManager::processLearningMessage(const juce::MidiMessage& msg, bool shiftHeld)
 {
     if (!learningActive || learningActionId.isEmpty())
         return false;
@@ -321,10 +368,19 @@ bool MidiMappingManager::processLearningMessage(const juce::MidiMessage& msg)
     learningActive = false;
     learningActionId = {};
 
+    // A1: findAction() puede devolver nullptr (preset importado a mitad de un
+    // Learn, o acción borrada entretanto). Antes se desreferenciaba sin comprobar
+    // y además se buscaba dos veces. Si no existe el objetivo no hay nada que
+    // aprender: se termina el Learn sin tocar el preset.
+    auto* action = findAction(targetId);
+    if (action == nullptr)
+        return false;
+
+    action->requiresShift = shiftHeld;
     setBinding(targetId, newBinding);
 
     if (onLearningFinished)
-        onLearningFinished(targetId, findAction(targetId)->binding);
+        onLearningFinished(targetId, action->binding);
 
     saveToUserFile();
     return true;
@@ -341,6 +397,15 @@ void MidiMappingManager::setBinding(const juce::String& actionId, const MidiBind
         if (onMappingChanged)
             onMappingChanged();
     }
+}
+
+void MidiMappingManager::setShiftBinding(const MidiBinding& binding)
+{
+    shiftBinding = binding;
+    shiftBindingCustom = binding.isValid();
+    saveToUserFile();
+    if (onMappingChanged)
+        onMappingChanged();
 }
 
 void MidiMappingManager::clearBinding(const juce::String& actionId)
@@ -394,6 +459,18 @@ MidiBinding MidiMappingManager::resolveDefaultBinding(MidiControllerFamily famil
     return {};
 }
 
+// F4: botón SHIFT de los DDJ. Fuente: preset Mixxx "Pioneer DDJ-SB2.midi.xml"
+// (nota 0x3F en el canal del deck; canal 0 = cualquiera de los dos decks).
+// En la familia Denon no hay nota SHIFT fiable: queda sin asignar para que el
+// usuario la capture con Learn si su firmware la expone.
+MidiBinding MidiMappingManager::resolveDefaultShiftBinding(MidiControllerFamily family) const
+{
+    if (family == MidiControllerFamily::PioneerDDJ)
+        return { MidiMessageType::NoteOn, 0, 63 };
+
+    return {};
+}
+
 void MidiMappingManager::applyProfileDefaultsInternal(MidiControllerFamily family)
 {
     for (auto& a : actions)
@@ -404,6 +481,12 @@ void MidiMappingManager::applyProfileDefaultsInternal(MidiControllerFamily famil
         if (untouched)
             a.binding = a.defaultBinding;
     }
+
+    // F4: SHIFT por defecto según la familia, salvo que el usuario lo haya
+    // reasignado con Learn (en ese caso se respeta su elección).
+    if (!shiftBindingCustom)
+        shiftBinding = resolveDefaultShiftBinding(family);
+
     profile = family;
 }
 
@@ -459,6 +542,10 @@ std::vector<MidiMappingConflict> MidiMappingManager::findConflicts() const
             if (!actions[j].binding.isValid())
                 continue;
 
+            // F4: capas distintas (normal/shift) nunca chocan entre sí.
+            if (actions[i].requiresShift != actions[j].requiresShift)
+                continue;
+
             if (bindingsConflict(actions[i].binding, actions[j].binding))
                 result.push_back({ actions[i].id, actions[j].id });
         }
@@ -478,6 +565,9 @@ std::vector<MidiMappingConflict> MidiMappingManager::findConflictsFor(const juce
     for (const auto& other : actions)
     {
         if (other.id == actionId)
+            continue;
+
+        if (other.requiresShift != target->requiresShift)
             continue;
 
         if (bindingsConflict(target->binding, other.binding))
@@ -565,11 +655,25 @@ juce::var MidiMappingManager::toVar() const
         actObj->setProperty("type", typeStr);
         actObj->setProperty("channel", a.binding.channel);
         actObj->setProperty("number", a.binding.number);
+        actObj->setProperty("requiresShift", a.requiresShift);
 
         arr.add(juce::var(actObj));
     }
 
     rootObj->setProperty("mappings", arr);
+
+    // F4: binding del botón SHIFT (capa shifted) y si es personalizado.
+    juce::String shiftTypeStr = "none";
+    if (shiftBinding.type == MidiMessageType::NoteOn) shiftTypeStr = "note";
+    else if (shiftBinding.type == MidiMessageType::CC) shiftTypeStr = "cc";
+    else if (shiftBinding.type == MidiMessageType::PitchBend) shiftTypeStr = "pitchbend";
+
+    auto* shiftObj = new juce::DynamicObject();
+    shiftObj->setProperty("type", shiftTypeStr);
+    shiftObj->setProperty("channel", shiftBinding.channel);
+    shiftObj->setProperty("number", shiftBinding.number);
+    rootObj->setProperty("shiftBinding", juce::var(shiftObj));
+    rootObj->setProperty("shiftBindingCustom", shiftBindingCustom);
 
     // P27: salidas (LEDs) — misma codificación que los mappings.
     juce::Array<juce::var> outArr;
@@ -630,7 +734,11 @@ bool MidiMappingManager::fromVar(const juce::var& v)
             b.number = num;
 
             if (auto* a = findAction(id))
+            {
                 a->binding = b;
+                if (itemObj->hasProperty("requiresShift"))
+                    a->requiresShift = (bool) itemObj->getProperty("requiresShift");
+            }
         }
     }
 
@@ -657,6 +765,27 @@ bool MidiMappingManager::fromVar(const juce::var& v)
                 outputBindings[id] = b;
             }
         }
+    }
+
+    // F4: binding de SHIFT guardado (o el default del perfil si no hay JSON).
+    if (auto shiftVar = obj->getProperty("shiftBinding"); shiftVar.isObject())
+    {
+        auto* shiftObj = shiftVar.getDynamicObject();
+        const juce::String typeStr = shiftObj->getProperty("type").toString();
+
+        MidiBinding b;
+        if (typeStr == "note") b.type = MidiMessageType::NoteOn;
+        else if (typeStr == "cc") b.type = MidiMessageType::CC;
+        else if (typeStr == "pitchbend") b.type = MidiMessageType::PitchBend;
+
+        if (b.isValid())
+        {
+            b.channel = (int)shiftObj->getProperty("channel");
+            b.number = (int)shiftObj->getProperty("number");
+            shiftBinding = b;
+        }
+
+        shiftBindingCustom = (bool)obj->getProperty("shiftBindingCustom");
     }
 
     // P34: perfil de controladora. El override manual ("auto" = detección)

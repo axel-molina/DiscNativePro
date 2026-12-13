@@ -58,7 +58,7 @@ juce::String crosswalkChannelKey(const juce::String& key, int channel)
     if (key == "filter")            return "eq_filter_d" + juce::String(d);
     if (key == "slip_mode")         return "pad_slip_d" + juce::String(d);
 
-    for (int i = 1; i <= 4; ++i)
+    for (int i = 1; i <= 8; ++i)
         if (key == "hotcue_" + juce::String(i) + "_activate"
             || key == "hotcue_" + juce::String(i) + "_enabled")
             return "pad_hotcue" + juce::String(i) + "_d" + juce::String(d);

@@ -226,17 +226,24 @@ MidiMappingTableComponent::MidiMappingTableComponent(MidiManager& midiMgr)
     mappingMgr.onMappingChanged = [this]() {
         juce::MessageManager::callAsync([this]() { refreshData(); });
     };
+    // A1: updateContent()/repaint() no son thread-safe y estos callbacks pueden
+    // llegar desde el hilo MIDI. El hilo de mensajes es un contrato del que la
+    // tabla no depende: se posterga siempre, quien sea el que dispare.
     mappingMgr.onLearningStarted = [this](const juce::String& actionId) {
-        if (const auto* def = mappingMgr.findAction(actionId))
-            previousBinding = def->binding;
-        learningActionId = actionId;
-        table.updateContent();
-        table.repaint();
+        juce::MessageManager::callAsync([this, actionId]() {
+            if (const auto* def = mappingMgr.findAction(actionId))
+                previousBinding = def->binding;
+            learningActionId = actionId;
+            table.updateContent();
+            table.repaint();
+        });
     };
     mappingMgr.onLearningFinished = [this](const juce::String& actionId, const MidiBinding&) {
-        table.updateContent();
-        table.repaint();
-        juce::MessageManager::callAsync([this, actionId]() { handleLearningFinished(actionId); });
+        juce::MessageManager::callAsync([this, actionId]() {
+            table.updateContent();
+            table.repaint();
+            handleLearningFinished(actionId);
+        });
     };
 
     LanguageManager::getInstance().addListener(this);
@@ -466,7 +473,11 @@ void MidiMappingTableComponent::paintCell(juce::Graphics& g, int rowNumber, int 
 
                 g.setColour(textCol);
                 g.setFont(juce::FontOptions("Menlo", UiType::caption, juce::Font::bold));
-                g.drawText(action.binding.getDisplayText(), textArea, juce::Justification::centred, false);
+                // F4: las acciones de la capa shifted se anuncian con ⇧.
+                const juce::String shiftPrefix = action.requiresShift
+                                                   ? juce::String::fromUTF8("\xE2\x87\xA7 ")
+                                                   : juce::String();
+                g.drawText(shiftPrefix + action.binding.getDisplayText(), textArea, juce::Justification::centred, false);
 
                 if (conflicts > 0)
                 {

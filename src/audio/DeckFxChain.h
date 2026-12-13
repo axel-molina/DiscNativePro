@@ -42,6 +42,14 @@ struct FxSlot
     // Fase de beat del deck (0..1); -1.0 = sin anclaje (el mixer la publica por bloque)
     std::atomic<double> beatPhase { -1.0 };
 
+    // F9: macro de filtro. modSource 0 = filtro del canal, -1 = off;
+    // modTarget 0 = wetDry, 1 = parameter. macroFilter lo escribe el mixer
+    // cada bloque con el valor del knob de filtro (-1 LPF .. +1 HPF).
+    std::atomic<int> modSource { -1 };
+    std::atomic<float> modDepth { 0.0f };
+    std::atomic<int> modTarget { 0 };
+    std::atomic<float> macroFilter { 0.0f };
+
     // Circular delay buffer for Echo (pre-allocated up to 96000 samples)
     static constexpr int maxDelaySamples = 96000;
     std::vector<float> delayBufferL;

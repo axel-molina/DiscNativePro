@@ -12,10 +12,27 @@
 #include <cmath>
 #include <thread>
 
+namespace
+{
+// El rótulo del pad (VOC/DRM/BAS/OTH) es técnico; el tooltip usa el nombre
+// legible en el idioma activo de la interfaz.
+juce::String stemLabelLocalized(int index, bool twoStem)
+{
+    switch (index)
+    {
+        case 0:  return LanguageManager::trUtf8("voz", "vocals");
+        case 1:  return twoStem ? LanguageManager::trUtf8("instrumental", "instrumental")
+                                : LanguageManager::trUtf8("batería", "drums");
+        case 2:  return LanguageManager::trUtf8("bajo", "bass");
+        default: return LanguageManager::trUtf8("otros", "other");
+    }
+}
+} // namespace
+
 DeckComponent::DeckComponent(int deckNum, DeckPlayer& player, AudioEngine& audioEngine, juce::Colour accentColour)
     : deckIndex(deckNum), deck(player), engine(audioEngine), accent(accentColour),
       overviewWaveform(player, accentColour, deckNum),
-      jogWheel(player, accentColour)
+      sectionPanel(player), jogWheel(player, accentColour)
 {
     pitchSlider.setLookAndFeel(&djLookAndFeel);
 
@@ -61,6 +78,7 @@ DeckComponent::DeckComponent(int deckNum, DeckPlayer& player, AudioEngine& audio
     // Overview Waveform
     addAndMakeVisible(overviewWaveform);
     overviewWaveform.onVideoSeek = [this](double seconds) { seekVideo(seconds); };
+    addChildComponent(sectionPanel);
 
     // Pitch Section Controls
     syncButton.setText("SYNC");
@@ -225,6 +243,19 @@ DeckComponent::DeckComponent(int deckNum, DeckPlayer& player, AudioEngine& audio
                                 juce::Colour::fromRGB(30, 215, 96),
                                 juce::Colour::fromRGB(38, 43, 56));
     playButton.onClick = [this]() {
+        // F7: Shift+PLAY arma el relevo (este deck se detiene en el próximo
+        // borde de sección; el otro arranca en ese instante si está cargado).
+        if (juce::ModifierKeys::getCurrentModifiers().isShiftDown())
+        {
+            if (deck.isLoaded())
+            {
+                const bool arm = ! deck.stopAtBoundary.load();
+                deck.stopAtBoundary.store(arm);
+                auto& other = engine.getDeck(1 - deckIndex);
+                other.startAtBoundary.store(arm && other.isLoaded());
+            }
+            return;
+        }
         togglePlayPause();
     };
     addAndMakeVisible(playButton);
@@ -251,7 +282,7 @@ DeckComponent::DeckComponent(int deckNum, DeckPlayer& player, AudioEngine& audio
     hotCueRowLabel.setJustificationType(juce::Justification::centredLeft);
     addAndMakeVisible(hotCueRowLabel);
 
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < DeckPlayer::numHotCues; ++i)
     {
         auto& pad = hotCueButtons[static_cast<size_t>(i)];
         pad.setText(juce::String(i + 1));
@@ -259,8 +290,8 @@ DeckComponent::DeckComponent(int deckNum, DeckPlayer& player, AudioEngine& audio
         pad.setTooltip(LanguageManager::trUtf8("Hot cue: guarda o salta al punto · clic derecho: menú", "Hot cue: set or jump to point · right-click: menu"));
         pad.setCornerRadius(3.0f);
         pad.setCustomColours(juce::Colour::fromRGB(24, 26, 32),
-                             juce::Colour::fromRGB(148, 163, 184),
-                             juce::Colour::fromRGB(148, 163, 184),
+                             DeckPlayer::hotCueColour(i),
+                             DeckPlayer::hotCueColour(i),
                              juce::Colour::fromRGB(45, 50, 65));
         pad.onClick = [this, i]() {
             if (isVideoMode || !deck.isLoaded())
@@ -281,6 +312,24 @@ DeckComponent::DeckComponent(int deckNum, DeckPlayer& player, AudioEngine& audio
         pad.addMouseListener(this, false);
         addAndMakeVisible(pad);
     }
+
+    // DjButton ignora el nombre del constructor: el texto hay que fijarlo.
+    magicCuesButton.setText("MAG");
+    magicCuesButton.setFontSize(9.0f);
+    magicCuesButton.setCornerRadius(3.0f);
+    magicCuesButton.setTooltip(LanguageManager::trUtf8("Magic Cues: preset automático en los 8 pads · clic para alternar",
+                                                       "Magic Cues: automatic preset across the 8 pads · click to toggle"));
+    magicCuesButton.setCustomColours(juce::Colour::fromRGB(20, 23, 30),
+                                     juce::Colour::fromRGB(142, 149, 165),
+                                     juce::Colour::fromRGB(142, 149, 165),
+                                     juce::Colour::fromRGB(38, 43, 56));
+    magicCuesButton.onClick = [this]() {
+        if (isVideoMode || !deck.isLoaded())
+            return;
+        deck.setMagicCuesEnabled(!deck.isMagicCuesEnabled());
+        refreshHotCueButtons();
+    };
+    addAndMakeVisible(magicCuesButton);
     refreshHotCueButtons();
 
     // Grouped Loop Controls
@@ -386,6 +435,35 @@ DeckComponent::DeckComponent(int deckNum, DeckPlayer& player, AudioEngine& audio
     jumpFwdButton.setTooltip(LanguageManager::trUtf8("Beat jump adelante", "Beat jump forward"));
     addAndMakeVisible(jumpFwdButton);
 
+    // F5: frase — SEC arma/suelta un loop sobre la sección detectada y JMP
+    // salta al inicio de la sección siguiente.
+    phraseLoopButton.setText("SEC");
+    phraseLoopButton.setFontSize(9.0f);
+    phraseLoopButton.setCornerRadius(3.0f);
+    phraseLoopButton.setCustomColours(juce::Colour::fromRGB(20, 23, 30),
+                                      juce::Colour::fromRGB(142, 149, 165),
+                                      juce::Colour::fromRGB(142, 149, 165),
+                                      juce::Colour::fromRGB(38, 43, 56));
+    phraseLoopButton.onClick = [this]() {
+        deck.phraseLoop();
+        refreshPerformanceButtons();
+    };
+    phraseLoopButton.setTooltip(LanguageManager::trUtf8("Loop de la sección actual (pulsar de nuevo para soltar)",
+                                                        "Loop current section (press again to release)"));
+    addAndMakeVisible(phraseLoopButton);
+
+    phraseJumpButton.setText("JMP");
+    phraseJumpButton.setFontSize(9.0f);
+    phraseJumpButton.setCornerRadius(3.0f);
+    phraseJumpButton.setCustomColours(juce::Colour::fromRGB(20, 23, 30),
+                                      juce::Colour::fromRGB(142, 149, 165),
+                                      juce::Colour::fromRGB(142, 149, 165),
+                                      juce::Colour::fromRGB(38, 43, 56));
+    phraseJumpButton.onClick = [this]() { deck.phraseJump(1); };
+    phraseJumpButton.setTooltip(LanguageManager::trUtf8("Saltar al inicio de la sección siguiente",
+                                                        "Jump to the next section start"));
+    addAndMakeVisible(phraseJumpButton);
+
     rollPadButton.setText("ROLL");
     rollPadButton.setFontSize(9.5f);
     rollPadButton.setCornerRadius(3.0f);
@@ -451,13 +529,19 @@ DeckComponent::DeckComponent(int deckNum, DeckPlayer& player, AudioEngine& audio
         stemButtons[(size_t)i].setCornerRadius(3.0f);
         const int idx = i; // captura estable
         stemButtons[(size_t)i].onClick = [this, idx]() {
+            // F7: Shift+clic difiere el cambio al borde de la sección actual.
+            if (juce::ModifierKeys::getCurrentModifiers().isShiftDown())
+            {
+                queueStemChangeAtBoundary(idx);
+                return;
+            }
             const float g = deck.getStemGain(idx);
             deck.setStemGain(idx, g > 0.5f ? 0.0f : 1.0f);
             refreshStemButtons();
         };
-        stemButtons[(size_t)i].setTooltip(juce::String::fromUTF8("Mutear/activar ") + DeckPlayer::stemName(i));
         addAndMakeVisible(stemButtons[(size_t)i]);
     }
+    updateStemButtonTooltips();
     refreshStemButtons();
 
     LanguageManager::getInstance().addListener(this);
@@ -495,6 +579,10 @@ void DeckComponent::languageChanged()
         artistLabel.setText(initialArtist, juce::dontSendNotification);
         jogWheel.setTrackInfo(initialTitle, 0.0, accent);
     }
+    // refreshTooltips() solo cambia tooltips de coincidencia exacta; los
+    // compuestos hay que reconstruirlos.
+    updateStemButtonTooltips();
+    refreshKeyBadge(true);
     repaint();
 }
 
@@ -580,6 +668,10 @@ bool DeckComponent::loadAudioFileNow(const juce::File& file, LoadOrigin origin)
         }
         refreshJogWheelVisibility();
 
+        // L3: loadFile() vació la cola de F7; el estado visual de «programado»
+        // vive en este componente y hay que reiniciarlo con la pista nueva.
+        resetStemQueueState();
+
         // Garantizar que CoreAudio este activo para el streaming del deck
         engine.ensureAudioDeviceRunning();
 
@@ -608,11 +700,7 @@ bool DeckComponent::loadAudioFileNow(const juce::File& file, LoadOrigin origin)
         double bpm = deck.getBpm();
         bpmLabel.setText(formatBpm(bpm), juce::dontSendNotification);
         pitchBpmLabel.setText(formatBpm(bpm), juce::dontSendNotification);
-        keyBadge.setText(deck.getTrackKey(), juce::dontSendNotification);
-        auto keyCol = deck.getTrackKeyColour();
-        keyBadge.setColour(juce::Label::textColourId, keyCol);
-        keyBadge.setColour(juce::Label::backgroundColourId, keyCol.withAlpha(0.15f));
-        keyBadge.setColour(juce::Label::outlineColourId, keyCol.withAlpha(0.35f));
+        refreshKeyBadge(true);
         pitchSlider.setValue(0.0);
         overviewWaveform.updateWaveform();
 
@@ -1550,6 +1638,25 @@ void DeckComponent::refreshPerformanceButtons()
                                            juce::Colour::fromRGB(38, 43, 56));
     }
 
+    // F5: SEC se ilumina solo cuando el loop activo es el de la sección actual.
+    const auto* section = deck.getCurrentSection();
+    const int phraseState = (section != nullptr && deck.isLooping()
+                             && std::abs(deck.getLoopStart() - section->startSec) < 0.01) ? 1 : 0;
+    if (phraseState != phraseLoopShown)
+    {
+        phraseLoopShown = phraseState;
+        if (phraseState)
+            phraseLoopButton.setCustomColours(juce::Colour::fromRGB(37, 99, 235),
+                                              juce::Colours::white,
+                                              juce::Colours::white,
+                                              juce::Colour::fromRGB(59, 130, 246));
+        else
+            phraseLoopButton.setCustomColours(juce::Colour::fromRGB(20, 23, 30),
+                                              juce::Colour::fromRGB(142, 149, 165),
+                                              juce::Colour::fromRGB(142, 149, 165),
+                                              juce::Colour::fromRGB(38, 43, 56));
+    }
+
     const int slipState = deck.isSlipEnabled() ? 1 : 0;
     if (slipState != slipShown)
     {
@@ -1567,6 +1674,19 @@ void DeckComponent::refreshPerformanceButtons()
     }
 }
 
+void DeckComponent::updateStemButtonTooltips()
+{
+    const bool twoStem = deck.isStems2Engaged() && !deck.isStemsReady();
+    for (int i = 0; i < 4; ++i)
+    {
+        stemButtons[(size_t)i].setTooltip(
+            LanguageManager::trUtf8("Mutear/activar ", "Mute/unmute ")
+            + stemLabelLocalized(i, twoStem)
+            + LanguageManager::trUtf8(" · Shift+clic: aplicarlo al terminar la sección",
+                                      " · Shift+click: apply at the end of the section"));
+    }
+}
+
 void DeckComponent::refreshStemButtons()
 {
     // P25: en modo 2-stem (streaming o caché) la fila es VOC/INST; el 4-stem
@@ -1578,6 +1698,7 @@ void DeckComponent::refreshStemButtons()
         stemButtons[1].setText(twoStem ? "INST" : "DRM");
         for (int i = 0; i < 4; ++i)
             stemButtons[(size_t)i].setVisible(!twoStem || i < 2);
+        updateStemButtonTooltips();
     }
 
     // Master: 0 = sin stems para esta pista (gris), 1 = listo (neutro), 2 = activo (azul)
@@ -1612,11 +1733,17 @@ void DeckComponent::refreshStemButtons()
         }
     }
 
-    // Por stem: encendido si la ganancia > 0.5 (muteo/activación binaria)
+    // Por stem: encendido si la ganancia > 0.5 (muteo/activación binaria).
+    // F7: borde azul mientras el cambio está diferido al próximo borde.
     for (int i = 0; i < 4; ++i)
     {
-        const bool lit = deck.getStemGain(i) > 0.5f;
-        const int state = lit ? 1 : 0;
+        const float gain = deck.getStemGain(i);
+        const bool lit = gain > 0.5f;
+        if (stemQueuedTarget[static_cast<size_t>(i)] >= 0.0f
+            && std::abs(gain - stemQueuedTarget[static_cast<size_t>(i)]) <= 0.01f)
+            stemQueuedTarget[static_cast<size_t>(i)] = -1.0f; // ya se aplicó
+        const bool queued = stemQueuedTarget[static_cast<size_t>(i)] >= 0.0f;
+        const int state = (lit ? 1 : 0) + (queued ? 2 : 0);
         if (state == stemButtonShown[static_cast<size_t>(i)])
             continue;
         stemButtonShown[static_cast<size_t>(i)] = state;
@@ -1625,12 +1752,12 @@ void DeckComponent::refreshStemButtons()
             b.setCustomColours(juce::Colour::fromRGB(30, 34, 44),
                                juce::Colour::fromRGB(220, 224, 232),
                                juce::Colour::fromRGB(220, 224, 232),
-                               juce::Colour::fromRGB(48, 54, 70));
+                               queued ? juce::Colour::fromRGB(37, 99, 235) : juce::Colour::fromRGB(48, 54, 70));
         else
             b.setCustomColours(juce::Colour::fromRGB(18, 20, 26),
                                juce::Colour::fromRGB(100, 106, 120),
                                juce::Colour::fromRGB(100, 106, 120),
-                               juce::Colour::fromRGB(30, 34, 42));
+                               queued ? juce::Colour::fromRGB(37, 99, 235) : juce::Colour::fromRGB(30, 34, 42));
     }
 }
 
@@ -1638,7 +1765,7 @@ void DeckComponent::refreshHotCueButtons()
 {
     // ponytail: pads are stateless triggers over DeckPlayer RAM store; no disk persist (YAGNI).
     // Disabled (grey) in YouTube video mode where hot cues don't apply.
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < DeckPlayer::numHotCues; ++i)
     {
         auto& pad = hotCueButtons[static_cast<size_t>(i)];
         bool videoDisabled = isVideoMode;
@@ -1650,15 +1777,28 @@ void DeckComponent::refreshHotCueButtons()
         hotCueButtonShown[static_cast<size_t>(i)] = state;
         pad.setEnabled(enabled);
         if (active)
-            pad.setCustomColours(juce::Colour::fromRGB(245, 158, 11),
+            pad.setCustomColours(DeckPlayer::hotCueColour(i),
                                  juce::Colours::black,
                                  juce::Colours::black,
-                                 juce::Colour::fromRGB(251, 191, 36));
+                                 DeckPlayer::hotCueColour(i));
         else
             pad.setCustomColours(juce::Colour::fromRGB(24, 26, 32),
-                                 juce::Colour::fromRGB(148, 163, 184),
-                                 juce::Colour::fromRGB(148, 163, 184),
+                                 DeckPlayer::hotCueColour(i),
+                                 DeckPlayer::hotCueColour(i),
                                  juce::Colour::fromRGB(45, 50, 65));
+    }
+
+    // F6: MAG refleja el switch por pista; azul cuando el preset está activo.
+    const int magicState = (isVideoMode || !deck.isLoaded()) ? 0 : (deck.isMagicCuesEnabled() ? 2 : 1);
+    if (magicState != magicCuesShown)
+    {
+        magicCuesShown = magicState;
+        const bool on = (magicState == 2);
+        magicCuesButton.setEnabled(magicState != 0);
+        magicCuesButton.setCustomColours(on ? juce::Colour::fromRGB(37, 99, 235) : juce::Colour::fromRGB(20, 23, 30),
+                                         on ? juce::Colours::white : juce::Colour::fromRGB(142, 149, 165),
+                                         on ? juce::Colours::white : juce::Colour::fromRGB(142, 149, 165),
+                                         on ? juce::Colour::fromRGB(37, 99, 235) : juce::Colour::fromRGB(38, 43, 56));
     }
 }
 
@@ -1719,6 +1859,35 @@ void DeckComponent::updateKeyShiftDisplay()
     }
 }
 
+void DeckComponent::refreshKeyBadge(bool force)
+{
+    // M1: en modo video el badge es la marca «YT», no la tonalidad. Sin esta
+    // guarda, languageChanged() lo fuerza a la clave de audio (:585) y
+    // getTrackKey() — que en modo video devuelve el texto del badge — termina
+    // persistiendo "--" en la columna KEY de la biblioteca.
+    if (isVideoMode)
+        return;
+
+    // F2: el badge muestra la tonalidad del tramo por el que va la reproducción.
+    // Si difiere de la tonalidad dominante de la pista se antepone «Δ» y el
+    // borde pasa al color de acento del deck.
+    const juce::String displayKey = deck.getDisplayKey();
+    const bool modulating = deck.isKeyModulating();
+    const juce::String badgeText = modulating ? juce::String::fromUTF8("Δ") + displayKey : displayKey;
+    if (!force && keyBadge.getText() == badgeText)
+        return;
+
+    keyBadge.setText(badgeText, juce::dontSendNotification);
+    const auto keyCol = deck.getDisplayKeyColour();
+    keyBadge.setColour(juce::Label::textColourId, keyCol);
+    keyBadge.setColour(juce::Label::backgroundColourId, keyCol.withAlpha(0.15f));
+    keyBadge.setColour(juce::Label::outlineColourId, modulating ? accent : keyCol.withAlpha(0.35f));
+    keyBadge.setTooltip(modulating
+        ? LanguageManager::trUtf8("Tonalidad dominante: ", "Dominant key: ") + deck.getDominantKey()
+              + LanguageManager::trUtf8(" · tramo actual: ", " · current section: ") + displayKey
+        : juce::String());
+}
+
 void DeckComponent::mouseDown(const juce::MouseEvent& e)
 {
     if (e.eventComponent == &keyShiftLabel)
@@ -1729,7 +1898,7 @@ void DeckComponent::mouseDown(const juce::MouseEvent& e)
     }
 
     // P27: clic derecho sobre un pad de hotcue → menú de borrado
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < DeckPlayer::numHotCues; ++i)
     {
         if (e.eventComponent == &hotCueButtons[static_cast<size_t>(i)] && e.mods.isPopupMenu())
         {
@@ -1751,14 +1920,39 @@ void DeckComponent::mouseDown(const juce::MouseEvent& e)
     }
 }
 
+void DeckComponent::queueStemChangeAtBoundary(int stemIndex)
+{
+    if (stemIndex < 0 || stemIndex >= 4 || !deck.isLoaded())
+        return;
+    // El borde es el fin de la sección actual (a capela en la próxima frase);
+    // sin secciones cae al fin de la pista, que nunca llega antes del final.
+    const auto* section = deck.getCurrentSection();
+    const double boundary = section != nullptr ? section->endSec : deck.getLengthInSeconds();
+    const float target = deck.getStemGain(stemIndex) > 0.5f ? 0.0f : 1.0f;
+    deck.setStemGainDeferred(stemIndex, target, boundary);
+    stemQueuedTarget[static_cast<size_t>(stemIndex)] = target;
+    refreshStemButtons();
+}
+
+void DeckComponent::resetStemQueueState()
+{
+    // L3: DeckPlayer::loadFile() llama a clearPendingActions(), pero el estado
+    // visual de «programado» vive en este componente. Sin este reinicio la pista
+    // nueva hereda un fader marcado que nunca se limpia, porque el timer solo lo
+    // borra cuando el gain coincide con el objetivo (:1738-1741) y esa acción ya
+    // no existe.
+    stemQueuedTarget.fill(-1.0f);
+    refreshStemButtons();
+}
+
 void DeckComponent::persistHotCues()
 {
     auto file = deck.getCurrentFile();
     if (!file.existsAsFile())
         return;
 
-    std::array<double, 4> cues { 0.0, 0.0, 0.0, 0.0 };
-    for (int i = 0; i < 4; ++i)
+    std::array<double, DeckPlayer::numHotCues> cues {};
+    for (int i = 0; i < DeckPlayer::numHotCues; ++i)
         if (deck.hasHotCue(i))
             cues[static_cast<size_t>(i)] = deck.getHotCue(i);
 
@@ -1837,17 +2031,9 @@ void DeckComponent::updateLabels()
         bpmLabel.setText(bpmText, juce::dontSendNotification);
         pitchBpmLabel.setText(formatBpm(curBpm), juce::dontSendNotification);
 
-        // P5: la tonalidad se detecta en segundo plano; el badge se refresca
-        // cuando llega (solo si cambió, sin repintar de más).
-        const juce::String currentKey = deck.getTrackKey();
-        if (keyBadge.getText() != currentKey)
-        {
-            keyBadge.setText(currentKey, juce::dontSendNotification);
-            const auto keyCol = deck.getTrackKeyColour();
-            keyBadge.setColour(juce::Label::textColourId, keyCol);
-            keyBadge.setColour(juce::Label::backgroundColourId, keyCol.withAlpha(0.15f));
-            keyBadge.setColour(juce::Label::outlineColourId, keyCol.withAlpha(0.35f));
-        }
+        // F2: la tonalidad del tramo actual (y la marca de modulación) llegan en
+        // segundo plano; el badge solo se repinta cuando el texto cambia.
+        refreshKeyBadge();
 
         // P5: el jog wheel se pintó con bpm=0 al cargar (análisis pendiente);
         // se refresca una sola vez cuando llega el BPM detectado.
@@ -1937,6 +2123,7 @@ void DeckComponent::timerCallback()
         }
     }
     updateLabels();
+    if (sectionPanel.refresh(!isVideoMode || videoAudioThroughMixer)) resized();
     overviewWaveform.updateWaveform();
     refreshHotCueButtons();
     refreshPerformanceButtons();
@@ -2090,6 +2277,11 @@ void DeckComponent::resized()
     // 2. Overview Waveform (28px) — también a todo el ancho.
     overviewWaveform.setBounds(area.removeFromTop(28));
     area.removeFromTop(6);
+    if (sectionPanel.isVisible())
+    {
+        sectionPanel.setBounds(area.removeFromTop(22));
+        area.removeFromTop(4);
+    }
 
     // P62: en ONDA la columna del pitch se reserva recién debajo de la
     // overview: tapa el espacio inferior, nunca el título ni la onda de arriba.
@@ -2112,14 +2304,17 @@ void DeckComponent::resized()
 
     // 2b. Hot Cue pads row (28px)
     auto hotCueRow = area.removeFromBottom(28);
-    hotCueRowLabel.setBounds(hotCueRow.removeFromLeft(narrow(62)).reduced(2, 0));
+    hotCueRowLabel.setBounds(hotCueRow.removeFromLeft(narrow(56)).reduced(2, 0));
+    hotCueRow.removeFromLeft(2);
+    magicCuesButton.setBounds(hotCueRow.removeFromLeft(narrow(34)).reduced(1, 0));
     hotCueRow.removeFromLeft(4);
-    int padW = (hotCueRow.getWidth() - 18) / 4;
-    for (int i = 0; i < 4; ++i)
+    const int padGap = 4;
+    const int padW = juce::jmax(1, (hotCueRow.getWidth() - padGap * (DeckPlayer::numHotCues - 1)) / DeckPlayer::numHotCues);
+    for (int i = 0; i < DeckPlayer::numHotCues; ++i)
     {
         hotCueButtons[static_cast<size_t>(i)].setBounds(hotCueRow.removeFromLeft(padW).reduced(2, 0));
-        if (i < 3)
-            hotCueRow.removeFromLeft(6);
+        if (i < DeckPlayer::numHotCues - 1)
+            hotCueRow.removeFromLeft(padGap);
     }
     area.removeFromBottom(6);
 
@@ -2157,6 +2352,9 @@ void DeckComponent::resized()
     jumpBackButton.setBounds(perfRow.removeFromLeft(narrow(26)).reduced(1, 0));
     jumpSizeButton.setBounds(perfRow.removeFromLeft(narrow(32)).reduced(1, 0));
     jumpFwdButton.setBounds(perfRow.removeFromLeft(narrow(26)).reduced(1, 0));
+    // F5: SEC/JMP al lado del beat jump; ROLL conserva el resto del ancho.
+    phraseLoopButton.setBounds(perfRow.removeFromLeft(narrow(30)).reduced(1, 0));
+    phraseJumpButton.setBounds(perfRow.removeFromLeft(narrow(28)).reduced(1, 0));
     slipToggleButton.setBounds(perfRow.removeFromRight(narrow(42)).reduced(1, 0));
     rollSizeButton.setBounds(perfRow.removeFromRight(narrow(34)).reduced(1, 0));
     // P66: ROLL ocupa todo el ancho que queda entre Beat Jump y los botones
@@ -2167,7 +2365,32 @@ void DeckComponent::resized()
     // 3. Zona inferior: barra de transporte (36 px) y, en ONDA, una fila KEY
     // (28 px) DEBAJO de PLAY|CUE|SYNC. Se saca un solo bloque y se reparte de
     // arriba abajo para que el orden visual sea correcto (P73b).
-    const int bottomHeight = ondaMode ? 36 + 8 + 28 + 8 : 36;
+    // F12: en ventanas bajas este bloque era lo último en tallarse y la fila
+    // KEY/GRID se quedaba en ~4 px. Primero se comen los aires (8 -> 4) y luego
+    // la fila, con un mínimo legible de 20 px; el déficit restante lo absorbe
+    // el jog wheel.
+    int keyGap = 8, keyRowH = 28, keyAir = 8;
+    if (ondaMode)
+    {
+        const int wanted = 36 + keyGap + keyRowH + keyAir;
+        if (const int avail = area.getHeight(); avail < wanted)
+        {
+            keyGap = keyAir = 4;
+            // L6: el suelo de 20 px se aplicaba al PEDIDO, no a lo que realmente
+            // había. Con avail < 64 el bottomHeight seguía superando al área y
+            // removeFromTop() dejaba la fila KEY en rectángulos vacíos (0 px)
+            // aunque el transporte sobreviviera. Si no cabe transporte + aires +
+            // fila mínima, la fila se sacrifica entera en vez de dibujarse rota.
+            if (avail >= 36 + keyGap + keyAir + 20)
+                keyRowH = avail - 36 - keyGap - keyAir;
+            else
+                keyRowH = keyAir = 0;
+        }
+    }
+    // L6: clamp al alto disponible real, en ambos modos (antes el modo clásico
+    // pedía 36 px fijos sin mirar cuánto quedaba tras el workspace central).
+    const int bottomHeight = juce::jmin(ondaMode ? 36 + keyGap + keyRowH + keyAir : 36,
+                                        area.getHeight());
     auto bottomSection = area.removeFromBottom(bottomHeight);
     auto bottomBar = bottomSection.removeFromTop(36);
     int thirdW = (bottomBar.getWidth() - 16) / 3;
@@ -2192,12 +2415,14 @@ void DeckComponent::resized()
         loopBeatsButton.setBounds(loopArea);
     }
 
-    if (ondaMode)
+    // L6: keyRowH == 0 significa «fila sacrificada»; con un rectángulo vacío el
+    // cellW quedaba negativo y removeFromLeft(negativo) ensanchaba los botones.
+    if (ondaMode && keyRowH > 0)
     {
-        bottomSection.removeFromTop(8); // separación entre transporte y KEY
+        bottomSection.removeFromTop(keyGap); // separación entre transporte y KEY
         // P73b: esta fila se reparte DESPUÉS del transporte, así que queda
         // debajo de PLAY|CUE|SYNC (no encima como en el intento anterior).
-        auto keyRow = bottomSection.removeFromTop(28);
+        auto keyRow = bottomSection.removeFromTop(keyRowH);
         const int cellW = (keyRow.getWidth() - 16) / 3;
         keyLockButton.setBounds(keyRow.removeFromLeft(cellW).reduced(2, 0));
         keyRow.removeFromLeft(8);
@@ -2210,7 +2435,7 @@ void DeckComponent::resized()
 
         gridButton.setText(LanguageManager::trUtf8("BEAT GRID", "BEAT GRID"));
         gridButton.setBounds(keyRow.removeFromLeft(cellW).reduced(2, 0));
-        bottomSection.removeFromTop(8); // aire inferior
+        bottomSection.removeFromTop(keyAir); // aire inferior
     }
 
     // 4. Center Workspace: Jog Wheel + Pitch Section
