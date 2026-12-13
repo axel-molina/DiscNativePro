@@ -238,6 +238,7 @@ bool OnnxStemEngine::separate(const juce::File& audioFile, const juce::File& out
     juce::String err;
     if (!init(&err))
         return false;
+    progress.store (0.0f);
     auto cancelled = [&shouldCancel]() { return shouldCancel && shouldCancel(); };
     if (cancelled())
         return false;
@@ -318,6 +319,9 @@ bool OnnxStemEngine::separate(const juce::File& audioFile, const juce::File& out
     // Chunks cada kStep; los que desbordan la pista leen muestras reflejadas.
     for (int64_t pos = 0; pos < total && !failed; pos += kStep)
     {
+        if (total > 0)
+            progress.store (juce::jlimit (0.0f, 1.0f, (float) pos / (float) total));
+
         for (int64_t i = 0; i < kChunk; ++i)
         {
             const auto idx = reflectIndex(pos + i);

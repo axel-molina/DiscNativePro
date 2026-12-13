@@ -1,4 +1,5 @@
 #include "StemSeparationService.h"
+#include "TwoStemEngine.h"
 #include "LibraryCacheManager.h"
 #include "OnnxStemEngine.h"
 
@@ -26,8 +27,16 @@ StemSeparationService::~StemSeparationService()
 
 juce::File StemSeparationService::stemsRoot()
 {
-    auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                   .getChildFile("Application Support/DiscNativePro/stems");
+    // En Windows la ruta era la de macOS ("Application Support"), que crea una
+    // carpeta rara dentro de Roaming y hacia que createDirectory() fallara: no
+    // se escribia ninguna cache. Cada plataforma usa su convencion.
+#if JUCE_MAC
+    auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                   .getChildFile ("Application Support/DiscNativePro/stems");
+#else
+    auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                   .getChildFile ("DiscNativePro/stems");
+#endif
     dir.createDirectory();
     return dir;
 }
@@ -260,6 +269,17 @@ void StemSeparationService::enqueueBatchAsync(const std::vector<juce::File>& fil
     });
 }
 
+float StemSeparationService::getProgress()
+{
+    const float fast = twoStemProgress.load();
+    if (fast >= 0.0f)
+        return fast;
+
+    std::lock_guard<std::mutex> lock (stateMutex);
+    if (engine == nullptr || processingFirma.isEmpty())
+        return -1.0f;
+    return engine->getProgress();
+}
 StemSeparationService::Status StemSeparationService::getStatus(const juce::File& audioFile)
 {
     if (stemsDirFor(audioFile).isNotEmpty())
@@ -326,6 +346,91 @@ void StemSeparationService::shutdown()
     engine->shutdown();
 }
 
+// Preparacion rapida de la cache 2-stem (voces/instrumental) con el motor
+// ligero por GPU: de una pasada, sin depender de que suene la pista entera.
+bool StemSeparationService::prepareTwoStem (const juce::File& audioFile)
+{
+    if (! audioFile.existsAsFile() || ! TwoStemEngine::isModelAvailable())
+        return false;
+
+    const auto outDir = stems2CacheDirFor (audioFile);
+    outDir.getParentDirectory().createDirectory();
+    outDir.createDirectory();
+    juce::AudioFormatManager fmt;
+    fmt.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader (fmt.createReaderFor (audioFile));
+    if (reader == nullptr)
+        return false;
+
+    TwoStemEngine eng;
+    juce::String err;
+    if (! eng.init (&err))
+        return false;
+
+    const auto tmpV = outDir.getChildFile ("vocals.part.wav");
+    const auto tmpI = outDir.getChildFile ("instrumental.part.wav");
+    tmpV.deleteFile();
+    tmpI.deleteFile();
+
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatWriter> wV (wav.createWriterFor (new juce::FileOutputStream (tmpV), 44100.0, 2, 16, {}, 0));
+    std::unique_ptr<juce::AudioFormatWriter> wI (wav.createWriterFor (new juce::FileOutputStream (tmpI), 44100.0, 2, 16, {}, 0));
+    if (wV == nullptr || wI == nullptr)
+        return false;
+
+    constexpr int kFeed = 32768;
+    constexpr int kOutCap = kFeed + 200000;
+    std::vector<float> inL ((size_t) kFeed), inR ((size_t) kFeed);
+    std::vector<float> oVL ((size_t) kOutCap), oVR ((size_t) kOutCap),
+                       oIL ((size_t) kOutCap), oIR ((size_t) kOutCap);
+
+    const juce::int64 srcLen = reader->lengthInSamples;
+    twoStemProgress.store (0.0f);
+    double rd = 0.0;
+    juce::AudioBuffer<float> win;
+
+    auto writeOut = [&] (int n)
+    {
+        if (n <= 0) return;
+        const float* vc[2] = { oVL.data(), oVR.data() };
+        const float* ic[2] = { oIL.data(), oIR.data() };
+        wV->writeFromFloatArrays (vc, 2, n);
+        wI->writeFromFloatArrays (ic, 2, n);
+    };
+
+    while (rd < (double) srcLen)
+    {
+        const int n = (int) juce::jmin ((double) kFeed, (double) srcLen - rd);
+        if (n <= 0) break;
+
+        win.setSize (2, n + 4, false, false, false);
+        reader->read (&win, 0, n, (juce::int64) rd, true, true);
+        for (int i = 0; i < n; ++i)
+        {
+            inL[(size_t) i] = win.getSample (0, i);
+            inR[(size_t) i] = win.getSample (1, i);
+        }
+
+        writeOut (eng.process (inL.data(), inR.data(), n,
+                               oVL.data(), oVR.data(), oIL.data(), oIR.data(), kOutCap));
+        rd += (double) n;
+        if (srcLen > 0)
+            twoStemProgress.store (juce::jlimit (0.0f, 0.95f, (float) (rd / (double) srcLen)));
+    }
+
+    writeOut (eng.flush (oVL.data(), oVR.data(), oIL.data(), oIR.data(), kOutCap));
+
+    wV.reset();
+    wI.reset();
+
+    if (! tmpV.moveFileTo (outDir.getChildFile ("vocals.wav")))
+    { twoStemProgress.store (-1.0f); return false; }
+    if (! tmpI.moveFileTo (outDir.getChildFile ("instrumental.wav")))
+    { twoStemProgress.store (-1.0f); return false; }
+
+    twoStemProgress.store (1.0f);
+    return true;
+}
 bool StemSeparationService::separateOne(const juce::File& audioFile, const juce::String& firma)
 {
     if (threadShouldExit())

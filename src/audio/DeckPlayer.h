@@ -340,7 +340,7 @@ private:
     // [max(origin, writeEnd - anillo), writeEnd) en muestras absolutas 44.1k.
     // Coordinación lock-free: el worker publica writeEnd DESPUÉS de escribir
     // los samples (release), el callback lee solo lo cubierto.
-    static constexpr int stems2RingSamples = 44100 * 20; // ~20 s (7 MB por deck)
+    static constexpr int stems2RingSamples = 44100 * 30; // ~20 s (7 MB por deck)
     std::atomic<bool> stems2Engaged { false };
     std::atomic<bool> stems2CanStart { false }; // pista capaz de 2-stem, worker sin arrancar
     std::atomic<bool> stems2Active { false };

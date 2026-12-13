@@ -400,6 +400,21 @@ bool TwoStemEngine::init(juce::String* error)
     // ORTCHAR_T es wchar_t en Windows y char en macOS/Linux: convertir según plataforma.
 #if JUCE_WINDOWS
     const juce::CharPointer_UTF16 modelPathUtf16 (model.getFullPathName().toUTF16());
+    // GPU por DirectML si el runtime lo trae. Si falla, se queda en CPU.
+    {
+        using DmlAppendFn = OrtStatus* (*) (OrtSessionOptions*, int);
+        static juce::DynamicLibrary ortLib ("onnxruntime.dll");
+
+        if (ortLib.getNativeHandle() != nullptr)
+        {
+            auto fn = reinterpret_cast<DmlAppendFn> (
+                ortLib.getFunction ("OrtSessionOptionsAppendExecutionProvider_DML"));
+
+            if (fn != nullptr)
+                if (auto* st = fn (impl->options, 0))
+                    api->ReleaseStatus (st);
+        }
+    }
     ORT_CHECK(api->CreateSession(impl->env, reinterpret_cast<const ORTCHAR_T*> (modelPathUtf16.getAddress()),
                                  impl->options, &impl->session), error);
 #else

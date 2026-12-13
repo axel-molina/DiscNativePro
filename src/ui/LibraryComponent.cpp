@@ -419,7 +419,16 @@ public:
                 g.fillRoundedRectangle(stemsArea.toFloat(), 3.0f);
                 g.setColour(ready ? juce::Colour::fromRGB(74, 222, 128) : juce::Colour::fromRGB(251, 191, 36));
                 g.setFont(juce::FontOptions(7.5f, juce::Font::bold));
-                g.drawText(ready ? "STEMS" : "SEP", stemsArea, juce::Justification::centred, false);
+
+                // Mientras se separa, el badge muestra el porcentaje real.
+                juce::String badgeText = ready ? "STEMS" : "SEP";
+                if (! ready)
+                {
+                    const float pr = StemSeparationService::getInstance().getProgress();
+                    if (pr >= 0.0f)
+                        badgeText = "SEP " + juce::String((int) juce::jlimit(0.0f, 100.0f, pr * 100.0f)) + "%";
+                }
+                g.drawText(badgeText, stemsArea, juce::Justification::centred, false);
             }
 
             // BPM badge or status tag
@@ -2386,7 +2395,7 @@ void LibraryComponent::showTrackContextMenu(int rowNumber)
     const auto& store = PlaylistStore::getInstance();
     auto playlists = store.getPlaylists();
 
-    enum { idEditGrid = 3, idRemove = 1, idNew = 2, idDeleteFile = 4, idFirstPlaylist = 100 };
+    enum { idEditGrid = 3, idRemove = 1, idNew = 2, idDeleteFile = 4, idPrepStems = 5, idFirstPlaylist = 100 };
 
     juce::PopupMenu m;
     // P45 (Notion #21): edición de BPM/beat grid estilo Virtual DJ — aplica
@@ -2394,6 +2403,13 @@ void LibraryComponent::showTrackContextMenu(int rowNumber)
     m.addItem(idEditGrid,
               LanguageManager::trUtf8("Editar BPM / beat grid", "Edit BPM / beat grid"),
               true, false);
+    // Preparar los stems de esta pista (se separan y se guardan en disco, para
+    // que la proxima carga sea instantanea).
+    m.addItem(idPrepStems,
+              LanguageManager::trUtf8("Preparar stems (rapido: voz + instrumental)",
+                                      "Prepare stems (fast: vocals + instrumental)"),
+              true, false);
+
     if (inPlaylistView)
         m.addItem(idRemove,
                   LanguageManager::trUtf8("Quitar de esta playlist", "Remove from this playlist"),
@@ -2427,6 +2443,20 @@ void LibraryComponent::showTrackContextMenu(int rowNumber)
             if (result == idEditGrid && onEditTrackGrid)
             {
                 onEditTrackGrid(clickedFile);
+                return;
+            }
+
+            if (result == idPrepStems)
+            {
+                // Motor ligero (2 stems, GPU) en segundo plano: deja la cache en
+                // disco y la proxima carga trae los stems sin calcular nada.
+                auto file = clickedFile;
+                LibraryCacheManager::getInstance().updateStemsStatus(file, "processing", {});
+                juce::Thread::launch([file]()
+                {
+                    const bool ok = StemSeparationService::getInstance().prepareTwoStem(file);
+                    LibraryCacheManager::getInstance().updateStemsStatus(file, ok ? "ready" : "", {});
+                });
                 return;
             }
 

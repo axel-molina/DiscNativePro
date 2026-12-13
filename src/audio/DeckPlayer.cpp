@@ -217,6 +217,10 @@ bool DeckPlayer::loadFile(const juce::File& audioFile)
     // P22: stems. Solo pistas de duración razonable (mezclas largas no caben
     // en RAM). Si ya están separados se cargan a buffers; si no, se encola la
     // separación (queda lista para la próxima carga).
+    // El modo guardado manda: el flag en memoria podia quedarse desfasado y
+    // una pista en modo Rapido se trataba como Completo (sin fila de STEMS).
+    stemsPrecompute4.store(loadStemsModeDefault());
+
     const auto stemDir = StemSeparationService::stemsDirFor(audioFile);
     const double durSec = trackDurationSeconds.load();
     if (stemDir.isNotEmpty() && durSec > 0.0 && durSec <= 900.0)
@@ -1308,8 +1312,14 @@ void DeckPlayer::ensureStems2Started()
 
     // Arrancar EN EL PUNTO ACTUAL: si se pulsa STEMS a mitad de pista, empezar
     // en 0 obliga a separar todo lo anterior antes de que se oiga nada.
+    // Si se pulsa STEMS al principio de la pista se arranca en 0: asi el worker
+    // recorre la pista entera y ESCRIBE LA CACHE (vocals.wav / instrumental.wav).
+    // La proxima carga es instantanea y sin GPU, como hace VirtualDJ.
+    // Si se pulsa a mitad, se arranca en el cursor para que suene ya (sin cache).
     const double posSec = juce::jmax(0.0, getPosition());
-    const auto origin44 = (juce::int64) (posSec * 44100.0);
+    const bool fromStart = posSec < 2.0;
+    const auto origin44 = fromStart ? (juce::int64) 0
+                                    : (juce::int64) (posSec * 44100.0);
 
     s2Origin44.store(origin44);
     s2WriteEnd44.store(origin44);
@@ -1345,8 +1355,8 @@ void DeckPlayer::startStems2Stream(std::shared_ptr<juce::AudioFormatReader> read
 
         const double origRate = origFileSampleRate > 0.0 ? origFileSampleRate : 44100.0;
         const juce::int64 totalSrc = reader->lengthInSamples;
-        constexpr int kFeed = 16384;                // muestras 44.1k por pasada
-        constexpr juce::int64 kAhead44 = 44100 * 8; // ventana de adelanto
+        constexpr int kFeed = 32768;                // muestras 44.1k por pasada
+        constexpr juce::int64 kAhead44 = 44100 * 15; // ventana de adelanto
         constexpr int kOutCap = kFeed + TwoStemEngine::latencySamples + 4096;
 
         std::vector<float> inL((size_t)kFeed), inR((size_t)kFeed);
