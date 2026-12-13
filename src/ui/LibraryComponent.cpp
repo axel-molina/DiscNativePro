@@ -410,11 +410,19 @@ public:
             numArea.removeFromRight(20);
 
             // P22: badge de stems (verde = ready, ámbar = processing; oculto si no hay)
-            const auto stemsStatus = LibraryCacheManager::getInstance().getStemsStatus(track.file);
-            if (stemsStatus == "ready" || stemsStatus == "processing")
+            // El estado sale del SERVICIO (vivo) y no solo de la cache: la cache
+            // no se guardaba a tiempo y el badge no aparecia mientras separaba.
+            const auto svcStatus = StemSeparationService::getInstance().getStatus(track.file);
+            const auto cachedStatus = LibraryCacheManager::getInstance().getStemsStatus(track.file);
+            const bool stemsReady = (svcStatus == StemSeparationService::Status::Ready) || cachedStatus == "ready";
+            const bool stemsWorking = (svcStatus == StemSeparationService::Status::Processing)
+                                       || (svcStatus == StemSeparationService::Status::Queued)
+                                       || cachedStatus == "processing";
+
+            if (stemsReady || stemsWorking)
             {
                 auto stemsArea = numArea.removeFromRight(30).reduced(1, 6);
-                const bool ready = stemsStatus == "ready";
+                const bool ready = stemsReady;
                 g.setColour((ready ? juce::Colour::fromRGB(34, 197, 94) : juce::Colour::fromRGB(245, 158, 11)).withAlpha(0.14f));
                 g.fillRoundedRectangle(stemsArea.toFloat(), 3.0f);
                 g.setColour(ready ? juce::Colour::fromRGB(74, 222, 128) : juce::Colour::fromRGB(251, 191, 36));
@@ -2188,10 +2196,18 @@ void LibraryComponent::paintCell(juce::Graphics& g, int rowNumber, int columnId,
         case 3: // Título (+ badge SEP/STEMS reservado a la derecha)
         {
             auto titleArea = cellBounds;
-            const auto stemsStatus = LibraryCacheManager::getInstance().getStemsStatus(track.file);
-            if (stemsStatus == "ready" || stemsStatus == "processing")
+            // El estado sale del SERVICIO (vivo) y no solo de la cache: la cache
+            // no se guardaba a tiempo y el badge no aparecia mientras separaba.
+            const auto svcStatus = StemSeparationService::getInstance().getStatus(track.file);
+            const auto cachedStatus = LibraryCacheManager::getInstance().getStemsStatus(track.file);
+            const bool stemsReady = (svcStatus == StemSeparationService::Status::Ready) || cachedStatus == "ready";
+            const bool stemsWorking = (svcStatus == StemSeparationService::Status::Processing)
+                                       || (svcStatus == StemSeparationService::Status::Queued)
+                                       || cachedStatus == "processing";
+
+            if (stemsReady || stemsWorking)
             {
-                const bool ready = stemsStatus == "ready";
+                const bool ready = stemsReady;
                 auto pill = titleArea.removeFromRight(46).reduced(3, 8).toFloat();
                 g.setColour((ready ? juce::Colour::fromRGB(34, 197, 94) : juce::Colour::fromRGB(245, 158, 11)).withAlpha(0.14f));
                 g.fillRoundedRectangle(pill, 3.0f);
@@ -2406,8 +2422,8 @@ void LibraryComponent::showTrackContextMenu(int rowNumber)
     // Preparar los stems de esta pista (se separan y se guardan en disco, para
     // que la proxima carga sea instantanea).
     m.addItem(idPrepStems,
-              LanguageManager::trUtf8("Preparar stems (rapido: voz + instrumental)",
-                                      "Prepare stems (fast: vocals + instrumental)"),
+              LanguageManager::trUtf8("Preparar stems (4 stems)",
+                                      "Prepare stems (4 stems)"),
               true, false);
 
     if (inPlaylistView)
@@ -2450,13 +2466,7 @@ void LibraryComponent::showTrackContextMenu(int rowNumber)
             {
                 // Motor ligero (2 stems, GPU) en segundo plano: deja la cache en
                 // disco y la proxima carga trae los stems sin calcular nada.
-                auto file = clickedFile;
-                LibraryCacheManager::getInstance().updateStemsStatus(file, "processing", {});
-                juce::Thread::launch([file]()
-                {
-                    const bool ok = StemSeparationService::getInstance().prepareTwoStem(file);
-                    LibraryCacheManager::getInstance().updateStemsStatus(file, ok ? "ready" : "", {});
-                });
+                StemSeparationService::getInstance().maybeEnqueue(clickedFile);
                 return;
             }
 

@@ -27,20 +27,11 @@ StemSeparationService::~StemSeparationService()
 
 juce::File StemSeparationService::stemsRoot()
 {
-    // En Windows la ruta era la de macOS ("Application Support"), que crea una
-    // carpeta rara dentro de Roaming y hacia que createDirectory() fallara: no
-    // se escribia ninguna cache. Cada plataforma usa su convencion.
-#if JUCE_MAC
-    auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                   .getChildFile ("Application Support/DiscNativePro/stems");
-#else
-    auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                   .getChildFile ("DiscNativePro/stems");
-#endif
+    auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                   .getChildFile("Application Support/DiscNativePro/stems");
     dir.createDirectory();
     return dir;
 }
-
 juce::String StemSeparationService::signatureFor(const juce::File& audioFile)
 {
     const auto canonical = audioFile.getFullPathName();
