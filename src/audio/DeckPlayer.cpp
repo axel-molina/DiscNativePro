@@ -1306,11 +1306,16 @@ void DeckPlayer::ensureStems2Started()
         ring.clear();
     }
 
-    s2Origin44.store(0);
-    s2WriteEnd44.store(0);
+    // Arrancar EN EL PUNTO ACTUAL: si se pulsa STEMS a mitad de pista, empezar
+    // en 0 obliga a separar todo lo anterior antes de que se oiga nada.
+    const double posSec = juce::jmax(0.0, getPosition());
+    const auto origin44 = (juce::int64) (posSec * 44100.0);
+
+    s2Origin44.store(origin44);
+    s2WriteEnd44.store(origin44);
     stems2Engaged.store(true);
     stems2Active.store(true);
-    startStems2Stream(std::move(reader), audioFile, 0, analysis->generation.load());
+    startStems2Stream(std::move(reader), audioFile, origin44, analysis->generation.load());
 }
 void DeckPlayer::startStems2Stream(std::shared_ptr<juce::AudioFormatReader> reader,
                                    const juce::File& audioFile, juce::int64 startOrigin44,

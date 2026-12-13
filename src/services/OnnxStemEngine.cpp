@@ -172,8 +172,13 @@ bool OnnxStemEngine::init(juce::String* error, bool preferCoreML)
 
     // Deja 2 cores libres al hilo de audio.
     const int hw = (int)std::thread::hardware_concurrency();
-    (void)api->SetIntraOpNumThreads(impl->options, hw > 4 ? hw - 2 : 2);
+    // Igual que en 2-stem: no comerse la maquina (hw-2 = 6 hilos) y no dejar
+    // los hilos girando entre inferencias.
+    const int intra = juce::jlimit(1, 4, (hw + 1) / 2);
+    (void)api->SetIntraOpNumThreads(impl->options, intra);
     (void)api->SetInterOpNumThreads(impl->options, 1);
+    (void)api->AddSessionConfigEntry(impl->options, "session.intra_op.allow_spinning", "0");
+    (void)api->AddSessionConfigEntry(impl->options, "session.intra_op.force_spinning_stop", "0");
     // Inferencia bit a bit reproducible entre corridas (re-separación de una
     // pista debe dar los mismos stems).
     (void)api->AddSessionConfigEntry(impl->options, "session.deterministic_compute", "1");

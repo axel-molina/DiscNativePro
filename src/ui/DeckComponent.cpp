@@ -1969,7 +1969,7 @@ void DeckComponent::timerCallback()
     }
     // La fila aparece con 4-stem listo (P22) o con 2-stem activo (P25:
     // streaming/caché — visible desde la carga, antes de dar play).
-    const bool stemsRowVisible = deck.isStemsReady() || deck.isStems2Engaged();
+    const bool stemsRowVisible = deck.isStemsReady() || deck.isStems2Capable();
     if (stemsRowVisible != stemsRowShown)
         resized();
 }
@@ -2137,7 +2137,7 @@ void DeckComponent::resized()
     // 2c-bis. Fila de stems (22px, solo si la pista tiene stems listos).
     // Sin visibilidad explícita los botones quedaban con sus bounds viejos
     // superpuestos a HOT CUE al cambiar a una pista sin stems.
-    stemsRowShown = deck.isStemsReady() || deck.isStems2Engaged();
+    stemsRowShown = deck.isStemsReady() || deck.isStems2Capable();
     stemsMasterButton.setVisible(stemsRowShown);
     for (auto& stemButton : stemButtons)
         stemButton.setVisible(stemsRowShown);

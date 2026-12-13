@@ -361,8 +361,17 @@ bool TwoStemEngine::init(juce::String* error)
     ORT_CHECK(api->CreateSessionOptions(&impl->options), error);
 
     const int hw = (int) std::thread::hardware_concurrency();
-    (void) api->SetIntraOpNumThreads(impl->options, hw > 4 ? hw - 2 : 2);
+    // Hilos: hw-2 dejaba 6 en un equipo de 8 y el motor se comia la maquina
+    // entera, con el hilo de audio compitiendo. Con la mitad basta para ir muy
+    // por encima de tiempo real en 2-stem.
+    const int intra = juce::jlimit(1, 4, (hw + 1) / 2);
+    (void) api->SetIntraOpNumThreads(impl->options, intra);
     (void) api->SetInterOpNumThreads(impl->options, 1);
+
+    // Sin esto ONNX deja los hilos GIRANDO (busy-wait) entre inferencias: el
+    // proceso se queda al 100% por nucleo aunque no haya nada que separar.
+    (void) api->AddSessionConfigEntry(impl->options, "session.intra_op.allow_spinning", "0");
+    (void) api->AddSessionConfigEntry(impl->options, "session.intra_op.force_spinning_stop", "0");
 
     // CoreML EP con la config EXACTA del Gate 0 (17x realtime): MLProgram +
     // CPUAndNeuralEngine + cache. RequireStaticInputShapes se descartó — con
