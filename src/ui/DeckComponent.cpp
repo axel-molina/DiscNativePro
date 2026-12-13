@@ -1571,7 +1571,7 @@ void DeckComponent::refreshStemButtons()
 {
     // P25: en modo 2-stem (streaming o caché) la fila es VOC/INST; el 4-stem
     // (P22) muestra VOC/DRM/BAS/OTH. El cambio de modo rotula y muestra/oculta.
-    const bool twoStem = deck.isStems2Engaged() && !deck.isStemsReady();
+    const bool twoStem = deck.isStems2Capable() && !deck.isStemsReady();
     if (twoStem != stems2ModeShown)
     {
         stems2ModeShown = twoStem;
@@ -1621,16 +1621,27 @@ void DeckComponent::refreshStemButtons()
             continue;
         stemButtonShown[static_cast<size_t>(i)] = state;
         auto& b = stemButtons[static_cast<size_t>(i)];
+
+        // Color por stem: verde VOC, ambar DRM/INST, azul BAS, violeta OTH.
+        // Encendido = bloque de color solido; apagado = mismo tono muy atenuado.
+        static const juce::Colour stemCols[4] = {
+            juce::Colour::fromRGB(34, 197, 94),
+            juce::Colour::fromRGB(245, 158, 11),
+            juce::Colour::fromRGB(59, 130, 246),
+            juce::Colour::fromRGB(168, 85, 247)
+        };
+        const auto stemCol = stemCols[(size_t) juce::jlimit(0, 3, i)];
+
         if (lit)
-            b.setCustomColours(juce::Colour::fromRGB(30, 34, 44),
-                               juce::Colour::fromRGB(220, 224, 232),
-                               juce::Colour::fromRGB(220, 224, 232),
-                               juce::Colour::fromRGB(48, 54, 70));
+            b.setCustomColours(stemCol,
+                               juce::Colours::black,
+                               juce::Colours::black,
+                               stemCol.brighter(0.35f));
         else
-            b.setCustomColours(juce::Colour::fromRGB(18, 20, 26),
-                               juce::Colour::fromRGB(100, 106, 120),
-                               juce::Colour::fromRGB(100, 106, 120),
-                               juce::Colour::fromRGB(30, 34, 42));
+            b.setCustomColours(juce::Colour::fromRGB(18, 20, 26).interpolatedWith(stemCol, 0.10f),
+                               stemCol.withAlpha(0.62f),
+                               stemCol.withAlpha(0.62f),
+                               stemCol.withAlpha(0.22f));
     }
 }
 
