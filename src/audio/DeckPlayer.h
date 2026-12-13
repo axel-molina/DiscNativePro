@@ -105,17 +105,25 @@ public:
     void setStems2Active(bool on) { if (stems2Engaged.load()) stems2Active.store(on); }
     bool isStems2Covered() const { return stems2Covered.load(); }
     bool isStems2Cached() const  { return stems2Cached.load(); }
+    // Arranque perezoso: la pista puede usar 2-stem, pero el worker (ONNX en
+    // streaming, ~200 MB y CPU continua por deck) no arranca hasta que se pide.
+    bool isStems2Capable() const { return stems2Engaged.load() || stems2CanStart.load(); }
+    void ensureStems2Started();
     // Master de stems con conocimiento de modo: 4-stem (P22) si está listo,
     // 2-stem en caso contrario. UI y MIDI lo comparten.
-    bool isStemsMasterAvailable() const { return isStemsReady() || isStems2Engaged(); }
+    bool isStemsMasterAvailable() const { return isStemsReady() || isStems2Capable(); }
     bool isStemsMasterActive() const
     {
         return isStemsReady() ? isStemsActive() : isStems2Active();
     }
     void toggleStemsMaster()
     {
-        if (isStemsReady()) setStemsActive(!isStemsActive());
-        else setStems2Active(!isStems2Active());
+        if (isStemsReady()) { setStemsActive(!isStemsActive()); return; }
+
+        // Primera pulsacion con arranque perezoso: enciende el worker ahora.
+        if (!stems2Engaged.load() && stems2CanStart.load()) { ensureStems2Started(); return; }
+
+        setStems2Active(!isStems2Active());
     }
 
     // P25 Fase D: modo de stems para pistas nuevas.
@@ -334,6 +342,7 @@ private:
     // los samples (release), el callback lee solo lo cubierto.
     static constexpr int stems2RingSamples = 44100 * 20; // ~20 s (7 MB por deck)
     std::atomic<bool> stems2Engaged { false };
+    std::atomic<bool> stems2CanStart { false }; // pista capaz de 2-stem, worker sin arrancar
     std::atomic<bool> stems2Active { false };
     std::atomic<bool> stems2Covered { false };
     std::atomic<juce::int64> s2Origin44 { 0 };   // muestra 44.1k del slot 0

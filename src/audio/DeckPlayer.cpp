@@ -206,6 +206,7 @@ bool DeckPlayer::loadFile(const juce::File& audioFile)
         stems2Covered.store(false);
         stems2Cached.store(false);
         stems2CacheDone.store(false); // nueva pista: el worker puede armar caché otra vez
+        stems2CanStart.store(false);
         stems2CacheLen44 = 0;
         for (auto& b : stems2CacheBuf)
             b.setSize(2, 0, false, false, true);
@@ -232,25 +233,10 @@ bool DeckPlayer::loadFile(const juce::File& audioFile)
     }
     else if (!stemsPrecompute4.load() && TwoStemEngine::isModelAvailable() && durSec > 0.0)
     {
-        // P25: modo Rápido (default) — sin 4-stem precalculado el 2-stem corre
-        // en streaming durante la reproducción y htdemucs no se encola.
-        auto sepReader = std::shared_ptr<juce::AudioFormatReader>(formatManager.createReaderFor(audioFile));
-        if (sepReader != nullptr)
-        {
-            for (auto& ring : stems2Ring)
-            {
-                ring.setSize(2, stems2RingSamples, false, false, true);
-                ring.clear();
-            }
-            s2Origin44.store(0);
-            s2WriteEnd44.store(0);
-            stems2Engaged.store(true);
-            startStems2Stream(std::move(sepReader), audioFile, 0, generation);
-        }
-        else
-        {
-            StemSeparationService::getInstance().maybeEnqueue(audioFile);
-        }
+        // P25 modo Rapido. Arranque PEREZOSO: aqui solo se marca que la pista
+        // puede usar 2-stem. El worker (ONNX en streaming, ~200 MB y CPU
+        // continua por deck) no se lanza hasta que se pulsa STEMS.
+        stems2CanStart.store(true);
     }
     else
     {
@@ -1297,6 +1283,35 @@ void DeckPlayer::saveStemsModeDefault(bool precompute4)
     }
 }
 
+void DeckPlayer::ensureStems2Started()
+{
+    if (!stems2CanStart.load() || stems2Engaged.load())
+    {
+        if (stems2Engaged.load())
+            stems2Active.store(true);
+        return;
+    }
+
+    const auto audioFile = getCurrentFile();
+    if (!audioFile.existsAsFile() || !TwoStemEngine::isModelAvailable())
+        return;
+
+    auto reader = std::shared_ptr<juce::AudioFormatReader>(formatManager.createReaderFor(audioFile));
+    if (reader == nullptr)
+        return;
+
+    for (auto& ring : stems2Ring)
+    {
+        ring.setSize(2, stems2RingSamples, false, false, true);
+        ring.clear();
+    }
+
+    s2Origin44.store(0);
+    s2WriteEnd44.store(0);
+    stems2Engaged.store(true);
+    stems2Active.store(true);
+    startStems2Stream(std::move(reader), audioFile, 0, analysis->generation.load());
+}
 void DeckPlayer::startStems2Stream(std::shared_ptr<juce::AudioFormatReader> reader,
                                    const juce::File& audioFile, juce::int64 startOrigin44,
                                    int generation)
