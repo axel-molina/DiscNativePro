@@ -56,6 +56,16 @@ juce::File appSupportDir()
 #endif
 }
 
+// Issue #6: los thread pools de ONNX giran en busy-wait por defecto
+// (kOrtSessionOptionsConfigAllow{Intra,Inter}OpSpinning = "1" salvo builds
+// ORT_CLIENT_PACKAGE_BUILD), así que el motor 4-stem mantiene núcleos ocupados
+// mientras no está separando nada.
+void disableOnnxSpinning(const OrtApi* api, OrtSessionOptions* options)
+{
+    (void)api->AddSessionConfigEntry(options, "session.intra_op.allow_spinning", "0");
+    (void)api->AddSessionConfigEntry(options, "session.inter_op.allow_spinning", "0");
+}
+
 // Ventana de fade suave (coseno elevado) con meseta central.
 std::vector<float> fadeWindow(int64_t length)
 {
@@ -174,10 +184,12 @@ bool OnnxStemEngine::init(juce::String* error, bool preferCoreML)
     const int hw = (int)std::thread::hardware_concurrency();
     (void)api->SetIntraOpNumThreads(impl->options, hw > 4 ? hw - 2 : 2);
     (void)api->SetInterOpNumThreads(impl->options, 1);
+    disableOnnxSpinning(api, impl->options);
     // Inferencia bit a bit reproducible entre corridas (re-separación de una
     // pista debe dar los mismos stems).
     (void)api->AddSessionConfigEntry(impl->options, "session.deterministic_compute", "1");
 
+#if JUCE_MAC
     // P24: CoreML EP con fallback silencioso a CPU. Config ganadora en banco
     // (5 chunks, tiempo de pared): MLProgram + shapes estáticas + CPUAndNeuralEngine
     // = 1.34x vs CPU puro, salida bit-idéntica. "ALL" (con GPU) es 2x MÁS LENTO
@@ -203,8 +215,20 @@ bool OnnxStemEngine::init(juce::String* error, bool preferCoreML)
         const char* vals[] = { "CPUAndNeuralEngine", "MLProgram", "1", cachePath.toRawUTF8() };
         auto* st = api->SessionOptionsAppendExecutionProvider(impl->options, "CoreML", keys, vals, 4);
         if (st != nullptr)
-            api->ReleaseStatus(st); // sin CoreML (o no soportado): queda el camino CPU
+        {
+            // Sin CoreML (o no soportado) queda el camino CPU, pero el rechazo no
+            // puede ser mudo: era la causa de quedarse esperando un resultado que
+            // nunca llegaba. stderr no se ve en la app empaquetada.
+            const juce::String msg = juce::String::fromUTF8(api->GetErrorMessage(st));
+            juce::Logger::writeToLog("stems4: CoreML no disponible, uso CPU: " + msg);
+            api->ReleaseStatus(st);
+        }
     }
+#else
+    // CoreML solo existe en macOS. Pedirlo en Windows/Linux fallaba siempre y, de
+    // paso, creaba ~/Library/Caches/DiscNativePro en el home del usuario.
+    juce::ignoreUnused(preferCoreML);
+#endif
 
     // ORTCHAR_T es wchar_t en Windows y char en macOS/Linux: convertir según plataforma.
 #if JUCE_WINDOWS

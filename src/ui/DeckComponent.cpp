@@ -1676,7 +1676,7 @@ void DeckComponent::refreshPerformanceButtons()
 
 void DeckComponent::updateStemButtonTooltips()
 {
-    const bool twoStem = deck.isStems2Engaged() && !deck.isStemsReady();
+    const bool twoStem = deck.isStems2Mode();
     for (int i = 0; i < 4; ++i)
     {
         stemButtons[(size_t)i].setTooltip(
@@ -1691,7 +1691,7 @@ void DeckComponent::refreshStemButtons()
 {
     // P25: en modo 2-stem (streaming o caché) la fila es VOC/INST; el 4-stem
     // (P22) muestra VOC/DRM/BAS/OTH. El cambio de modo rotula y muestra/oculta.
-    const bool twoStem = deck.isStems2Engaged() && !deck.isStemsReady();
+    const bool twoStem = deck.isStems2Mode();
     if (twoStem != stems2ModeShown)
     {
         stems2ModeShown = twoStem;
@@ -1701,10 +1701,13 @@ void DeckComponent::refreshStemButtons()
         updateStemButtonTooltips();
     }
 
-    // Master: 0 = sin stems para esta pista (gris), 1 = listo (neutro), 2 = activo (azul)
+    // Master: 0 = sin stems para esta pista (gris), 1 = listo (neutro), 2 = activo
+    // (azul). S3: con arranque perezoso existe un tramo "activo pero todavía
+    // separando" (3) — mismo color, tooltip distinto, sin inventar un badge.
+    const bool warming = twoStem && !deck.isStems2Cached() && !deck.isStems2Covered();
     int masterState = 0;
     if (deck.isStemsMasterActive())
-        masterState = 2;
+        masterState = warming ? 3 : 2;
     else if (deck.isStemsMasterAvailable())
         masterState = 1;
     if (masterState != stemsMasterShown)
@@ -1713,6 +1716,7 @@ void DeckComponent::refreshStemButtons()
         switch (masterState)
         {
         case 2:
+        case 3:
             stemsMasterButton.setCustomColours(juce::Colour::fromRGB(37, 99, 235),
                                                juce::Colours::white,
                                                juce::Colours::white,
@@ -1731,6 +1735,11 @@ void DeckComponent::refreshStemButtons()
                                                juce::Colour::fromRGB(32, 36, 46));
             break;
         }
+        stemsMasterButton.setTooltip(masterState == 3
+            ? LanguageManager::trUtf8("Stems activos — separando la pista…",
+                                      "Stems on — separating the track…")
+            : LanguageManager::trUtf8("Modo stems: reproduce la suma de stems (original muteado)",
+                                      "Stems mode: plays the stem sum (original muted)"));
     }
 
     // Por stem: encendido si la ganancia > 0.5 (muteo/activación binaria).
@@ -2143,9 +2152,10 @@ void DeckComponent::timerCallback()
     {
         stemsPollTick = 0;
     }
-    // La fila aparece con 4-stem listo (P22) o con 2-stem activo (P25:
-    // streaming/caché — visible desde la carga, antes de dar play).
-    const bool stemsRowVisible = deck.isStemsReady() || deck.isStems2Engaged();
+    // La fila aparece con 4-stem listo (P22) o cuando el 2-stem está disponible
+    // (P25: streaming/caché). S3: con arranque perezoso hay que mostrarla por
+    // CAPACIDAD, no por engagement — si no, nunca se vería el botón a pulsar.
+    const bool stemsRowVisible = deck.isStemsReady() || deck.isStems2Mode();
     if (stemsRowVisible != stemsRowShown)
         resized();
 }
@@ -2321,10 +2331,14 @@ void DeckComponent::resized()
     // 2c-bis. Fila de stems (22px, solo si la pista tiene stems listos).
     // Sin visibilidad explícita los botones quedaban con sus bounds viejos
     // superpuestos a HOT CUE al cambiar a una pista sin stems.
-    stemsRowShown = deck.isStemsReady() || deck.isStems2Engaged();
+    stemsRowShown = deck.isStemsReady() || deck.isStems2Mode();
     stemsMasterButton.setVisible(stemsRowShown);
-    for (auto& stemButton : stemButtons)
-        stemButton.setVisible(stemsRowShown);
+    // Mismo gating que refreshStemButtons(): en modo 2-stem solo viven VOC/INST.
+    // Acá se aplicaba "los 4" sin mirar el modo, y como el rótulo ya estaba al
+    // día (stems2ModeShown) nadie lo volvía a ocultar: salían DRM/BAS/OTH encima.
+    const bool twoStemRow = deck.isStems2Mode();
+    for (int i = 0; i < 4; ++i)
+        stemButtons[static_cast<size_t>(i)].setVisible(stemsRowShown && (!twoStemRow || i < 2));
     if (stemsRowShown)
     {
         auto stemsRow = area.removeFromBottom(22);

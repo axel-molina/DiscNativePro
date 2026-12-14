@@ -613,6 +613,9 @@ void SettingsModalComponent::setupGeneralTab()
         const bool precompute4 = (stemsModeCombo.getSelectedId() == 2);
         audioEngine.getDeck(0).setStemsPrecompute4(precompute4);
         audioEngine.getDeck(1).setStemsPrecompute4(precompute4);
+        // El preview deck tiene su propio átomo (lee el default solo en el ctor);
+        // sin esto queda en modo viejo hasta reiniciar la app.
+        audioEngine.getPreviewDeck().setStemsPrecompute4(precompute4);
         DeckPlayer::saveStemsModeDefault(precompute4);
         if (precompute4 && !StemSeparationService::isModelAvailable())
             startStemsModelDownload(StemsModel::fourStem);
