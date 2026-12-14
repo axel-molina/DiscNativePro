@@ -382,6 +382,7 @@ bool DeckPlayer::loadFile(const juce::File& audioFile)
         stems2Cached.store(false);
         stems2CacheDone.store(false); // nueva pista: el worker puede armar caché otra vez
         stems2CacheLen44 = 0;
+        stems2ModelOk.store(false); // S3: la capacidad se recalcula por pista abajo
         for (auto& b : stems2CacheBuf)
             b.setSize(2, 0, false, false, true);
 
@@ -405,27 +406,14 @@ bool DeckPlayer::loadFile(const juce::File& audioFile)
         // la pista desde stems2CacheBuf.
         stems2Engaged.store(true);
     }
-    else if (!stemsPrecompute4.load() && TwoStemEngine::isModelAvailable() && durSec > 0.0)
+    else if (!stemsPrecompute4.load() && durSec > 0.0 && durSec <= 900.0
+             && TwoStemEngine::isModelAvailable())
     {
-        // P25: modo Rápido (default) — sin 4-stem precalculado el 2-stem corre
-        // en streaming durante la reproducción y htdemucs no se encola.
-        auto sepReader = std::shared_ptr<juce::AudioFormatReader>(formatManager.createReaderFor(audioFile));
-        if (sepReader != nullptr)
-        {
-            for (auto& ring : stems2Ring)
-            {
-                ring.setSize(2, stems2RingSamples, false, false, true);
-                ring.clear();
-            }
-            s2Origin44.store(0);
-            s2WriteEnd44.store(0);
-            stems2Engaged.store(true);
-            startStems2Stream(std::move(sepReader), audioFile, 0, generation);
-        }
-        else
-        {
-            StemSeparationService::getInstance().maybeEnqueue(audioFile);
-        }
+        // P25 / S3 (issue #6): modo Rápido. Se declara la capacidad pero NO se
+        // arranca el worker — cargar una pista no debe pagar sesión ONNX, un
+        // reader extra ni 14 MB de anillos si nadie va a usar los stems. El
+        // hilo de separación nace al pulsar STEMS (startStems2FromCursor).
+        stems2ModelOk.store(true);
     }
     else
     {
@@ -1628,6 +1616,10 @@ bool DeckPlayer::tryAttachStemsIfReady()
     if (stemDir.isEmpty())
         return false;
     stemsReady.store(true);
+    // P23f + S3: si el 2-stem estaba sonando, su worker ya no sirve (el callback
+    // prioriza los 4 stems en RAM). Detenerlo libera CPU y los 14 MB del anillo.
+    if (stems2Engaged.load() && !stems2Cached.load())
+        stopStems2Worker();
     startStemsLoad(stemDir, analysis->generation.load());
     return true;
 }
@@ -1745,16 +1737,136 @@ void DeckPlayer::saveStemsModeDefault(bool precompute4)
     }
 }
 
+// ---------------- S3 (issue #6): arranque perezoso del worker 2-stem ----------------
+
+bool DeckPlayer::startStems2FromCursor()
+{
+    if (stems2Engaged.load() || !stems2Capable())
+        return false;
+
+    // El worker debe nacer en el cursor: si la pista ya suena, separar desde 0
+    // sería trabajo que nunca se escucha.
+    const double origRate = origFileSampleRate > 0.0 ? origFileSampleRate : 44100.0;
+    const juce::int64 start44 = juce::jmax((juce::int64) 0,
+        (juce::int64) (((double) playbackPosSamples.load() / origRate) * 44100.0));
+
+    // Un job viejo (apagado que no drenó, pista anterior) aún pisa los anillos:
+    // se lo señala y se lo espera. FUERA del lock: puede tardar hasta 3 s y con
+    // el lock tomado el callback de audio no procesa → silencio audible.
+    const int epoch = s2AbortSeq.fetch_add(1) + 1;
+    if (stems2Pool.getNumJobs() > 0 && !stems2Pool.removeAllJobs(true, 3000))
+    {
+        juce::Logger::writeToLog("stems2: el worker anterior no liberó el pool");
+        return false;
+    }
+
+    auto sepReader = std::shared_ptr<juce::AudioFormatReader>(
+        formatManager.createReaderFor(currentFile));
+    if (sepReader == nullptr)
+    {
+        // Sin reader no hay streaming: se encola htdemucs como hacía la carga.
+        StemSeparationService::getInstance().maybeEnqueue(currentFile);
+        return false;
+    }
+
+    // Los 14 MB del anillo se asignan y limpian sin lock; bajo lock solo se
+    // publican. El RT lee stems2Ring desde getNextAudioBlock (try-lock en :708),
+    // así que asignarlos sueltos sería una carrera real.
+    juce::AudioBuffer<float> fresh[2];
+    for (auto& ring : fresh)
+    {
+        ring.setSize(2, stems2RingSamples, false, false, true);
+        ring.clear();
+    }
+
+    {
+        const juce::ScopedLock sl(lock);
+        for (int i = 0; i < 2; ++i)
+            stems2Ring[i] = std::move(fresh[i]);
+        // Zona vacía publicada: covered exige begin44 >= cStart+1, y con
+        // cStart == wEnd el bloque nunca está cubierto → sigue sonando la mezcla.
+        s2Origin44.store(start44);
+        s2WriteEnd44.store(start44);
+        stems2Covered.store(false);
+        stems2Engaged.store(true);
+    }
+
+    startStems2Stream(std::move(sepReader), currentFile, start44,
+                      analysis != nullptr ? analysis->generation.load() : 0, epoch);
+    return true;
+}
+
+void DeckPlayer::stopStems2Worker()
+{
+    if (stems2Cached.load())
+        return; // caché completa en RAM: no hay worker que parar
+    if (!stems2Engaged.load() && stems2Pool.getNumJobs() == 0)
+        return; // ya parado: no hay a quién señalar ni memoria que liberar
+
+    // stems2Quit es de una sola vía (solo lo enciende ~DeckPlayer), así que el
+    // corte limpio de este arranque es la época de abort.
+    s2AbortSeq.fetch_add(1);
+
+    // Esperar la salida fuera del lock, por el mismo motivo del arranque.
+    const bool drained = stems2Pool.removeAllJobs(true, 3000);
+
+    {
+        const juce::ScopedLock sl(lock);
+        // Bajar engaged primero corta la lectura RT del anillo; si el job sigue
+        // vivo (timeout: disco colgado) NO se libera la memoria, porque todavía
+        // la pisa. Queda inerte hasta el próximo startStems2FromCursor.
+        stems2Engaged.store(false);
+        stems2Covered.store(false);
+        if (drained)
+            for (auto& ring : stems2Ring)
+                ring.setSize(2, 0, false, false, true);
+    }
+}
+
+void DeckPlayer::setStems2Active(bool on)
+{
+    // S3.7: esto crea un AudioFormatReader, una sesión ONNX y 14 MB de anillos.
+    // MidiManager lo llama desde el hilo de MIDI (:808), así que el trabajo se
+    // reencuola al message thread; sin instance no hay a quien encolar.
+    auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+    if (mm == nullptr)
+        return;
+    if (!mm->isThisTheMessageThread())
+    {
+        juce::MessageManager::callAsync([this, on]() { setStems2Active(on); });
+        return;
+    }
+
+    if (!on)
+    {
+        stems2Active.store(false);
+        stopStems2Worker();
+        return;
+    }
+
+    if (stems2Engaged.load())
+    {
+        stems2Active.store(true); // ya sea worker vivo o caché en RAM
+        return;
+    }
+    if (isStemsReady() || !stems2Capable())
+        return;
+
+    if (startStems2FromCursor())
+        stems2Active.store(true);
+}
+
 void DeckPlayer::startStems2Stream(std::shared_ptr<juce::AudioFormatReader> reader,
                                    const juce::File& audioFile, juce::int64 startOrigin44,
-                                   int generation)
+                                   int generation, int abortSeq)
 {
     auto shared = analysis;
-    stems2Pool.addJob([this, shared, reader, audioFile, startOrigin44, generation]() mutable
+    stems2Pool.addJob([this, shared, reader, audioFile, startOrigin44, generation, abortSeq]() mutable
     {
-        auto isCurrent = [&shared, generation]()
+        auto isCurrent = [&shared, generation, abortSeq, this]()
         {
-            return shared->alive.load() && shared->generation.load() == generation;
+            return shared->alive.load() && shared->generation.load() == generation
+                && abortSeq == s2AbortSeq.load();
         };
         if (!isCurrent())
             return;
@@ -1766,7 +1878,11 @@ void DeckPlayer::startStems2Stream(std::shared_ptr<juce::AudioFormatReader> read
         juce::String err;
         if (!stems2Engine->isInitialised() && !stems2Engine->init(&err))
         {
+            // Sin motor no hay streaming: se baja el modo para que el botón no
+            // quede encendido sobre un anillo que nadie va a llenar.
             stems2Engaged.store(false);
+            stems2Active.store(false);
+            stems2Covered.store(false);
             return;
         }
         stems2Engine->reset();

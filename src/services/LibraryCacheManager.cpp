@@ -1,6 +1,31 @@
 #include "LibraryCacheManager.h"
 #include "../audio/SectionAnalyzer.h"
+#include "StemSeparationService.h"
 #include <limits>
+
+namespace
+{
+// La caché guarda la ruta ABSOLUTA del 4-stem, así que al mover la raíz de stems en
+// Windows/Linux los caminos persistidos apuntan a una carpeta que ya no está. Se
+// reescribe el prefijo solo al leer y solo si la ruta vieja desapareció (si todavía
+// existe algo ahí, no se adivina). No se fuerza una re-serialización: el próximo
+// saveCache() del worker de A3 la persiste corregida.
+juce::String normalizeStemsDir(const juce::String& stored)
+{
+    if (stored.isEmpty())
+        return stored;
+
+    const auto legacy = StemSeparationService::legacyStemsRoot().getFullPathName();
+    if (!stored.startsWith(legacy))
+        return stored;
+
+    if (juce::File(legacy).exists())
+        return stored;
+
+    return StemSeparationService::stemsRoot().getFullPathName()
+         + stored.substring(legacy.length());
+}
+} // namespace
 
 LibraryCacheManager& LibraryCacheManager::getInstance()
 {
@@ -489,7 +514,7 @@ void LibraryCacheManager::loadCache()
                         meta.hotCues[static_cast<size_t>(i)] = static_cast<double>((*hcArr)[i]);
                 }
                 meta.stemsStatus = itemObj->getProperty("stemsStatus").toString();
-                meta.stemsDir = itemObj->getProperty("stemsDir").toString();
+                meta.stemsDir = normalizeStemsDir(itemObj->getProperty("stemsDir").toString());
                 const auto finiteNumber = [](const juce::var& value)
                 {
                     return (value.isInt() || value.isInt64() || value.isDouble())

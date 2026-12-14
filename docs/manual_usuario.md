@@ -206,14 +206,23 @@ USB, no solo en Mis Archivos):
 
 ## Stems (separación de voces e instrumentos)
 
-- **Modo Rápido (2 stems)**: al cargar una pista al deck se separa voz e
-  instrumental al vuelo (~segundos); la primera vez tarda un poco más, luego
-  queda en caché.
+- **Modo Rápido (2 stems)**: desde **v1.6.1** la separación arranca **cuando
+  pulsás STEMS**, no al cargar la pista, y lo hace desde donde está la aguja
+  (tarda ~segundos). La primera vez de cada pista demora más, luego queda en
+  caché. Mientras separa, el botón STEMS se ve en azul con el tooltip
+  «separando la pista…».
 - **Modo Completo (4 stems)**: VOC/DRM/BAS/OTH precalculados por pista
   (procesamiento en background). Podés encolar una carpeta entera con clic
   derecho en el árbol → "Separar 4 stems (carpeta)" o desde Ajustes → General
   → "Precalcular biblioteca".
-- Cada stem tiene botón ON/OFF y el botón STEMS activa/desactiva todo.
+- Cada stem tiene botón ON/OFF y el botón STEMS es el interruptor de todo: al
+  apagarlo se corta la separación y se libera su memoria, así que tener una pista
+  cargada y pausada no consume CPU ni RAM. Si la separación ya había terminado, lo
+  que quedó en RAM se conserva a propósito para que volver a encender sea
+  instantáneo.
+- Ajustes → General → modo de stems se aplica a **todos** los decks, incluido el
+  preview que suena desde la biblioteca; antes hacía falta reiniciar la app para
+  que el preview cambiara de modo.
 - El estado de separación se ve en la biblioteca (badge) y en Ajustes.
 - Desde **v1.5.0**, todos los instaladores y paquetes oficiales incluyen **ambos
   modelos**: 2-stem (33 MB) y 4-stem (171 MB). Ambos modos funcionan **sin internet**;
@@ -223,6 +232,15 @@ USB, no solo en Mis Archivos):
   modelo 2-stem (33 MB)"** o **"Descargar modelo 4-stem (171 MB)"**. Si falta el
   4-stem, elegir Modo Completo también inicia su recuperación. Esta descarga sí
   requiere internet; al terminar, recargá la pista, sin reiniciar la app.
+- **Dónde quedan los stems en disco**: `stems/` (los 4) y `stems2/` (voz +
+  instrumental) son carpetas hermanas dentro de la carpeta de datos de la app:
+  `~/Library/Application Support/DiscNativePro/` en macOS, `%APPDATA%\DiscNativePro\`
+  en Windows y `~/.config/DiscNativePro/` en Linux. Desde **v1.6.1** Windows y Linux
+  usan esas rutas; antes escribían un nivel de más
+  (`%APPDATA%\Application Support\DiscNativePro\stems`). La app **migra sola** el
+  contenido de la carpeta vieja la primera vez: nunca pisa un destino que ya existe y
+  no borra la carpeta antigua, así que una migración queda recuperable a mano. En
+  macOS no cambia nada.
 
 ## FX
 
@@ -440,6 +458,16 @@ La app detecta cómo fue instalada y gestiona las actualizaciones según el cana
   app pide 0 canales de entrada cuando los IDs difieren, evitando el
   combinador. Coste asumido: en ese caso el micrófono no se activa; con un
   dispositivo único nada cambia.
+- **La carpeta de stems daba «Acceso denegado», o no aparecían separaciones que ya
+  estaban hechas (Windows/Linux, hasta la 1.6.0)**: la app escribía en
+  `%APPDATA%\Application Support\DiscNativePro\stems`, un nivel de más que JUCE no
+  espera y que la virtualización del paquete de la Microsoft Store vuelve
+  problemática; además la biblioteca guardaba esa ruta absoluta, así que mover la
+  carpeta a mano dejaba de mostrar todo lo separados. Desde la **1.6.1** la ruta es
+  `%APPDATA%\DiscNativePro\stems` (`~/.config/DiscNativePro/stems` en Linux), con
+  migración automática de lo ya separado y normalización de las rutas guardadas al
+  leer la biblioteca. Si te sigue fallando, avisá si instalaste con el Setup.exe o
+  desde la Store.
 - **"requires macOS 13.3 o superior"**: la app usa un motor de IA embebido y
   binarios vendorizados que exigen macOS 13.3 (Ventura) o superior.
 - **La app no abre en macOS (versión 1.4.0)**: defecto de empaquetado corregido

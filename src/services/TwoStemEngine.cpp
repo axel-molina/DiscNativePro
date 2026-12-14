@@ -62,6 +62,16 @@ juce::File appSupportDir()
         .getChildFile("DiscNativePro/models");
 #endif
 }
+
+// Issue #6: los thread pools de ONNX giran en busy-wait por defecto
+// (kOrtSessionOptionsConfigAllow{Intra,Inter}OpSpinning = "1" salvo builds
+// ORT_CLIENT_PACKAGE_BUILD). Con SetIntraOpNumThreads(hw-2) eso deja varios
+// núcleos al 100 % aunque no haya inferencia en curso.
+void disableOnnxSpinning(const OrtApi* api, OrtSessionOptions* options)
+{
+    (void) api->AddSessionConfigEntry(options, "session.intra_op.allow_spinning", "0");
+    (void) api->AddSessionConfigEntry(options, "session.inter_op.allow_spinning", "0");
+}
 } // namespace
 
 juce::File TwoStemEngine::modelFile()
@@ -363,12 +373,14 @@ bool TwoStemEngine::init(juce::String* error)
     const int hw = (int) std::thread::hardware_concurrency();
     (void) api->SetIntraOpNumThreads(impl->options, hw > 4 ? hw - 2 : 2);
     (void) api->SetInterOpNumThreads(impl->options, 1);
+    disableOnnxSpinning(api, impl->options);
 
     // CoreML EP con la config EXACTA del Gate 0 (17x realtime): MLProgram +
     // CPUAndNeuralEngine + cache. RequireStaticInputShapes se descartó — con
     // él el modelo MDX cae a CPU (~4.4 s/llamada). Fallback silencioso a CPU.
     // El cache va en ~/Library/Caches: el EP de CoreML se rompe con espacios
     // en el path del cache (Application Support los tiene).
+#if JUCE_MAC
     {
         const auto cacheRoot = juce::File::getSpecialLocation(juce::File::userHomeDirectory)
                                    .getChildFile("Library/Caches/DiscNativePro/coreml_cache");
@@ -382,11 +394,15 @@ bool TwoStemEngine::init(juce::String* error)
         auto* st = api->SessionOptionsAppendExecutionProvider(impl->options, "CoreML", keys, vals, 3);
         if (st != nullptr)
         {
-            std::fprintf(stderr, "stems2: CoreML append fallo: %s\n",
-                         api->GetErrorMessage(st));
+            // El camino CPU sigue andando igual; pero en la app empaquetada stderr
+            // no se ve, así que el rechazo tiene que quedar en el log de JUCE.
+            const juce::String msg = juce::String::fromUTF8(api->GetErrorMessage(st));
+            std::fprintf(stderr, "stems2: CoreML append fallo: %s\n", msg.toRawUTF8());
+            juce::Logger::writeToLog("stems2: CoreML no disponible, uso CPU: " + msg);
             api->ReleaseStatus(st);
         }
     }
+#endif
 
     // ORTCHAR_T es wchar_t en Windows y char en macOS/Linux: convertir según plataforma.
 #if JUCE_WINDOWS

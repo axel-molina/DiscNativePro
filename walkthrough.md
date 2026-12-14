@@ -6129,3 +6129,195 @@ prueba e2e complete del circuito.
   - La notificación flotante ahora muestra «Descargando — N %» y su contador de auto-ocultado se pausa mientras `progress` esté en [0,100]; los estados terminales se ocultan solos como antes.
 - **Verificado e2e con pedido real ("Santa - Rvssian, Rauw Alejandro & Ayra Starr")**: claim OK → búsqueda (18 resultados) → descargando → resultado final: added; `automation_status='added'` en la web; archivo en `~/Music/DiscNativePro/Downloads/`; playlist «Pedidos QRCodeDj» creada y con el track persistido en `~/Library/DiscNativePro/playlists.json` (la lectura previa con 0 tracks era de un estado viejo del archivo; el guardado con `juce::TemporaryFile` es correcto).
 - **Nota de protocolo**: la instancia en ejecución es el binario final (relanzada con la variante diagnóstica `nohup` para capturar stderr); el relanzamiento formal con `open` queda para después de que el usuario confirme el historial en la app, porque el historial es de sesión (reiniciar lo vacía).
+
+## Release 1.6.0 — cierre completo (app + docs + web)
+
+- **Alcance**: todo el trabajo de la rama desde v1.5.3 — roadmap djay Pro 6 (F0–F12: secciones estimadas, 8 hot cues con paleta, KeyDetector corregido + badge KEY «Δ», línea de actividad vocal, capa Shift MIDI genérica, Phrase Loop/Jump SEC/JMP, Magic Cues MAG, cola de acciones programadas, columna ESTRUCTURA, filtro como macro FX «FILT», botón COLUMNAS, franja ONDA de 300 px), correcciones de auditoría (Lote 1 y Lote 2), integración QRCodeDj completa (incluido el e2e de esta sesión) y el fix del crash de arranque por AudioIODeviceCombiner con dispositivos de entrada/salida separados.
+- **Versión**: `CMakeLists.txt` → 1.6.0 (project version + comentario); docs sincronizadas (manual_usuario.md: QRCodeDj, solución de problemas del combiner, decks/ondas/biblioteca/FX/MIDI; README: pedidos del público, hot cues, franja KEY/BEAT GRID, ESTRUCTURA/COLUMNAS, FILT, capa Shift).
+- **Build**: limpio (0 errores, 0 warnings propios) y relanzamiento de protocolo con `open` confirmado por `pgrep`.
+- **Git**: commit de release 4f84277 (57 archivos, +9345/−358), tag anotado v1.6.0, merge de origin/main (commit de CI con appcast de v1.5.3, 52c4952) en ffe9411 y push a main. Sin force-push.
+- **CI**: run 49127286914 (Release Binaries por tag) — Windows y Linux terminados; publicación del release y appcast pendientes del job macOS Universal.
+- **Web (aprobado por el usuario: versión + QRCodeDj + mención)**: detectOS.ts con las 5 URLs de descarga a v1.6.0, FALLBACK_TAG a v1.6.0, card «Pedidos del Público: QRCodeDj» en FeaturesGrid y mención de Magic Cues / Phrase Loop en la card del editor de beat grid. Build estático OK y card verificada visualmente en preview local; el push a master (auto-deploy a GitHub Pages) queda condicionado a que el release esté publicado para que las URLs fijas no den 404.
+
+## Release 1.6.0 — desenlace: publicado y web sincronizada
+
+- **Publicado**: release v1.6.0 en GitHub a las 2026-12-13T20:32:06Z por el run 49127286914, todo verde (Windows 10m52s, Linux 7m20s, macOS Universal 5h8m9s — el build dual arm64+x86_64 domina el pipeline — y publish 1m7s), con los 7 assets esperados (Setup.exe, msix, dmg, Universal.zip, tar.gz, AppImage, deb).
+- **Sparkle**: el job de publish dejó el commit 73a4d5e en main con el ítem firmado "Version 1.6.0" en appcast.xml.
+- **Web**: commit 556a1f8 pusheado a master de DiscNativeProWeb (URLs y FALLBACK_TAG a v1.6.0, card QRCodeDj y mención Magic Cues/Phrase Loop); el auto-deploy corre solo y se valida la URL en vivo por el marcador de versión.
+- **GitGuardian**: el alerta por JWT en 4f84277 es la anon key de Supabase de QrCodeDjConfig.h (pública por diseño, role=anon); el token de conexión del DJ jamás se compila. Recomendado marcar el hallazgo como no-secreto/ignorar en el dashboard; rotar la anon key rompería la web de QRCodeDj y no aporta seguridad.
+
+# Issue #6 — CPU en reposo y arranque perezoso del 2-stem (2026-12-13)
+
+Lote S1 → S4 → S5 → S2/S2b → S3 del plan aprobado (`implementation_plan.md`, sección
+issue #6), con build + relanzamiento tras cada grupo. Base: `ffe9411` (1.6.0), rama de
+trabajo del owner. Decisión previa del usuario: la implementación es nuestra (no se adopta
+PR #7 como base) y no se publica nada en GitHub todavía.
+
+## S1 + S4 — spinning de ONNX y fallo de EP visible
+
+- `src/services/TwoStemEngine.cpp`, `src/services/OnnxStemEngine.cpp`: nuevo helper
+  `disableOnnxSpinning(api, options)` en el namespace anónimo de cada TU que fija
+  `session.intra_op.allow_spinning=0` y `session.inter_op.allow_spinning=0`. Se llama justo
+  después de `SetInterOpNumThreads(1)`, sin tocar `SetIntraOpNumThreads`.
+  - Fundamento verificado en los headers vendorizados (`onnxruntime_cxx_api.h`:179/180 en
+    macOS, :221/222 en Windows): las dos claves valen "1" por defecto salvo
+    `ORT_CLIENT_PACKAGE_BUILD`, así que con pools de N hilos el runtime hace busy-wait entre
+    pasadas. Eso es lo que mantiene núcleos al 100 % con la pista pausada.
+- Bloque de Execution Provider CoreML envuelto en `#if JUCE_MAC` en los dos motores: en
+  Windows/Linux se pedía siempre, fallaba siempre y de paso creaba
+  `~/Library/Caches/DiscNativePro` (la ruta de macOS) en el home del usuario. En `#else` queda
+  `juce::ignoreUnused(preferCoreML)`.
+- El rechazo de CoreML deja de ser mudo: `OnnxStemEngine` escribía solo a `stderr` (invisible
+  en la app empaquetada) y `TwoStemEngine` igual. Ahora ambos hacen además
+  `juce::Logger::writeToLog("stems4|stems2: CoreML no disponible, uso CPU: ...")`. El camino
+  CPU sigue siendo válido: no se convierte en error duro.
+
+## S5 — el preview deck seguía en el modo viejo
+
+`src/ui/SettingsModalComponent.cpp`, `stemsModeCombo.onChange`: al cambiar Rápido/Completo se
+actualizaban los decks 0 y 1 pero no el preview deck, que tiene su propio átomo
+`stemsPrecompute4` (solo lee el default del settings en el ctor). Añadido
+`audioEngine.getPreviewDeck().setStemsPrecompute4(precompute4)`.
+
+## S2 + S2b — raíz de stems en Windows/Linux y caminos ya persistidos
+
+- `src/services/StemSeparationService.{h,cpp}`: `stemsRoot()` pasa a calcular la raíz con
+  `#if JUCE_MAC` (`~/Library/Application Support/DiscNativePro/stems` vs
+  `%APPDATA%/DiscNativePro/stems`). En Windows/Linux la ruta anterior sumaba "Application
+  Support" sobre un directorio que ya es AppData → doble nivel, y chocaba con la convención
+  que S1/S4 dejaron de usar en models y CoreML.
+- Migración perezosa una vez por proceso, antes de `createDirectory()`:
+  `migrateLegacyStemsDirs()` mueve los subdirectorios de la raíz vieja a la nueva, y también
+  el hermano `stems2` (vive al lado de `stems`, no dentro). `migrateStemsChildren` **nunca
+  pisa** un destino existente y **no borra** la carpeta vieja: una migración fallida queda
+  recuperable a mano. El movimiento es `File::moveFileTo`, que en JUCE 8 es `rename()`/
+  `MoveFile` sobre el directorio (verificado en `juce_File.cpp:300` → `moveInternal`); no
+  existe `moveDirectoryTo` en JUCE 8.
+- Las dos raíces se calculan en funciones puras del namespace anónimo
+  (`currentStemsRootPath()` / `legacyStemsRootPath()`), y `legacyStemsRoot()` es pública y
+  pura: llamar a `stemsRoot()` desde ahí habría sido inicialización recursiva de un static
+  local (UB).
+- `src/services/LibraryCacheManager.cpp`: `normalizeStemsDir()` reescribe al deserializar un
+  `stemsDir` persistido bajo la raíz vieja hacia la raíz nueva, solo si el camino viejo ya no
+  existe (en macOS ambas raíces coinciden → no-op). Se aplica en el único punto de lectura;
+  los puntos de escritura quedan igual, así que un downgrade no queda apuntando a rutas
+  inventadas.
+- macOS sin cambios medidos: `~/Library/Application Support/DiscNativePro/stems` (36 pistas)
+  y `stems2` (119) siguen siendo la raíz activa; la migración es no-op ahí por el `from == to`.
+
+## S3 — el worker 2-stem ya nace con la carga del track
+
+Lo más grande del lote. Separar **capacidad** de **worker corriendo**:
+
+- `src/audio/DeckPlayer.h`: `stems2Capable()` (pista cargada, 0 < dur ≤ 900 s, modo Rápido,
+  modelo presente) + `isStems2Mode()` (el 2-stem manda si está vivo **o** puede arrancar, y no
+  hay 4-stem en RAM). `isStemsMasterAvailable()` pasa a mirar la capacidad. Dos átomos nuevos:
+  `stems2ModelOk` (el stat de disco del modelo se resuelve una vez en `loadFile`, no en cada
+  tick del timer de UI) y `s2AbortSeq` (época de aborto). `setStems2Active` sale del header.
+- `loadFile`: la rama de caché 2-stem en disco se queda (un cache-hit no cuesta CPU ni
+  modelo). La rama Rápido deja de crear el `AudioFormatReader` extra, los 14 MB de anillos y
+  el `stems2Engaged = true`: solo marca `stems2ModelOk`. Antes de esto, cargar una pista en un
+  deck bastaba para abrir una sesión ONNX y poner a htdemucs a separar una pista que quizá
+  nadie iba a usar — el reproche central del issue.
+- `startStems2FromCursor()`: siembra en el cursor (`playbackPosSamples` → 44.1 kHz), drena un
+  job zombi **fuera del lock** y asigna/limpia los anillos fuera del lock; bajo `lock` solo
+  publica `s2Origin44`/`s2WriteEnd44`/`stems2Engaged`. El RT lee el anillo desde
+  `getNextAudioBlock` con `ScopedTryLock` (:708), así que asignarlos sueltos era una carrera
+  real. Si no hay reader, cae en `maybeEnqueue` (htdemucs) como caía la carga.
+- Consecuencia documentada: los escritores de caché a disco y el envelope vocal (F3) siguen
+  condicionados a `origin44 == 0`. Pulsar STEMS al inicio (el caso normal) conserva ambos;
+  pulsar a mitad de pista no genera caché persistente en esa pasada. Auto-cue no se rompe:
+  sin envolvente usa el inicio del primer verso (`DeckPlayer.cpp:2257`).
+- `stopStems2Worker()`: señala `s2AbortSeq`, espera `removeAllJobs(true, 3000)` fuera del lock
+  (con el lock tomado el audio se corta) y baja flags bajo lock. **Solo libera los anillos si
+  `removeAllJobs` devolvió true**: si el job no salió, la memoria la pisa un thread vivo.
+  Con `stems2Cached` no se toca nada (la caché en RAM vive sin worker).
+- `setStems2Active(on)`: handoff al message thread si viene de otro hilo — `MidiManager.cpp:808`
+  lo invoca desde el hilo de MIDI, y crear una sesión ONNX / asignar un reader desde ahí era un
+  problema nuevo que el perezoso introducía. `callAsync` con captura `[this, on]`
+  (los decks viven mientras vive el AudioEngine).
+- `tryAttachStemsIfReady()`: si los 4 stems se adjuntan al vuelo (P23f) con el worker 2-stem
+  corriendo, ahora se lo detiene — el callback ya prioriza los 4 stems y el worker sería CPU
+  y 14 MB inutilizados.
+- UI (`src/ui/DeckComponent.cpp`): la fila STEMS y los rótulos VOC/INST dependen de
+  `isStems2Mode()` en `refreshStemButtons()`, `updateStemButtonTooltips()`, el timer (:2157) y
+  `resized()` (:2334). Estado transitorio 3 = «activo pero todavía separando» (mismo color
+  azul, tooltip «Stems activos — separando la pista…», sin badge nuevo).
+  Fix incluido: `resized()` volvía a poner los 4 botones visibles sin mirar el modo, y como
+  `stems2ModeShown` ya estaba al día nadie los re-ocultaba → DRM/BAS/OTH aparecían encima del
+  modo 2-stem. Ahora aplica el mismo gating (i < 2) que `refreshStemButtons()`.
+- MIDI (`src/midi/MidiManager.cpp:817`): `twoStem` pasa a `d.isStems2Mode()`; con arranque
+  perezoso, el pad que enciende los stems puede ser justo el primer toque, y ahí
+  `isStems2Engaged()` todavía era false.
+- `isStems2Engaged()` queda solo para el callback de audio y la lógica interna del deck.
+
+## Build y arranque
+
+Cuatro checkpoints, todos con 0 errores y el único warning permitido
+(`ld: warning: building for macOS-13.3, but linking with dylib '@rpath/libonnxruntime.1.dylib'
+which was built for newer version 14.0`): grupo 1 → PID 75352, grupo 2 → PID 76348,
+grupo 3 → PID 78571, S3 → PID 87672. Con la app en reposo, 0.8 % de CPU y RSS ~20 MB.
+
+## QA pendiente (interactivo, con la 1.6.0+ de esta rama)
+
+1. Cargar una pista en un deck y NO pulsar STEMS: verificar que no hay WorkerDelegate
+   ocupando núcleos (`Activity Monitor` / `top -pid`) y que el CPU baja a ~0 al pausar.
+2. Play → pulsar STEMS: a los ~250 ms se oyen VOC/INST (el worker siembra en el cursor), el
+   botón pasa a azul con tooltip «separando…» y luego el tooltip normal.
+3. Pulsar STEMS otra vez (off) y volver a on: re-usa el motor ya inicializado (~0.1 s) y no
+   deja memoria huérfana.
+4. seek largo con stems activos: re-siembra, sin click ni voz fantasma del punto anterior.
+5. Pista con caché 2-stem completa (`stems2/<firma>/{vocals,instrumental}.wav`): carga
+   instantánea sin worker y el botón enciende igual.
+6. Windows: borrar `%APPDATA%\DiscNativePro\stems` de prueba y crear
+   `%APPDATA%\Application Support\DiscNativePro\stems\<firma>` con un `stems.json` → al iniciar
+   debe quedar movido a `%APPDATA%\DiscNativePro\stems` y la biblioteca debe marcar la pista
+   como «separada» (S2b).
+
+---
+
+# Release 1.6.1 — CPU en reposo del 2-stem (issue #6) — 2026-12-13
+
+## Qué entra
+
+Un solo commit de código, `82cc4ce` (PR #8), con el lote S1–S5 del issue #6: spinning de ONNX
+apagado en los dos motores, arranque perezoso del worker 2-stem con corte por época, `stemsRoot()`
+por plataforma con migración y normalización de rutas, CoreML solo en macOS con el rechazo logueado,
+y el modo de stems propagado al preview deck. Sin features nuevas: es un release de rendimiento y de
+comportamiento del botón STEMS.
+
+## Decisión de riesgo tomada por el dueño
+
+Se corta el release **sin** el escenario 6 de la lista de QA (migración S2/S2b en Windows) verificado
+en una máquina real: en macOS esa migración es no-op y no hay Windows acá. El artifact del CI de
+Windows del PR se publicó como build de prueba para @proscam-svg, pero el 1.6.1 sale antes de su
+confirmación. Coste aceptado si la migración falla: las separaciones ya hechas quedan en la raíz vieja
+—que no se borra— y la pista vuelve a separarse. No hay pérdida de datos ni crash conocido en ese
+camino.
+
+## Build y relanzamiento
+
+`cmake --build build` (Release) → `[100%] Built target DiscNativePro`, 0 errores. Dos warnings,
+ninguno de código propio (`grep "/src/"` sobre las líneas `warning:` → 0):
+
+- `ld: warning: building for macOS-13.3, but linking with dylib '@rpath/libonnxruntime.1.dylib'
+  which was built for newer version 14.0` — el permitido de siempre.
+- `build/_deps/juce-src/modules/juce_graphics/fonts/harfbuzz/hb-null.hh:179: warning: first argument
+  in call to 'memcpy' is a pointer to non-trivially copyable type 'OT::IndexSubtableRecord'`
+  (`-Wnontrivial-memcall`, 20 instancias en ese TU). Aparece recién ahora porque el bump de
+  `PROJECT_VERSION` reconfigura CMake y recompila los módulos de JUCE desde cero; en los builds
+  incrementales de los grupos S1–S5 no se veía. Es de harfbuzz vendorizado, no lo tocamos.
+
+Relanzada la app: PID 25342. `Info.plist` confirma el bump (`CFBundleShortVersionString` = 1.6.1,
+`CFBundleVersion` = 1.6.1). La muestra de `ps` al tercer segundo da 34 % de CPU y ~77 MB de RSS: es
+el arranque con la biblioteca indexándose, no una medición de reposo; el número de reposo del fix es
+el medido con S3 (0.8 % / ~20 MB).
+
+## Docs
+
+- `docs/manual_usuario.md`: Stems reescrito — el Modo Rápido separa **al pulsar STEMS** y desde la
+  aguja, el botón es el interruptor que libera memoria, el ajuste de modo aplica al preview, y nueva
+  bullet «Dónde quedan los stems en disco» con la ruta por plataforma. En Solución de problemas, la
+  entrada «Acceso denegado / separaciones que no aparecen» con la ruta vieja y la migración.
+- `README.md`: mismos cambios en los bullets de Stems, con la línea «Desde v1.6.1».
+- `CMakeLists.txt`: `project(... VERSION 1.6.1)` y el comentario de P70.

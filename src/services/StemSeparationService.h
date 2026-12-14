@@ -11,8 +11,7 @@
 // P23: separación offline de stems con el motor ML embebido (OnnxStemEngine +
 // htdemucs ONNX, sin procesos externos), cola FIFO en un thread de baja
 // prioridad. La política es "solo al cargar al deck": la library nunca encola
-// masivamente. Los WAVs quedan en
-// ~/Library/Application Support/DiscNativePro/stems/<firma>/{vocals,drums,bass,other}.wav
+// masivamente. Los WAVs quedan en <stemsRoot()>/<firma>/{vocals,drums,bass,other}.wav
 class OnnxStemEngine;
 
 class StemSeparationService : private juce::Thread
@@ -64,6 +63,13 @@ public:
     static juce::String signatureFor(const juce::File& audioFile);
 
     static juce::File stemsRoot();
+
+    // Ruta de stems que la app usó hasta la 1.6.0 en Windows/Linux
+    // ("<userApplicationDataDirectory>/Application Support/DiscNativePro/stems").
+    // En macOS coincide con stemsRoot() porque ahí esa sí es la ruta correcta.
+    // No crea nada ni dispara la migración: es lectura pura, para poder consultarla
+    // desde la normalización de caminos ya persistidos.
+    static juce::File legacyStemsRoot();
 
     // P25: caché 2-stem (vocals/instrumental) escrita por el streaming de
     // DeckPlayer. Devuelve el directorio si los dos WAVs existen; vacío si no.

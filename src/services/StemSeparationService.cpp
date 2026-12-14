@@ -7,6 +7,69 @@
 
 std::atomic<int> StemSeparationService::modelAvailable { 0 };
 
+namespace
+{
+// Las dos raíces se calculan sin efectos secundarios: la migración necesita leer la
+// vieja mientras stemsRoot() se está inicializando, y reentrarla desde ahí sería una
+// inicialización recursiva de su static (UB).
+
+juce::File currentStemsRootPath()
+{
+#if JUCE_MAC
+    // macOS: ~/Library/Application Support/DiscNativePro/stems — no cambia nada, los
+    // datos ya viven ahí.
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+               .getChildFile("Application Support/DiscNativePro/stems");
+#else
+    // Windows/Linux: userApplicationDataDirectory ya es %APPDATA% o ~/.config, así que
+    // añadirle "Application Support" (convención de macOS) creaba una ruta duplicada.
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+               .getChildFile("DiscNativePro/stems");
+#endif
+}
+
+juce::File legacyStemsRootPath()
+{
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+               .getChildFile("Application Support/DiscNativePro/stems");
+}
+
+// Trae los subdirectorios de una raíz a la otra. Solo mueve si el destino no existe
+// (nunca pisa) y nunca borra la carpeta vieja: una migración fallida queda
+// recuperable a mano. moveFileTo es rename()/MoveFile, que mueve el árbol completo.
+void migrateStemsChildren(const juce::File& from, const juce::File& to)
+{
+    if (from == to || !from.isDirectory())
+        return;
+
+    juce::Array<juce::File> dirs;
+    from.findChildFiles(dirs, juce::File::findDirectories, false);
+    if (dirs.isEmpty())
+        return;
+
+    to.createDirectory();
+    for (const auto& d : dirs)
+    {
+        const auto target = to.getChildFile(d.getFileName());
+        if (target.exists())
+            continue;
+        d.moveFileTo(target);
+    }
+}
+
+void migrateLegacyStemsDirs()
+{
+    const auto legacy = legacyStemsRootPath();
+    const auto current = currentStemsRootPath();
+
+    migrateStemsChildren(legacy, current);
+    // stems2 vive como hermano de stems (stemsRoot().getParentDirectory()/stems2),
+    // no adentro, así que tiene su propia carpeta que traer.
+    migrateStemsChildren(legacy.getParentDirectory().getChildFile("stems2"),
+                         current.getParentDirectory().getChildFile("stems2"));
+}
+} // namespace
+
 StemSeparationService& StemSeparationService::getInstance()
 {
     static StemSeparationService instance;
@@ -26,10 +89,23 @@ StemSeparationService::~StemSeparationService()
 
 juce::File StemSeparationService::stemsRoot()
 {
-    auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                   .getChildFile("Application Support/DiscNativePro/stems");
+    // Una vez por proceso, antes de createDirectory(): todo lector de caché pasa por
+    // acá, así que la ruta nueva ya existe cuando alguien la consulta.
+    static const bool migrated = []
+    {
+        migrateLegacyStemsDirs();
+        return true;
+    }();
+    juce::ignoreUnused(migrated);
+
+    auto dir = currentStemsRootPath();
     dir.createDirectory();
     return dir;
+}
+
+juce::File StemSeparationService::legacyStemsRoot()
+{
+    return legacyStemsRootPath();
 }
 
 juce::String StemSeparationService::signatureFor(const juce::File& audioFile)
