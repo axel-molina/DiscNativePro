@@ -4549,63 +4549,78 @@ Es el ítem grande. Separar **capacidad** de **worker corriendo**:
 - Docs: `docs/plans/plan-actual.md:17` describe mal la raíz de `settings.json` (dice
   `~/Library/Application Support/DiscNativePro`; es `~/Library/DiscNativePro`).
 
-## Respuestas previstas al issue (borradores, sin publicar)
+## Respuestas al issue (borradores listos para publicar)
 
 Posture general: confirmar lo que es cierto con las líneas reales, corregir lo que no, y separar
-claramente «entra en el próximo release» de «te pedimos PR». Todo en español, con medidas.
+claramente «esto ya está cambiado» de «te pedimos PR». Todo en español, con medidas. Las rutas con
+número de línea de la 1.6.0 se mantienen a propósito: es la base que él tiene instalada; al lado va
+la función del fix en `82cc4ce`.
 
 --- INICIO BORRADOR 1 — respuesta al cuerpo del issue ---
 
-Buenísimo el reporte con medidas, gracias. Confirmado casi todo; te dejo las líneas exactas de la
-versión actual para que no busques en una base vieja:
+Buenísimo el reporte con medidas, gracias. Confirmado casi todo, y ya está cambiado: va en el PR #8
+(commit `82cc4ce`), sale en la próxima versión. Te dejo las líneas de la **1.6.0** (lo que tenés vos
+hoy) para que veas de dónde partimos:
 
-- El arranque en carga está en `src/audio/DeckPlayer.cpp:408-423` (rama (c) del `loadFile`, no en
+- El arranque en carga estaba en `src/audio/DeckPlayer.cpp:408-423` (rama (c) del `loadFile`, no en
   la 233). Los ~170 MB por bandeja te cuadran: `stems2CacheBuf[2]` con la pista entera en float32
   estéreo, 44.1 kHz.
-- Tenés razón en lo de fondo: `setStems2Active()` solo hace un `store` sobre `stems2Active`
-  (`src/audio/DeckPlayer.h:107`) y la condición del worker (`src/audio/DeckPlayer.cpp:1899`) es
-  `!stems2Quit && isCurrent()`, o sea que **ignora** el botón. Apagar STEMS hoy deja separando a
-  full velocidad, el anillo de 20 s asignado y los buffers en RAM. No hay ninguna ruta de parada a
-  mitad de sesión (`stems2Quit` solo se pone en el destructor).
+- Tenías razón en lo de fondo: `setStems2Active()` solo hacía un `store` sobre `stems2Active`
+  (`src/audio/DeckPlayer.h:107`) y la condición del worker (`src/audio/DeckPlayer.cpp:1899`) era
+  `!stems2Quit && isCurrent()`, o sea que **ignoraba** el botón. Apagar STEMS dejaba separando a full
+  velocidad, el anillo de 20 s asignado y los buffers en RAM. No había ninguna ruta de parada a mitad
+  de sesión (`stems2Quit` solo se ponía en el destructor).
 
-Lo que vamos a cambiar, en el próximo release:
+Lo que cambió:
 
-1. **Arranque perezoso**, como proponés. `loadFile` deja de arrancar el worker; la primera
-   pulsación de STEMS lo arranca **desde la posición del cursor** (el método ya acepta un offset,
-   así que no hay que rehacer el streaming). Al apagar, se detiene el worker y se libera el
-   anillo. Dos matices honestos:
+1. **Arranque perezoso**, como proponías. `loadFile` ya no siembra el worker: solo declara capacidad
+   (rama (c) en `DeckPlayer.cpp:408-416`) y la primera pulsación de STEMS lo arranca **desde la
+   posición del cursor** (`startStems2FromCursor()`, `DeckPlayer.cpp:1742` —el método ya aceptaba un
+   offset, así que no hubo que rehacer el streaming). Al apagar, `stopStems2Worker()` (`:1799`) corta
+   el hilo y libera el anillo, y la memoria solo se suelta cuando el pool confirma que el job salió.
+   Dos matices honestos:
    - Si la separación ya había terminado, conservamos `stems2CacheBuf` a propósito: es dato inerte
      (no cuesta CPU) y así volver a encender es instantáneo. Si no terminó, se descarta lo parcial.
-   - Los escritores de disco y el envelope de actividad vocal están condicionados a
-     `origin44 == 0` (`src/audio/DeckPlayer.cpp:1830`, `:1847`). Si pulsás STEMS con la pista en el
-     segundo 0 —que es el flujo normal, cargar y pulsar— la caché en `stems2/` y la detección
-     vocal siguen funcionando; si pulsás en mitad de la pista, esa pasada no deja nada en disco.
-   - Elegimos que el botón sea el interruptor en vez de agregar «stems automáticos al cargar» a
-     Ajustes: menos estado persistente y el comportamiento pasa a ser el que uno espera del botón.
-2. **CPU en reposo**: le ponemos `session.intra_op.allow_spinning = "0"` y
-   `session.inter_op.allow_spinning = "0"` a las dos sesiones. Ojo con el dato: nuestras ORT son
-   build estándar, y el header dice que el default de esas claves es `1` salvo builds
+   - Los escritores de disco y el envelope de actividad vocal siguen condicionados a
+     `origin44 == 0`. Si pulsás STEMS con la pista en el segundo 0 —que es el flujo normal, cargar y
+     pulsar— la caché en `stems2/` y la detección vocal funcionan igual; si pulsás en mitad de la
+     pista, esa pasada no deja nada en disco y el autocue cae al inicio del verso.
+   - El botón es el interruptor: no agregamos «stems automáticos al cargar» a Ajustes, menos estado
+     persistente y el comportamiento es el que uno espera del botón. Para eso la UI y MIDI ahora
+     preguntan por capacidad (`stems2Capable()` / `isStems2Mode()`, `DeckPlayer.h:113` y `:122`) y no
+     por worker vivo: si no, con el arranque perezoso el botón nunca aparecería y no se podría
+     encender nada. Ese era el huevo-gallina.
+2. **CPU en reposo**: `session.intra_op.allow_spinning = "0"` e `session.inter_op.allow_spinning =
+   "0"` en las dos sesiones (`TwoStemEngine.cpp:70-73`, llamada en `:376`;
+   `OnnxStemEngine.cpp:63-66`, `:187`). Ojo con el dato que confirmamos: nuestras ORT son build
+   estándar, y el header dice que el default de esas claves es `1` salvo builds
    `ORT_CLIENT_PACKAGE_BUILD` (`third_party/onnxruntime/windows/include/onnxruntime_session_options_config_keys.h:219`).
-   Como además fijamos `SetIntraOpNumThreads(hw-2)` (`src/services/TwoStemEngine.cpp:364`), en tu
-   i5-1155G7 son 6 hilos girando → eso explica el 500-600 % que medís. El arranque perezoso lo
-   elimina cuando no usás stems; el spin lo baja cuando sí los usás. No bajamos el número de
-   hilos a propósito, para no relentizar la separación.
-3. **Ruta de caché en Windows** (tu punto 3, verificado): `stemsRoot()` no tiene el
-   `#if JUCE_MAC` que sí tiene `appSupportDir()`, así que en Windows queda
-   `%APPDATA%\Application Support\DiscNativePro\stems`. La causa es que el
+   Como además fijamos `SetIntraOpNumThreads(hw-2)` (`TwoStemEngine.cpp:374`, sigue igual), en tu
+   i5-1155G7 son 6 hilos girando → eso explica el 500-600 % que medís. El arranque perezoso elimina
+   el gasto cuando no usás stems; el spin lo baja cuando sí. No bajamos el número de hilos a
+   propósito, para no relentizar la separación.
+3. **Ruta de caché en Windows** (tu punto 3, verificado y corregido): `stemsRoot()` es por plataforma
+   (`StemSeparationService.cpp:90`). En la 1.6.0 no tenía el `#if JUCE_MAC` que sí tiene
+   `appSupportDir()`, así que en Windows quedaba
+   `%APPDATA%\Application Support\DiscNativePro\stems`; la causa es que el
    `userApplicationDataDirectory` de JUCE **ya incluye** la semántica de cada plataforma
-   (`~/Library` en macOS, `%APPDATA%` en Windows, `~/.config` en Linux). Lo corregimos y, como
-   las cachés ya separadas no se pueden perder, movemos el contenido de la ruta vieja a la nueva
-   la primera vez. **Afecta también a Linux**, que estaba igual de roto. Probable explicación de tu
-   «Acceso denegado» al crear carpetas: esa ruta rara, y si además venís del paquete de la Store,
-   la virtualización de `%APPDATA%`. Si con la build nueva te sigue fallando, decinos si instalaste
-   con el Setup.exe o desde la Store.
+   (`~/Library` en macOS, `%APPDATA%` en Windows, `~/.config` en Linux). Como las cachés ya separadas
+   no se pueden perder, va migración una vez por proceso —que no pisa un destino existente ni borra la
+   raíz vieja— más normalización de los `stemsDir` persistidos al deserializar la biblioteca
+   (`LibraryCacheManager.cpp:13`, aplicada en `:517`). **Afecta también a Linux**, que estaba igual de
+   roto. Probable explicación de tu «Acceso denegado» al crear carpetas: esa ruta rara, y si además
+   venís del paquete de la Store, la virtualización de `%APPDATA%`. Si con la build nueva te sigue
+   fallando, decinos si instalaste con el Setup.exe o desde la Store.
 
-No entra en este lote: el `kChunk = 343980` (es el segmento de entrenamiento de htdemucs,
-`src/services/OnnxStemEngine.cpp:13-15`, no lo podemos tocar sin reexportar) y DirectML, que
-respondo en el comentario de abajo.
+No entra acá: el `kChunk = 343980` (es el segmento de entrenamiento de htdemucs,
+`src/services/OnnxStemEngine.cpp:13-15`, no lo podemos tocar sin reexportar) y DirectML, que respondo
+en el comentario de abajo.
 
-Te aviso cuando la build de prueba esté, así la medís en tu máquina.
+**Build de prueba**: el job de Windows del PR está verde y deja `DiscNativePro-Windows-x64` (exe +
+`WebView2Loader.dll` + las dos DLL de ONNX Runtime, ~11 MB, 90 días de retención), en
+https://github.com/axel-molina/DiscNativePro/actions/runs/49199277383. Lo que me interesa medir es
+CPU/RAM en reposo con una pista cargada y sin reproducir, y que las separaciones que ya tenías
+aparezcan igual pese a la ruta nueva.
 
 --- FIN BORRADOR 1 ---
 
@@ -4626,42 +4641,46 @@ DML en un PR limpio y lo revisamos**, con estas condiciones:
 - Los cambios de empaquetado van en el PR: `CMakeLists.txt:406-414`,
   `installer/windows/installer.iss:48-49`, `tools/check-windows-packaging.sh:15-16`,
   `.github/workflows/build-windows.yml:58-70`, y decir cuánto pesa el instalador resultante.
-- El `allow_spinning=0` va en un commit aparte del de DML: lo queremos igual, con o sin DirectML.
+- El `allow_spinning=0` **no lo traigas en tu PR**: ya está en el PR #8, medido y mergeado. Tu parte
+  queda reducida a DirectML, con o sin eso.
 
-**2. DirectML en el 4-stem (rechazo del EP).** Confirmado, y es peor de lo que describís: en el
-4-stem el status del append **se descarta sin loguear nada**
-(`src/services/OnnxStemEngine.cpp:205-206`), así que el fallo era invisible por diseño. En el
-2-stem sí se loguea, pero a stderr (`src/services/TwoStemEngine.cpp:383-388`), que en la app
-empaquetada no lo ve nadie. Y hay un detalle extra: **pedimos CoreML en las tres plataformas**, no
-solo en macOS, o sea que en Windows ese append falla siempre y hace tiempo. Lo arreglamos:
-`#if JUCE_MAC` en el append y `juce::Logger::writeToLog` en ambos cuando el provider sea rechazado.
-No lo convertimos en error duro, el camino CPU tiene que seguir funcionando igual.
+**2. DirectML en el 4-stem (rechazo del EP).** Confirmado, y era peor de lo que describís: en el
+4-stem el status del append **se descartaba sin loguear nada**
+(`src/services/OnnxStemEngine.cpp:205-206` en la 1.6.0), así que el fallo era invisible por diseño. En
+el 2-stem sí se logueaba, pero a stderr (`src/services/TwoStemEngine.cpp:383-388`), que en la app
+empaquetada no lo ve nadie. Y había un detalle extra: **pedíamos CoreML en las tres plataformas**, no
+solo en macOS, o sea que en Windows ese append fallaba siempre y hace tiempo. Está hecho en el PR #8:
+`#if JUCE_MAC` en el append y `juce::Logger::writeToLog` en ambos cuando el provider es rechazado
+(`OnnxStemEngine.cpp:223`, `TwoStemEngine.cpp:401`). No lo convertimos en error duro: el camino CPU
+tiene que seguir funcionando igual, y en Windows/Linux hoy es el único que hay hasta que entre DML.
 
-**3. `stemsRoot()` en Windows.** Verificado y corregido, con migración de las cachés existentes. Y
-estaba igual en Linux. Ver borrador de arriba para la causa (JUCE y su
-`userApplicationDataDirectory`).
+**3. `stemsRoot()` en Windows.** Verificado y corregido, con migración de las cachés existentes y
+normalización de las rutas ya persistidas en la biblioteca. Y estaba igual en Linux. Ver borrador de
+arriba para la causa (JUCE y su `userApplicationDataDirectory`).
 
 **4. `stemsMode` se lee solo en el constructor.** Acá discrepo, y creo que tu síntoma viene por otro
 lado. La lectura del archivo es en el ctor (`src/audio/DeckPlayer.cpp:168`), pero el combo de Ajustes
 **sí** actualiza el átomo en los dos decks al cambiarlo (`src/ui/SettingsModalComponent.cpp:614-615`),
 y lo que consulta `loadFile` es el átomo (`:408`), no el archivo. Lo que sí encontramos: al
-`previewDeck` no se le propaga el cambio (`src/audio/AudioEngine.h:45`) y eso lo arreglamos. Mi
-hipótesis para lo tuyo es la ruta de caché: si `stems2DirFor()` te apunta a una ruta que no existe,
-la pista no encuentra su caché, y el modo que ves activo depende de dónde caiga la lectura. Si con la
-build nueva te sigue pasando, pasame el `stemsMode` de tu `settings.json` y el `lastError` del deck.
+`previewDeck` no se le propagaba el cambio (`src/audio/AudioEngine.h:45`) y eso está arreglado en el
+mismo commit (`SettingsModalComponent.cpp:618`). Mi hipótesis para lo tuyo sigue siendo la ruta de
+caché: si `stems2DirFor()` te apuntaba a una ruta que no existe, la pista no encuentra su caché, y el
+modo que ves activo depende de dónde caiga la lectura. Si con la build nueva te sigue pasando, pasame
+el `stemsMode` de tu `settings.json` y el `lastError` del deck.
 
 **5. `kChunk = 343980`.** Confirmado, es fijo por el entrenamiento de htdemucs
 (`src/services/OnnxStemEngine.cpp:13-15`) y no lo tocamos. Tu lectura de que fp16/int8 ahorra ~100 MB
 del pico y no el pico la doy por buena sin haberla medido.
 
 **6. Escritura de la caché 2-stem desde la biblioteca.** Me apuntás que
-`File::createDirectory()` te devolvía «Acceso denegado» incluso corriendo como tu usuario. Con el
-fix de ruta quiero que lo reintentes antes de darlo por reproducable: si sigue, el siguiente paso es
-que nos pases la ruta exacta que resulta de `stems2CacheDirFor()` en tu máquina y si la instalación
-es Setup.exe o paquete de la Store. No lo damos por cerrado.
+`File::createDirectory()` te devolvía «Acceso denegado» incluso corriendo como tu usuario. El fix de
+ruta ya está en la build de prueba del link de arriba: reintentalo con esa antes de darlo por
+reproducable. Si sigue, el siguiente paso es que nos pases la ruta exacta que resulta de
+`stems2CacheDirFor()` en tu máquina y si la instalación es Setup.exe o paquete de la Store. No lo
+damos por cerrado.
 
-Gracias de nuevo por medir en vez de solo quejarte. Si querés, te avisamos con la build de prueba
-antes del release.
+Gracias de nuevo por medir en vez de solo quejarte: los dos hallazgos que sostienen el fix (las claves
+de spinning y el huevo-gallina de la fila de stems) van acreditados en el mensaje del commit.
 
 --- FIN BORRADOR 2 ---
 
@@ -4685,11 +4704,22 @@ las desviaciones respecto a este texto vive en `walkthrough.md`, sección «Issu
 arranque perezoso del 2-stem».
 
 Dos decisiones previas del mismo día siguen en pie: el perezoso y el spinning **los implementamos
-nosotros** (no se adopta el PR #7 como base, ver la sección «Comunidad»), y la publicación en GitHub
-queda **apartada** — los seis borradores siguen sin postearse, y eso requiere autorización explícita.
+nosotros** (no se adopta el PR #7 como base, ver la sección «Comunidad»).
+
+**Publicado en git, no en GitHub.** El lote quedó en un único commit, `82cc4ce` (amend de `1f599a2`
+para agregar el crédito a @proscam-svg en el body, con la rama aún sin pushear). Con autorización
+explícita del usuario se pusheó la rama y se abrió el **PR #8** contra `main` (`MERGEABLE`, sin
+conflicto: el commit extra de main es el appcast del CI). Como los workflows de Windows y Linux no
+corren en los PR, se despacharon a mano sobre la rama y los dos quedaron **en verde**, con artefactos
+(`DiscNativePro-Windows-x64` ~11 MB, `DiscNativePro-Linux-x64` / `-AppImage` / `-deb`). Los seis
+borradores de abajo pasaron a tiempo presente con el hash y el link del build de prueba; **postearlos
+sigue necesitando el ok explícito**.
 
 Pendiente: el QA interactivo de la lista final y el escenario Windows de S2/S2b (acá solo se
-verificó que en macOS la migración es no-op).
+verificó que en macOS la migración es no-op). Por eso el release **1.6.1 no se cortó todavía**:
+publicar un tag dispara `release.yml` y deja el item del appcast, o sea Sparkle llevándole el cambio a
+todos los usuarios de Windows antes de que alguien verifique esa migración en Windows. La secuencia
+recomendada es build de prueba → confirmación del colaborador → bump, tag y release.
 
 ---
 
@@ -4773,22 +4803,25 @@ de la fila de stems, que es el mismo que encontramos en `src/ui/DeckComponent.cp
 Su perezoso arranca en el cursor y acepta perder la caché a disco en ese caso; el nuestro decide lo
 mismo por la misma razón. Es la misma solución, dos veces.
 
-## Borradores de respuesta (sin publicar)
+## Borradores de respuesta (listos para publicar, falta el ok del dueño)
 
 --- INICIO BORRADOR 3 — comentario de review del PR #7 ---
 
 Primero: gracias. Esto es exactamente lo que necesita este proyecto, el #5 ya estaba buenísimo y acá
-hay measurements reales. Voy a mergear partes y a pedirte cambios en otras, y te explico por qué.
+hay measurements reales. Te dejo el review: tu hallazgo central ya está mergeado por nuestro lado, y
+lo que sigue es pedirte el resto rebaseado.
 
-**Lo que me llevo de acá (ya está en mi plan, pero con tu crédito):**
-- `allow_spinning = "0"`. Verifiqué el default en el header que distribuimos: es `1` salvo builds
-  `ORT_CLIENT_PACKAGE_BUILD`, y como fijamos `SetIntraOpNumThreads(hw-2)` en
-  `src/services/TwoStemEngine.cpp:364`, en tu i5 son 6 hilos girando → tu 500-600 %.
+**Lo que ya está en el repo, con tu crédito en el mensaje del commit** (PR #8, `82cc4ce`):
+- `allow_spinning = "0"` intra e inter en los dos motores. Verifiqué el default en el header que
+  distribuimos: es `1` salvo builds `ORT_CLIENT_PACKAGE_BUILD`, y como fijamos
+  `SetIntraOpNumThreads(hw-2)` en `src/services/TwoStemEngine.cpp:374`, en tu i5 son 6 hilos girando →
+  tu 500-600 %.
 - El arranque perezoso y el huevo-gallina de la fila: llegué a la misma conclusión por
   `DeckComponent.cpp:2148`/`:2324`, y tu `stems2Capable()` es el nombre que le puse yo también.
-- Que el EP se descarta sin loguear: lo hago explícito en `OnnxStemEngine.cpp:205-206`.
+- Que el EP se descarta sin loguear: ahora es explícito en `OnnxStemEngine.cpp:223`, y el append de
+  CoreML quedó bajo `#if JUCE_MAC`.
 
-**Lo que te pido cambiar antes de mergear (ninguno es de fondo, son de forma):**
+**Lo que te pido cambiar en el PR reducido (ninguno es de fondo, son de forma):**
 
 1. **No bajar el runtime a 1.22.1.** Reemplazar `onnxruntime/windows/lib/onnxruntime.dll` por el
    DirectML de NuGet 1.22.1 nos deja header 1.31 (`ORT_API_VERSION 31`) con runtime 1.22, y tres
@@ -4814,25 +4847,27 @@ hay measurements reales. Voy a mergear partes y a pedirte cambios en otras, y te
    `juce::DynamicLibrary ("onnxruntime.dll")`. Prefiero llamar al símbolo exportado por el link
    normal o, si tiene que ser dinámico, documentar por qué y validar la ruta de búsqueda con el
    paquete de la Store (MSIX virtualiza y cambia el search path).
-7. **Partí el PR**: (a) runtime+DML, (b) `allow_spinning`, (c) colores/badge de progreso, (d) colchón
-   de streaming. El colchón (anillo 30 s, `kFeed` 32 k, +21 MB por bandeja) tiene sentido con GPU, y
-   el issue #6 es justamente sobre no pagar RAM de más: sin DML mergeado, lo dejo afuera. Los colores
-   y el badge me gustan, pero van en su propio PR.
+7. **Partí el PR**: (a) runtime+DML, (b) colores/badge de progreso, (c) colchón de streaming. La (b)
+   de tu lista original —`allow_spinning`— ya no va, eso está en el #8. El colchón (anillo 30 s,
+   `kFeed` 32 k, +21 MB por bandeja) tiene sentido con GPU, y el issue #6 es justamente sobre no pagar
+   RAM de más: sin DML mergeado, lo dejo afuera. Los colores y el badge me gustan, pero van en su
+   propio PR.
 
 **Sobre `stemsRoot()`**: tu prueba «cambiar la ruta y empeoró» tiene explicación y no fue tu error.
 La caché de biblioteca guarda la **ruta absoluta** del 4-stem (`LibraryCacheManager.h:32`, escrita en
-`StemSeparationService.cpp:356`) y el deck la consume tal cual (`DeckPlayer.cpp:1626-1631`); si
-cambiás la raíz sin normalizar esos caminos, todas las separaciones que ya tenías dejan de verse. Yo
-lo ataco con migración de carpetas + reescritura del prefijo al leer la caché. Si te interesa hacerlo
-antes que yo, ese es el missing piece.
+`StemSeparationService.cpp:356`) y el deck la consume tal cual; si cambiás la raíz sin normalizar esos
+caminos, todas las separaciones que ya tenías dejan de verse. Eso ya está hecho en el #8: migración de
+carpetas una vez por proceso + normalización del prefijo al deserializar
+(`LibraryCacheManager.cpp:13`, aplicada en `:517`). Si te interesa seguir el frente de Windows, el
+missing piece ahora es verificar esa migración sobre una biblioteca con caché vieja.
 
 **Rebase y a quién le toca** (decisión del dueño del repo el 2026-12-13, abajo en «Decisiones»):
-nosotros aterrizamos S1/S3/S5 primero sobre lo que ya está en `main` con la 1.6.0, y sobre eso te
+S1/S3/S5 ya están aterrizados sobre lo que había en `main` con la 1.6.0, en el PR #8, y sobre eso te
 pido el PR reducido a DirectML rebaseado. Por qué así: el perezoso toca el contrato de
-`stems2Engaged`, el mensaje thread y el hilo de MIDI, y esa parte ya la tenemos decidida y medida
-(con los fixes de hilos de la auditoría en el árbol); tu parte de GPU es la que yo no puedo validar
-acá — no tengo Windows ni GPU Intel en esta máquina — así que esa sí te la dejo a vos. Me interesa
-más que el runtime DML entre bien, y en eso tu medición manda sobre la mía.
+`stems2Engaged`, el message thread y el hilo de MIDI, y esa parte ya la teníamos decidida y medida (con
+los fixes de hilos de la auditoría en el árbol); tu parte de GPU es la que yo no puedo validar acá — no
+tengo Windows ni GPU Intel en esta máquina — así que esa sí te la dejo a vos. Me interesa más que el
+runtime DML entre bien, y en eso tu medición manda sobre la mía.
 
 --- FIN BORRADOR 3 ---
 
@@ -4933,7 +4968,13 @@ Paso 2 se pisa antes del 1 solo si aparece actividad nueva en el PR #7: hoy est�
 
 ## Estado
 
-**Pendiente de aprobación para ejecutar, y sin publicar.** Ningún comentario se posteó, ningún issue
-se cerró, el PR #7 no se revisó en GitHub ni se trajo a la máquina (nada de su código se ejecutó ni
-compiló aquí). La revisión es solo lectura de la API pública y del diff. Las dos decisiones de arriba
-están tomadas pero no ejecutadas.
+**Sin publicar en GitHub; el fix ya está en el remoto como PR #8.** Ningún comentario se posteó, ningún
+issue se cerró, el PR #7 no se revisó en GitHub ni se trajo a la máquina (nada de su código se ejecutó
+ni compiló aquí). La revisión es solo lectura de la API pública y del diff. De las dos decisiones de
+arriba, la primera está ejecutada: nuestro lote está comiteado (`82cc4ce`), pusheado, con PR #8 abierto
+contra `main` y los builds de Windows y Linux despachados a mano en verde. La segunda —adoptar su
+parte de DirectML— sigue esperando el rebase de él.
+
+Los seis borradores ya están reescritos a tiempo presente con el hash, el link al artefacto de Windows
+y las líneas del árbol nuevo. Falta **una sola cosa: el ok para postearlos**, y el orden propuesto de
+arriba sigue en pie.
