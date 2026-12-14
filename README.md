@@ -25,9 +25,10 @@
   - Drivers de baja latencia nativos: **CoreAudio** en macOS y **WASAPI / ASIO** en Windows.
 
 - **Stems (separación de pistas con IA local)**:
-  - **Modo Rápido (2 stems)**: voz e instrumental separados al vuelo al cargar la pista, con caché por archivo.
+  - **Modo Rápido (2 stems)**: voz e instrumental separados al vuelo **desde que pulsás STEMS** (no al cargar la pista), arrancando en la posición de la aguja, con caché por archivo.
   - **Modo Completo (4 stems)**: VOC/DRM/BAS/OTH precalculados en background, con encolado de carpetas enteras y precálculo de biblioteca.
   - Botón ON/OFF por stem y uno general; estado visible en la biblioteca y en Ajustes.
+  - Desde **v1.6.1**: apagar STEMS corta la separación y libera su memoria, y los dos motores de ONNX Runtime corren sin *spinning* de hilos — una pista cargada y en pausa deja de consumir medio núcleo y ~170 MB por bandeja. En Windows y Linux la caché de stems se reubicó a `%APPDATA%\DiscNativePro\` y `~/.config/DiscNativePro/`, con migración automática de lo ya separado.
   - Desde **v1.5.0**, todos los instaladores y paquetes oficiales incluyen **ambos modelos**: 2-stem (33 MB) y 4-stem (171 MB). Los dos modos funcionan **sin internet**; el Completo requiere precalcular cada pista. Las descargas de **Ajustes → General → Stems** quedan como recuperación para instalaciones incompletas o builds propias.
 
 - **Integración de Video DJ con YouTube**:

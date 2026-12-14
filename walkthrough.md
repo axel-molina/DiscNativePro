@@ -6273,3 +6273,51 @@ grupo 3 → PID 78571, S3 → PID 87672. Con la app en reposo, 0.8 % de CPU y RS
    `%APPDATA%\Application Support\DiscNativePro\stems\<firma>` con un `stems.json` → al iniciar
    debe quedar movido a `%APPDATA%\DiscNativePro\stems` y la biblioteca debe marcar la pista
    como «separada» (S2b).
+
+---
+
+# Release 1.6.1 — CPU en reposo del 2-stem (issue #6) — 2026-12-13
+
+## Qué entra
+
+Un solo commit de código, `82cc4ce` (PR #8), con el lote S1–S5 del issue #6: spinning de ONNX
+apagado en los dos motores, arranque perezoso del worker 2-stem con corte por época, `stemsRoot()`
+por plataforma con migración y normalización de rutas, CoreML solo en macOS con el rechazo logueado,
+y el modo de stems propagado al preview deck. Sin features nuevas: es un release de rendimiento y de
+comportamiento del botón STEMS.
+
+## Decisión de riesgo tomada por el dueño
+
+Se corta el release **sin** el escenario 6 de la lista de QA (migración S2/S2b en Windows) verificado
+en una máquina real: en macOS esa migración es no-op y no hay Windows acá. El artifact del CI de
+Windows del PR se publicó como build de prueba para @proscam-svg, pero el 1.6.1 sale antes de su
+confirmación. Coste aceptado si la migración falla: las separaciones ya hechas quedan en la raíz vieja
+—que no se borra— y la pista vuelve a separarse. No hay pérdida de datos ni crash conocido en ese
+camino.
+
+## Build y relanzamiento
+
+`cmake --build build` (Release) → `[100%] Built target DiscNativePro`, 0 errores. Dos warnings,
+ninguno de código propio (`grep "/src/"` sobre las líneas `warning:` → 0):
+
+- `ld: warning: building for macOS-13.3, but linking with dylib '@rpath/libonnxruntime.1.dylib'
+  which was built for newer version 14.0` — el permitido de siempre.
+- `build/_deps/juce-src/modules/juce_graphics/fonts/harfbuzz/hb-null.hh:179: warning: first argument
+  in call to 'memcpy' is a pointer to non-trivially copyable type 'OT::IndexSubtableRecord'`
+  (`-Wnontrivial-memcall`, 20 instancias en ese TU). Aparece recién ahora porque el bump de
+  `PROJECT_VERSION` reconfigura CMake y recompila los módulos de JUCE desde cero; en los builds
+  incrementales de los grupos S1–S5 no se veía. Es de harfbuzz vendorizado, no lo tocamos.
+
+Relanzada la app: PID 25342. `Info.plist` confirma el bump (`CFBundleShortVersionString` = 1.6.1,
+`CFBundleVersion` = 1.6.1). La muestra de `ps` al tercer segundo da 34 % de CPU y ~77 MB de RSS: es
+el arranque con la biblioteca indexándose, no una medición de reposo; el número de reposo del fix es
+el medido con S3 (0.8 % / ~20 MB).
+
+## Docs
+
+- `docs/manual_usuario.md`: Stems reescrito — el Modo Rápido separa **al pulsar STEMS** y desde la
+  aguja, el botón es el interruptor que libera memoria, el ajuste de modo aplica al preview, y nueva
+  bullet «Dónde quedan los stems en disco» con la ruta por plataforma. En Solución de problemas, la
+  entrada «Acceso denegado / separaciones que no aparecen» con la ruta vieja y la migración.
+- `README.md`: mismos cambios en los bullets de Stems, con la línea «Desde v1.6.1».
+- `CMakeLists.txt`: `project(... VERSION 1.6.1)` y el comentario de P70.
