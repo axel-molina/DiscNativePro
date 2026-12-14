@@ -336,6 +336,13 @@ void StemSeparationService::enqueueBatchAsync(const std::vector<juce::File>& fil
     });
 }
 
+float StemSeparationService::getProgress()
+{
+    std::lock_guard<std::mutex> lock (stateMutex);
+    if (engine == nullptr || processingFirma.isEmpty())
+        return -1.0f;
+    return engine->getProgress();
+}
 StemSeparationService::Status StemSeparationService::getStatus(const juce::File& audioFile)
 {
     if (stemsDirFor(audioFile).isNotEmpty())

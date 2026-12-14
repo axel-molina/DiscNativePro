@@ -34,10 +34,14 @@ public:
 
     // Separa audioFile en outDir/{vocals,drums,bass,other}.wav.
     // shouldCancel se consulta entre chunks. false = falla o cancelación.
+    // Avance 0..1 de la separacion en curso (para la UI).
+    float getProgress() const { return progress.load(); }
+
     bool separate(const juce::File& audioFile, const juce::File& outDir,
                   const CancelFn& shouldCancel = {});
 
 private:
+    std::atomic<float> progress { 0.0f };
     struct Impl;
     std::unique_ptr<Impl> impl;
 

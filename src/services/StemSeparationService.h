@@ -38,6 +38,9 @@ public:
 
     Status getStatus(const juce::File& audioFile);
 
+    // Avance 0..1 del trabajo en curso; -1 si no hay nada separandose.
+    float getProgress();
+
     // true si la build incluye el modelo htdemucs (resultado cacheado).
     static bool isModelAvailable();
 
