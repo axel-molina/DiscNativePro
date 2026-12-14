@@ -4626,7 +4626,9 @@ aparezcan igual pese a la ruta nueva.
 
 --- INICIO BORRADOR 2 — respuesta al comentario (DirectML y hallazgos) ---
 
-Excelente laburo, esto vale más que medio sprint. Voy punto por punto.
+Excelente laburo, esto vale más que medio sprint —esto es respuesta a tu comentario de tests en
+Windows (https://github.com/axel-molina/DiscNativePro/issues/6#issuecomment-7671837837). Voy punto por
+punto.
 
 **1. DirectML en el 2-stem.** No lo puedo verificar acá (desarrollo en macOS) y tus números son
 demasiado buenos para descartarlos, pero **no entra en este lote**: para nosotros significa vendor
@@ -4712,8 +4714,8 @@ explícita del usuario se pusheó la rama y se abrió el **PR #8** contra `main`
 conflicto: el commit extra de main es el appcast del CI). Como los workflows de Windows y Linux no
 corren en los PR, se despacharon a mano sobre la rama y los dos quedaron **en verde**, con artefactos
 (`DiscNativePro-Windows-x64` ~11 MB, `DiscNativePro-Linux-x64` / `-AppImage` / `-deb`). Los seis
-borradores de abajo pasaron a tiempo presente con el hash y el link del build de prueba; **postearlos
-sigue necesitando el ok explícito**.
+borradores pasaron a tiempo presente con el hash y el link del build de prueba, y **están publicados**
+(ver la sección «Comunidad» para los enlaces).
 
 Pendiente: el QA interactivo de la lista final y el escenario Windows de S2/S2b (acá solo se
 verificó que en macOS la migración es no-op). Por eso el release **1.6.1 no se cortó todavía**:
@@ -4880,7 +4882,8 @@ yt-dlp ahora pide el binario de su plataforma
 anterior) lo descarta y lo vuelve a bajar (`:369`). Los dos commits están dentro del tag **v1.6.0**,
 así que ya te lo bajó. Actualizá y probá; si te sigue fallando, reabrilo y lo miramos.
 
-Gracias a @proscam-svg por reportar y por el PR, y a @GR0U8 por el diagnóstico con los bytes mágicos.
+Gracias a @GR0U8 por el reporte con los bytes mágicos (`CAFEBABE` en un `.exe` de Windows lo dice todo)
+y a @proscam-svg por el PR #5 que lo arregla.
 
 --- FIN BORRADOR 4 ---
 
@@ -4968,13 +4971,22 @@ Paso 2 se pisa antes del 1 solo si aparece actividad nueva en el PR #7: hoy est�
 
 ## Estado
 
-**Sin publicar en GitHub; el fix ya está en el remoto como PR #8.** Ningún comentario se posteó, ningún
-issue se cerró, el PR #7 no se revisó en GitHub ni se trajo a la máquina (nada de su código se ejecutó
-ni compiló aquí). La revisión es solo lectura de la API pública y del diff. De las dos decisiones de
-arriba, la primera está ejecutada: nuestro lote está comiteado (`82cc4ce`), pusheado, con PR #8 abierto
-contra `main` y los builds de Windows y Linux despachados a mano en verde. La segunda —adoptar su
-parte de DirectML— sigue esperando el rebase de él.
+**PUBLICADO el 2026-12-14** con autorización explícita del usuario («pusheá y realizá todo»). Nuestro
+lote está comiteado (`82cc4ce`), pusheado, con PR #8 contra `main` y los builds de Windows y Linux
+despachados a mano en verde. El PR #7 sigue **abierto y sin cerrar**: la revisión fue por comentario y
+DirectML queda esperando su rebase; nada de su código se ejecutó ni compiló acá, la revisión fue solo
+lectura de la API pública y del diff.
 
-Los seis borradores ya están reescritos a tiempo presente con el hash, el link al artefacto de Windows
-y las líneas del árbol nuevo. Falta **una sola cosa: el ok para postearlos**, y el orden propuesto de
-arriba sigue en pie.
+Los seis, en el orden propuesto:
+
+1. Review del PR #7 (borrador 3) → https://github.com/axel-molina/DiscNativePro/pull/7#issuecomment-7686947223
+2. Issue #4 **cerrado** con el fix y el crédito (borrador 4): el reporte con los bytes mágicos es de
+   @GR0U8 y el PR #5 es de @proscam-svg — el borrador decía al revés y se corrigió antes de postear.
+3. Confirmación pedida en #3 (borrador 5) → https://github.com/axel-molina/DiscNativePro/issues/3#issuecomment-7686948174
+4. Confirmación pedida en #1 (borrador 6) → https://github.com/axel-molina/DiscNativePro/issues/1#issuecomment-7686948502
+5. Respuesta al cuerpo de #6 (borrador 1) → https://github.com/axel-molina/DiscNativePro/issues/6#issuecomment-7686948814
+6. Respuesta a su comentario de tests en Windows (borrador 2) → https://github.com/axel-molina/DiscNativePro/issues/6#issuecomment-7686949165
+
+Ahora depende de ellos: #1 y #3 esperan confirmación con pantalla para cerrarse, y #6/PR #7 esperan la
+build de prueba y el rebase de DirectML. El release 1.6.1 sigue sin cortar, a propósito, hasta tener la
+migración de ruta verificada en Windows.
