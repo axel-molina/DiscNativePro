@@ -404,6 +404,49 @@ bool TwoStemEngine::init(juce::String* error)
     }
 #endif
 
+#if JUCE_WINDOWS
+    // DirectML: la separacion va a la GPU y libera la CPU para el hilo de audio.
+    // Si el runtime no trae el proveedor o falla al registrarlo, se sigue en CPU
+    // y queda anotado en el log (antes se descartaba el error en silencio).
+    {
+        using DmlAppendFn = OrtStatus* (*) (OrtSessionOptions*, int);
+
+        const auto ortPath = juce::File::getSpecialLocation (juce::File::currentExecutableFile)
+                                 .getSiblingFile ("onnxruntime.dll");
+        juce::DynamicLibrary ortLib (ortPath.getFullPathName());
+
+        if (ortLib.getNativeHandle() == nullptr)
+        {
+            juce::Logger::writeToLog ("stems2: no se pudo cargar " + ortPath.getFullPathName()
+                                      + ", se usa CPU");
+        }
+        else
+        {
+            auto fn = reinterpret_cast<DmlAppendFn> (
+                ortLib.getFunction ("OrtSessionOptionsAppendExecutionProvider_DML"));
+
+            if (fn == nullptr)
+            {
+                juce::Logger::writeToLog ("stems2: runtime sin DirectML, se usa CPU");
+            }
+            else
+            {
+                auto* st = fn (impl->options, 0);
+
+                if (st != nullptr)
+                {
+                    juce::Logger::writeToLog (juce::String ("stems2: DirectML no disponible, se usa CPU: ")
+                                              + api->GetErrorMessage (st));
+                    api->ReleaseStatus (st);
+                }
+                else
+                {
+                    juce::Logger::writeToLog ("stems2: DirectML activado");
+                }
+            }
+        }
+    }
+#endif
     // ORTCHAR_T es wchar_t en Windows y char en macOS/Linux: convertir según plataforma.
 #if JUCE_WINDOWS
     const juce::CharPointer_UTF16 modelPathUtf16 (model.getFullPathName().toUTF16());
