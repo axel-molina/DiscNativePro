@@ -432,7 +432,8 @@ void DeckPlayer::startAnalysis(std::shared_ptr<juce::AudioFormatReader> analysis
         return;
 
     auto shared = analysis;
-    analysisPool().addJob([this, shared, reader = std::move(analysisReader), generation]()
+    const juce::File fileForTag = currentFile;
+    analysisPool().addJob([this, shared, reader = std::move(analysisReader), generation, fileForTag]()
     {
         auto isCurrent = [&shared, generation]()
         {
@@ -470,7 +471,7 @@ void DeckPlayer::startAnalysis(std::shared_ptr<juce::AudioFormatReader> analysis
 
         // 3) BPM + offset del primer beat (solo atomos: el label se refresca en
         //    el timer de la UI y el controlador de fase lee el offset).
-        const auto beatRes = BeatDetector::analyze(reader.get());
+        const auto beatRes = BeatDetector::analyze(reader.get(), &fileForTag);
         if (!isCurrent())
             return;
         publishIfCurrent(shared, generation, [this, bpm = beatRes.bpm, offset = beatRes.offset]()
@@ -2222,6 +2223,10 @@ void DeckPlayer::setMagicCuesEnabled(bool enabled)
 
 void DeckPlayer::recomputeAutoCues()
 {
+    // F6 (v2, estilo djay): reglas sobre anclas estructurales y cuantizadas al
+    // compas. Slots: 0 Intro, 1 primer vocal (lead-in), 2 Buildup, 3 Drop/Chorus,
+    // 4 Interlude (Bridge), 5 Outro, 6 Mix Out (16 compases antes del final),
+    // 7 ultimos 8 compases. Cada regla cae a la siguiente opcion si no hay ancla.
     std::array<double, numHotCues> cues {};
     const double duration = getLengthInSeconds();
 
@@ -2231,52 +2236,78 @@ void DeckPlayer::recomputeAutoCues()
         if (bpm <= 20.0) bpm = sectionsBpm;
         if (bpm <= 20.0) bpm = 120.0;
         const double barSec = 4.0 * 60.0 / bpm;
+        const double offset = getFirstBeatOffset();
 
-        const TrackSection* verse = nullptr;
+        auto snapBar = [&] (double t) -> double
+        {
+            if (barSec <= 0.0) return t;
+            const double k = std::round ((t - offset) / barSec);
+            double out = offset + k * barSec;
+            if (out < 0.0) out += barSec * std::ceil ((-out) / barSec);
+            return juce::jlimit (0.0, juce::jmax (0.0, duration - 0.01), out);
+        };
+
+        const TrackSection* intro = nullptr;
+        const TrackSection* buildup = nullptr;
         const TrackSection* drop = nullptr;
         const TrackSection* chorus = nullptr;
+        const TrackSection* bridge = nullptr;
         const TrackSection* outro = nullptr;
+        const TrackSection* verse = nullptr;
         for (const auto& s : sections)
         {
-            if (s.type == SectionType::Verse && verse == nullptr)       verse = &s;
-            else if (s.type == SectionType::Drop && drop == nullptr)    drop = &s;
-            else if (s.type == SectionType::Chorus && chorus == nullptr) chorus = &s;
-            else if (s.type == SectionType::Outro)                      outro = &s;
+            if (s.type == SectionType::Intro && intro == nullptr)         intro = &s;
+            else if (s.type == SectionType::Buildup && buildup == nullptr) buildup = &s;
+            else if (s.type == SectionType::Drop && drop == nullptr)      drop = &s;
+            else if (s.type == SectionType::Chorus && chorus == nullptr)  chorus = &s;
+            else if (s.type == SectionType::Bridge && bridge == nullptr)  bridge = &s;
+            else if (s.type == SectionType::Outro && outro == nullptr)    outro = &s;
+            else if (s.type == SectionType::Verse && verse == nullptr)    verse = &s;
         }
 
-        cues[0] = sections.front().startSec;
+        // 0. Intro: inicio de la primera seccion.
+        cues[0] = snapBar (sections.front().startSec);
 
-        // Primera voz real (F3) o, sin stems, el inicio del primer verso.
+        // 1. Primer vocal (lead-in): primeras dos muestras seguidas con voz, o
+        //    si no hay envolvente vocal, el primer verso / estribillo.
         double voiceStart = -1.0;
         if (vocalActivityReady.load() && vocalActivity.size() >= 8)
         {
-            for (size_t i = 0; i < vocalActivity.size(); ++i)
+            for (size_t i = 0; i + 1 < vocalActivity.size(); ++i)
             {
-                if (vocalActivity[i] > 0.25f)
+                if (vocalActivity[i] > 0.25f && vocalActivity[i + 1] > 0.25f)
                 {
-                    voiceStart = (double)i * duration / (double)vocalActivity.size();
+                    voiceStart = (double) i * duration / (double) vocalActivity.size();
                     break;
                 }
             }
         }
-        if (voiceStart < 0.0 && verse != nullptr)
-            voiceStart = verse->startSec;
-        if (voiceStart >= 0.0)
-            cues[1] = juce::jmax(0.0, voiceStart - 4.0 * barSec);
+        if (voiceStart < 0.0 && verse != nullptr) voiceStart = verse->startSec;
+        if (voiceStart < 0.0 && chorus != nullptr) voiceStart = chorus->startSec;
+        if (voiceStart >= 0.0) cues[1] = snapBar (voiceStart);
 
-        if (drop != nullptr)         cues[2] = drop->startSec;
-        else if (chorus != nullptr)  cues[2] = chorus->startSec;
+        // 2. Buildup -> Drop -> Chorus.
+        if (buildup != nullptr) cues[2] = snapBar (buildup->startSec);
+        else if (drop != nullptr) cues[2] = snapBar (drop->startSec);
+        else if (chorus != nullptr) cues[2] = snapBar (chorus->startSec);
 
-        if (outro != nullptr)
-        {
-            cues[3] = outro->startSec;
-            cues[4] = juce::jmax(outro->startSec, outro->endSec - 8.0 * barSec);
-        }
-        else
-        {
-            cues[3] = juce::jmax(0.0, duration - 16.0 * barSec);
-            cues[4] = juce::jmax(0.0, duration - 8.0 * barSec);
-        }
+        // 3. Drop -> Chorus.
+        if (drop != nullptr) cues[3] = snapBar (drop->startSec);
+        else if (chorus != nullptr) cues[3] = snapBar (chorus->startSec);
+
+        // 4. Interlude (Bridge).
+        if (bridge != nullptr) cues[4] = snapBar (bridge->startSec);
+
+        // 5. Outro: primera seccion de Outro, o el inicio de la ultima seccion.
+        if (outro != nullptr) cues[5] = snapBar (outro->startSec);
+        else cues[5] = snapBar (sections.back().startSec);
+        (void) intro;
+
+        // 6. Mix Out: 16 compases antes del final.
+        cues[6] = snapBar (duration - 16.0 * barSec);
+
+        // 7. Ultimos 8 compases.
+        cues[7] = snapBar (duration - 8.0 * barSec);
     }
 
     bool any = false;
@@ -2289,7 +2320,6 @@ void DeckPlayer::recomputeAutoCues()
     autoCuesReady.store(any);
     persistAutoCues();
 }
-
 void DeckPlayer::persistAutoCues()
 {
     if (!currentFile.existsAsFile())

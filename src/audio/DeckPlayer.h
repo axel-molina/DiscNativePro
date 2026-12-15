@@ -186,7 +186,7 @@ public:
     // 4 compases antes de la primera voz, Drop, Outro y Outro-8 compases.
     // Mientras está activo, has/jump/getHotCue usan el preset; guardar o borrar
     // un cue manual lo desactiva (el usuario toma el control).
-    static constexpr int autoCuesVersion = 1;
+    static constexpr int autoCuesVersion = 2;
     bool isMagicCuesEnabled() const { return magicOn.load(); }
     bool hasMagicCues() const { return autoCuesReady.load(); }
     void setMagicCuesEnabled(bool enabled);

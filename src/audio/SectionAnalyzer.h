@@ -7,7 +7,7 @@
 class SectionAnalyzer
 {
 public:
-    static constexpr int version = 1;
+    static constexpr int version = 3;
 
     // Estimación energética offline: asume 4/4, no detecta voces ni downbeats reales.
     static std::vector<TrackSection> analyze(juce::AudioFormatReader* reader, double bpm,

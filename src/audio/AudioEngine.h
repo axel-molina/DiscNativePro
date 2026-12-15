@@ -185,6 +185,11 @@ private:
     // (cruce del crossfader al centro) o hasta reactivar Tempo Blend. Sin esto el
     // rearme por deriva volvia a alinear y arrastraba la otra bandeja al seek.
     std::atomic<bool> phaseUserOverride { false };
+
+    // SYNC continuo (como VDJ): mantiene la fase de la bandeja enganchada
+    // al master hasta que el usuario hace un seek manual.
+    std::atomic<bool> syncLockActive { false };
+    int syncLockMaster { 1 };
     juce::uint32 lastUserSeek1 { 0 };
     juce::uint32 lastUserSeek2 { 0 };
 

@@ -865,7 +865,7 @@ public:
                     CachedTrackMetadata cachedMeta;
                     const bool haveCache = LibraryCacheManager::getInstance().getTrack(nextFile, cachedMeta);
 
-                    auto beatRes = BeatDetector::analyze(reader.get());
+                    auto beatRes = BeatDetector::analyze(reader.get(), &nextFile);
                     const double detectedBpm = (beatRes.bpm >= 40.0 && beatRes.bpm <= 250.0) ? beatRes.bpm : 0.0;
 
                     // F8: con el escaneo de estructura toda la biblioteca pasa
@@ -3228,7 +3228,7 @@ void LibraryComponent::handleAutomixDropTracks(const juce::String& description)
                     }
                     else
                     {
-                        auto beatRes = BeatDetector::analyze(reader.get());
+                        auto beatRes = BeatDetector::analyze(reader.get(), &f);
                         if (beatRes.bpm > 0.0)
                             ti.bpm = beatRes.bpm;
                     }
@@ -3640,4 +3640,5 @@ void LibraryComponent::updateTrackKey(const juce::File& file, const juce::String
         return;
     updateTrackBpmAndKey(file, 0.0, key);
 }
+
 

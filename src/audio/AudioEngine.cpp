@@ -61,9 +61,18 @@ double deckBeatInterval(const DeckPlayer& deck)
 
 double deckPhaseSeconds(const DeckPlayer& deck, double interval)
 {
-    double phase = std::fmod(deck.getPosition() - deck.getFirstBeatOffset(), interval);
-    if (phase < 0.0) phase += interval;
-    return phase;
+    // La posicion esta en tiempo de fichero: la fraccion de beat se mide con el
+    // BPM original (grid del fichero) y se pasa a segundos reales con el BPM
+    // actual (el que incluye el pitch). Antes se hacia fmod(pos-offset, 60/getBpm)
+    // mezclando tiempo de fichero con tiempo real: con pitch != 0 la fase salia
+    // mal y el sync no cuadraba.
+    (void) interval;
+    const double orig = deck.getOriginalBpm();
+    const double cur  = deck.getBpm();
+    if (orig <= 0.0 || cur <= 0.0) return 0.0;
+    double beats = (deck.getPosition() - deck.getFirstBeatOffset()) * orig / 60.0;
+    beats -= std::floor (beats);
+    return beats * (60.0 / cur);
 }
 
 // Nudge proporcional al error, saturado a +/-1 % de pitch (aditivo).
@@ -702,6 +711,33 @@ bool AudioEngine::syncDeckTo(int deckIndex)
 
     double otherBpm = normalizeBpmTo(other.getBpm(), self.getOriginalBpm());
     self.setPitchPercent((float)(((otherBpm / self.getOriginalBpm()) - 1.0) * 100.0));
+
+    // SYNC = tempo Y beat: tras igualar el BPM, alinear la fase del grid del
+    // deck sincronizado con el otro. Se hace en FRACCION DE BEAT (independiente
+    // del pitch): con 60/getBpm() la fase salia mal cuando el pitch no es 0 y
+    // el seek caia fuera del beat (por eso no cuadraba la mezcla).
+    const double pOther = 60.0 / other.getOriginalBpm();
+    const double pSelf  = 60.0 / self.getOriginalBpm();
+    if (pOther > 0.0 && pSelf > 0.0)
+    {
+        auto beatFrac = [] (const DeckPlayer& d, double p) -> double
+        {
+            double b = (d.getPosition() - d.getFirstBeatOffset()) / p;
+            b -= std::floor (b);
+            return b;
+        };
+        double errBeats = beatFrac (other, pOther) - beatFrac (self, pSelf);
+        if (errBeats > 0.5) errBeats -= 1.0;
+        if (errBeats < -0.5) errBeats += 1.0;
+        if (std::abs (errBeats) > 0.002)
+            self.setPosition (self.getPosition() + errBeats * pSelf, false);
+    }
+
+    // Dejar la bandeja enganchada (como VDJ): el controlador de fase la
+    // mantiene alineada a partir de ahora, aunque TEMPO BLEND este apagado.
+    syncLockMaster = (deckIndex == 0) ? 1 : 0;
+    syncLockActive.store (true);
+    armPhaseAlign (syncLockMaster);
     return true;
 }
 
@@ -807,7 +843,9 @@ void AudioEngine::armPhaseAlign(int masterDeckIndex)
 
 void AudioEngine::processPhaseAlign()
 {
-    if (!tempoBlendActive.load()) return;
+    // Lo arma TEMPO BLEND (al cruzar el fader) o el boton SYNC; con este
+    // segundo sigue trabado aunque TEMPO BLEND este apagado.
+    if (!tempoBlendActive.load() && !phaseAlignArmedFlag && !syncLockActive.load()) return;
     if (!deck1.isLoaded() || !deck2.isLoaded()) return;
 
     // P3 sobre P5: el BPM y el offset llegan del worker de analisis. Hasta que
@@ -825,13 +863,26 @@ void AudioEngine::processPhaseAlign()
     // Opcion A: si el fader esta aparcado en un lado, el master es la bandeja
     // que suena. Asi el seek (cuando toque) cae siempre en la muteada.
     const float xf = currentCrossfaderVal.load();
-    const int masterIdx = (std::abs(xf) >= phaseSilentXf)
-                              ? ((xf < 0.0f) ? 0 : 1)
-                              : phaseAlignMasterIndexVal;
+    const int masterIdx = syncLockActive.load()
+                              ? syncLockMaster
+                              : (tempoBlendActive.load() && std::abs(xf) >= phaseSilentXf
+                                     ? ((xf < 0.0f) ? 0 : 1)
+                                     : phaseAlignMasterIndexVal);
     const int slaveIdx = (masterIdx == 0) ? 1 : 0;
     auto& masterDeck = getDeck(masterIdx);
     auto& slaveDeck  = getDeck(slaveIdx);
 
+    // SYNC continuo: si el master cambia de tempo (slider de pitch, por ejemplo),
+    // el esclavo lo sigue automaticamente igual que en VDJ. Sin esto el nudge
+    // (+-1 %) no puede con un cambio manual de pitch y la mezcla se va.
+    if (syncLockActive.load() && masterDeck.getBpm() > 0.0 && slaveDeck.getOriginalBpm() > 0.0)
+    {
+        const double slaveOrig = slaveDeck.getOriginalBpm();
+        const double target = normalizeBpmTo (masterDeck.getBpm(), slaveOrig);
+        const double pct = (target / slaveOrig - 1.0) * 100.0;
+        if (std::abs (pct - (double) slaveDeck.getPitchPercent()) > 0.0005)
+            slaveDeck.setPitchPercent ((float) pct);
+    }
     // Un seek solo es aceptable si la bandeja a mover NO se oye. Si suena, la
     // fase se corrige con nudge (bend <=1 %), nunca con un salto audible.
     const bool slaveInaudible = (slaveIdx == 0) ? (xf >= phaseSilentXf) : (xf <= -phaseSilentXf);
@@ -856,6 +907,7 @@ void AudioEngine::processPhaseAlign()
         phaseAlignArmedFlag = false;
         phaseAlignSeekCount = 0;
         phaseUserOverride.store(true);
+        syncLockActive.store(false);
         return;
     }
 
@@ -894,7 +946,8 @@ void AudioEngine::processPhaseAlign()
         // la fase nunca converge y el re-armado en bucle seekearía la bandeja
         // muda eternamente (su onda salta sin parar). Sin pitch alcanzable no
         // hay alineación posible: no re-armar.
-        if (errorAbs > phaseDriftRearmSec
+        const double rearmThreshold = syncLockActive.load() ? phaseDeadbandSec : phaseDriftRearmSec;
+        if (errorAbs > rearmThreshold
             && !masterDeck.isPitchClamped() && !slaveDeck.isPitchClamped())
         {
             phaseAlignArmedFlag = true;
@@ -933,9 +986,12 @@ void AudioEngine::processPhaseAlign()
                 phaseAppliedNudgeVal = 0.0f;
                 phaseNudgeActiveFlag = false;
             }
-            phaseAlignState = PhaseAlignState::Idle;
-            phaseAlignArmedFlag = false;
-            phaseAlignSeekCount = 0;
+            if (!syncLockActive.load())
+            {
+                phaseAlignState = PhaseAlignState::Idle;
+                phaseAlignArmedFlag = false;
+                phaseAlignSeekCount = 0;
+            }
             return;
         }
 
