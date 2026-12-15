@@ -2,6 +2,13 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <onnxruntime_c_api.h>
+
+#if JUCE_WINDOWS
+// Exportado por onnxruntime.lib del paquete DirectML. Se declara a mano para no
+// incluir dml_provider_factory.h, que arrastra d3d12.h y los macros min/max.
+extern "C" OrtStatus* __stdcall OrtSessionOptionsAppendExecutionProvider_DML (OrtSessionOptions*, int);
+#endif
+
 #include <kiss_fft.h>
 #include <kiss_fftr.h>
 
@@ -405,49 +412,19 @@ bool TwoStemEngine::init(juce::String* error)
 #endif
 
 #if JUCE_WINDOWS
-    // DirectML: la separacion va a la GPU y libera la CPU para el hilo de audio.
-    // Si el runtime no trae el proveedor o falla al registrarlo, se sigue en CPU
-    // y queda anotado en el log (antes se descartaba el error en silencio).
+    // DirectML por el import lib del paquete (onnxruntime.lib exporta
+    // OrtSessionOptionsAppendExecutionProvider_DML). Si falla, a CPU y al log.
+    if (auto* st = OrtSessionOptionsAppendExecutionProvider_DML (impl->options, 0))
     {
-        using DmlAppendFn = OrtStatus* (*) (OrtSessionOptions*, int);
-
-        const auto ortPath = juce::File::getSpecialLocation (juce::File::currentExecutableFile)
-                                 .getSiblingFile ("onnxruntime.dll");
-        juce::DynamicLibrary ortLib (ortPath.getFullPathName());
-
-        if (ortLib.getNativeHandle() == nullptr)
-        {
-            juce::Logger::writeToLog ("stems2: no se pudo cargar " + ortPath.getFullPathName()
-                                      + ", se usa CPU");
-        }
-        else
-        {
-            auto fn = reinterpret_cast<DmlAppendFn> (
-                ortLib.getFunction ("OrtSessionOptionsAppendExecutionProvider_DML"));
-
-            if (fn == nullptr)
-            {
-                juce::Logger::writeToLog ("stems2: runtime sin DirectML, se usa CPU");
-            }
-            else
-            {
-                auto* st = fn (impl->options, 0);
-
-                if (st != nullptr)
-                {
-                    juce::Logger::writeToLog (juce::String ("stems2: DirectML no disponible, se usa CPU: ")
-                                              + api->GetErrorMessage (st));
-                    api->ReleaseStatus (st);
-                }
-                else
-                {
-                    juce::Logger::writeToLog ("stems2: DirectML activado");
-                }
-            }
-        }
+        juce::Logger::writeToLog (juce::String ("stems2: DirectML no disponible, se usa CPU: ")
+                                  + api->GetErrorMessage (st));
+        api->ReleaseStatus (st);
     }
-#endif
-    // ORTCHAR_T es wchar_t en Windows y char en macOS/Linux: convertir según plataforma.
+    else
+    {
+        juce::Logger::writeToLog ("stems2: DirectML activado");
+    }
+#endif    // ORTCHAR_T es wchar_t en Windows y char en macOS/Linux: convertir según plataforma.
 #if JUCE_WINDOWS
     const juce::CharPointer_UTF16 modelPathUtf16 (model.getFullPathName().toUTF16());
     ORT_CHECK(api->CreateSession(impl->env, reinterpret_cast<const ORTCHAR_T*> (modelPathUtf16.getAddress()),

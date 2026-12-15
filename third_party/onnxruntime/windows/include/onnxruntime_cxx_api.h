@@ -251,19 +251,6 @@ inline const OrtInteropApi& GetInteropApi() {
 }
 
 /// <summary>
-/// This returns a reference to the stable ORT Model Package API.
-/// </summary>
-/// <returns>ORT C Model Package API reference</returns>
-inline const OrtModelPackageApi& GetModelPackageApi() {
-  auto* api = GetApi().GetModelPackageApi();
-  if (api == nullptr) {
-    ORT_CXX_API_THROW("Model Package API is not available in this build", ORT_FAIL);
-  }
-
-  return *api;
-}
-
-/// <summary>
 /// This returns a reference to the ORT C EP API. Used if authoring a plugin execution provider.
 /// </summary>
 /// <returns>ORT C EP API reference</returns>
@@ -642,7 +629,6 @@ namespace detail {
 ORT_DEFINE_RELEASE(Allocator);
 ORT_DEFINE_RELEASE(ArenaCfg);
 ORT_DEFINE_RELEASE(CustomOpDomain);
-ORT_DEFINE_RELEASE(DeviceEpIncompatibilityDetails);
 ORT_DEFINE_RELEASE(Env);
 ORT_DEFINE_RELEASE(ExternalInitializerInfo);
 ORT_DEFINE_RELEASE(Graph);
@@ -671,16 +657,10 @@ ORT_DEFINE_RELEASE(Value);
 ORT_DEFINE_RELEASE(ValueInfo);
 
 ORT_DEFINE_RELEASE_FROM_API_STRUCT(ModelCompilationOptions, GetCompileApi);
-ORT_DEFINE_RELEASE_FROM_API_STRUCT(ModelPackageOptions, GetModelPackageApi);
-ORT_DEFINE_RELEASE_FROM_API_STRUCT(ModelPackageContext, GetModelPackageApi);
-ORT_DEFINE_RELEASE_FROM_API_STRUCT(ModelPackageComponentContext, GetModelPackageApi);
-ORT_DEFINE_RELEASE_FROM_API_STRUCT(EpContextConfig, GetEpApi);
 ORT_DEFINE_RELEASE_FROM_API_STRUCT(EpDevice, GetEpApi);
 ORT_DEFINE_RELEASE_FROM_API_STRUCT(KernelDef, GetEpApi);
 ORT_DEFINE_RELEASE_FROM_API_STRUCT(KernelDefBuilder, GetEpApi);
 ORT_DEFINE_RELEASE_FROM_API_STRUCT(KernelRegistry, GetEpApi);
-ORT_DEFINE_RELEASE_FROM_API_STRUCT(OpSchema, GetEpApi);
-ORT_DEFINE_RELEASE_FROM_API_STRUCT(ProfilingEvent, GetEpApi);
 
 // This is defined explicitly since OrtTensorRTProviderOptionsV2 is not a C API type,
 // but the struct has V2 in its name to indicate that it is the second version of the options.
@@ -803,14 +783,10 @@ struct AllocatedFree {
 
 struct AllocatorWithDefaultOptions;
 struct Env;
-struct EpContextConfig;
 struct EpDevice;
 struct ExternalInitializerInfo;
 struct Graph;
 struct Model;
-struct ModelPackageOptions;
-struct ModelPackageContext;
-struct ModelPackageComponentContext;
 struct Node;
 struct ModelMetadata;
 struct TypeInfo;
@@ -1070,7 +1046,6 @@ struct AllocatorImpl : Base<T> {
   using B::B;
 
   void* Alloc(size_t size);
-  void* Reserve(size_t size);
   MemoryAllocation GetAllocation(size_t size);
   void Free(void* p);
   ConstMemoryInfo GetInfo() const;
@@ -1080,12 +1055,6 @@ struct AllocatorImpl : Base<T> {
    * \return A pointer to a KeyValuePairs object that will be filled with the allocator statistics.
    */
   KeyValuePairs GetStats() const;
-
-  /** \brief Release unused memory held by the allocator.
-   *
-   * Calls the optional Shrink function pointer if available; does nothing otherwise.
-   */
-  void Shrink();
 };
 }  // namespace detail
 
@@ -1155,27 +1124,6 @@ using ConstHardwareDevice = detail::HardwareDeviceImpl<Ort::detail::Unowned<cons
 
 namespace detail {
 template <typename T>
-struct DeviceEpIncompatibilityDetailsImpl : Ort::detail::Base<T> {
-  using B = Ort::detail::Base<T>;
-  using B::B;
-
-  uint32_t GetReasonsBitmask() const;  ///< Wraps DeviceEpIncompatibilityDetails_GetReasonsBitmask
-  const char* GetNotes() const;        ///< Wraps DeviceEpIncompatibilityDetails_GetNotes
-  int32_t GetErrorCode() const;        ///< Wraps DeviceEpIncompatibilityDetails_GetErrorCode
-};
-}  // namespace detail
-
-/** \brief Wrapper around ::OrtDeviceEpIncompatibilityDetails
- * \remarks DeviceEpIncompatibilityDetails is always read-only for API users.
- */
-struct DeviceEpIncompatibilityDetails : detail::DeviceEpIncompatibilityDetailsImpl<OrtDeviceEpIncompatibilityDetails> {
-  explicit DeviceEpIncompatibilityDetails(std::nullptr_t) {}  ///< No instance is created
-  explicit DeviceEpIncompatibilityDetails(OrtDeviceEpIncompatibilityDetails* p)
-      : DeviceEpIncompatibilityDetailsImpl<OrtDeviceEpIncompatibilityDetails>{p} {}  ///< Take ownership of a pointer created by C API
-};
-
-namespace detail {
-template <typename T>
 struct EpDeviceImpl : Ort::detail::Base<T> {
   using B = Ort::detail::Base<T>;
   using B::B;
@@ -1208,15 +1156,9 @@ struct EpDevice : detail::EpDeviceImpl<OrtEpDevice> {
 
 /** \brief Validate a compiled model's compatibility for one or more EP devices.
  *
- * The EP interprets the ordered device configuration using the same selection, fallback, and participation rules as
- * OrtEpFactory::CreateEp. If the model is subsequently loaded, pass the same devices in the same order to
- * Ort::SessionOptions::AppendExecutionProvider_V2.
- *
- * Throws on error.
- *
- * \param ep_devices The non-empty, ordered EP device configuration to check.
- * \param compatibility_info The opaque compatibility string from the precompiled model.
- * \return The compatibility status for the intended EP device configuration.
+ * Throws on error. Returns the resulting compatibility status.
+ * /// \param ep_devices The EP devices to check compatibility against.
+ * /// \param compatibility_info The compatibility string from the precompiled model to validate.
  */
 OrtCompiledModelCompatibility GetModelCompatibilityForEpDevices(
     const std::vector<ConstEpDevice>& ep_devices,
@@ -1288,95 +1230,6 @@ struct EpAssignedSubgraphImpl : Ort::detail::Base<T> {
  */
 using ConstEpAssignedSubgraph = detail::EpAssignedSubgraphImpl<Ort::detail::Unowned<const OrtEpAssignedSubgraph>>;
 
-namespace detail {
-template <typename T>
-struct ConstProfilingEventImpl : Ort::detail::Base<T> {
-  using B = Ort::detail::Base<T>;
-  using B::B;
-
-  /// \brief Get the event category. Wraps OrtEpApi::ProfilingEvent_GetCategory
-  OrtProfilingEventCategory GetCategory() const;
-
-  /// \brief Get the event name. Wraps OrtEpApi::ProfilingEvent_GetName
-  /// \return Null-terminated UTF-8 string owned by the OrtProfilingEvent instance. Do not free.
-  const char* GetName() const;
-
-  /// \brief Get the start timestamp in microseconds. Wraps OrtEpApi::ProfilingEvent_GetTimestampUs
-  int64_t GetTimestampUs() const;
-
-  /// \brief Get the duration in microseconds. Wraps OrtEpApi::ProfilingEvent_GetDurationUs
-  int64_t GetDurationUs() const;
-
-  /// \brief Get the value of an event argument by key. Wraps OrtEpApi::ProfilingEvent_GetArgValue
-  /// \param[in] key Null-terminated argument key to look up.
-  /// \return Null-terminated UTF-8 string owned by the OrtProfilingEvent, or nullptr if key not found.
-  const char* GetArgValue(const char* key) const;
-};
-}  // namespace detail
-
-/** \brief Non-owning const wrapper around ::OrtProfilingEvent.
- *
- * Use this to read fields from the OrtProfilingEvent pointer passed to OrtEpProfilerImpl::StopEvent.
- *
- * This is based on the Trace Event Format's "complete event".
- * \since Version 1.25.
- */
-using ConstProfilingEvent = detail::ConstProfilingEventImpl<Ort::detail::Unowned<const OrtProfilingEvent>>;
-
-/** \brief Owning wrapper around ::OrtProfilingEvent.
- *
- * Use this to create profiling events via OrtEpApi::CreateProfilingEvent. The event is released
- * automatically on destruction.
- * \since Version 1.25.
- */
-struct ProfilingEvent : detail::ConstProfilingEventImpl<OrtProfilingEvent> {
-  explicit ProfilingEvent(std::nullptr_t) {}  ///< No instance is created
-  explicit ProfilingEvent(OrtProfilingEvent* p)
-      : ConstProfilingEventImpl<OrtProfilingEvent>{p} {}  ///< Take ownership
-
-  /// \brief Wraps OrtEpApi::CreateProfilingEvent
-  ProfilingEvent(OrtProfilingEventCategory category,
-                 int32_t process_id,
-                 int32_t thread_id,
-                 const char* event_name,
-                 int64_t timestamp_us,
-                 int64_t duration_us,
-                 const std::unordered_map<std::string, std::string>& args = {});
-
-  /// \brief Wraps OrtEpApi::CreateProfilingEvent
-  ProfilingEvent(OrtProfilingEventCategory category,
-                 int32_t process_id,
-                 int32_t thread_id,
-                 const char* event_name,
-                 int64_t timestamp_us,
-                 int64_t duration_us,
-                 const char* const* arg_keys,
-                 const char* const* arg_values,
-                 size_t num_args);
-
-  ConstProfilingEvent GetConst() const { return ConstProfilingEvent{this->p_}; }
-};
-
-namespace detail {
-template <typename T>
-struct ProfilingEventsContainerImpl : Ort::detail::Base<T> {
-  using B = Ort::detail::Base<T>;
-  using B::B;
-
-  /// \brief Adds profiling events to this container. Events are copied.
-  /// Wraps OrtEpApi::ProfilingEventsContainer_AddEvents.
-  Ort::Status AddEvents(const OrtProfilingEvent* const* events, size_t num_events);
-  Ort::Status AddEvents(const std::vector<ProfilingEvent>& events);
-};
-}  // namespace detail
-
-/** \brief Non-owning wrapper around ::OrtProfilingEventsContainer.
- *
- * Use this to add EP profiling events to a container owned by ORT during the call to OrtEpProfilerImpl::EndProfiling.
- * \since Version 1.25.
- */
-using UnownedProfilingEventsContainer = detail::ProfilingEventsContainerImpl<detail::Unowned<OrtProfilingEventsContainer>>;
-
 /** \brief The Env (Environment)
  *
  * The Env holds the logging state used by all other objects.
@@ -1434,48 +1287,9 @@ struct Env : detail::Base<OrtEnv> {
 
   std::vector<ConstEpDevice> GetEpDevices() const;
 
-  /** \brief Get the number of available hardware devices.
-   *
-   * Returns the count of hardware devices discovered on the system.
-   * \return The number of hardware devices available.
-   * \throws Ort::Exception on error.
-   */
-  size_t GetNumHardwareDevices() const;  ///< Wraps OrtApi::GetNumHardwareDevices
-
-  /** \brief Get the list of available hardware devices.
-   *
-   * Enumerates hardware devices available on the system.
-   * \return A vector of hardware devices.
-   * \throws Ort::Exception on error.
-   */
-  std::vector<ConstHardwareDevice> GetHardwareDevices() const;  ///< Wraps OrtApi::GetHardwareDevices
-
-  /** \brief Check for known incompatibility issues between hardware device and a specific execution provider.
-   *
-   * If returned incompatibility details have non-zero reasons, it indicates the device is not compatible.
-   * However, if the returned details have reasons == 0, that does not guarantee 100% compatibility for all models.
-   *
-   * \param ep_name The name of the execution provider to check.
-   * \param hw The hardware device to check for incompatibility.
-   * \return DeviceEpIncompatibilityDetails containing reasons for incompatibility if any.
-   * \throws Ort::Exception on error.
-   */
-  DeviceEpIncompatibilityDetails GetHardwareDeviceEpIncompatibilityDetails(
-      const char* ep_name, ConstHardwareDevice hw) const;  ///< Wraps OrtApi::GetHardwareDeviceEpIncompatibilityDetails
-
   Status CopyTensors(const std::vector<Value>& src_tensors,
                      const std::vector<Value>& dst_tensors,
                      OrtSyncStream* stream) const;  ///< Wraps OrtApi::CopyTensors
-
-  /// Wraps OrtApi::CopyTensors
-  /// Copies only one src tensor to another dst tensor.
-  Status CopyTensor(const OrtValue* src_tensor, OrtValue* dst_tensor, OrtSyncStream* stream) const;
-
-  /// \brief Wraps OrtApi::SetPerSessionThreadPoolCallbacks
-  /// Stores work callbacks on the Env for per-session thread pools.
-  /// Only affects sessions created after this call. Does not affect global thread pools.
-  /// Requires ORT built with --enable_session_threadpool_callbacks.
-  Env& SetPerSessionThreadPoolCallbacks(const OrtThreadPoolCallbacksConfig& config);
 };
 
 /** \brief Custom Op Domain
@@ -1504,9 +1318,8 @@ struct LoraAdapter : detail::Base<OrtLoraAdapter> {
   ///
   /// The function attempts to load the adapter from the specified file
   /// \param adapter_path The path to the Lora adapter
-  /// \param allocator optional pointer to a non-CPU device allocator. If nullptr, or if a data transfer implementation
-  ///        is unavailable during adapter creation, the data stays on CPU and is copied to the device at inference time
-  ///        if required by the model.
+  /// \param allocator optional pointer to a device allocator. If nullptr, the data stays on CPU. It would still
+  ///        be copied to device if required by the model at inference time.
   static LoraAdapter CreateLoraAdapter(const std::basic_string<ORTCHAR_T>& adapter_path,
                                        OrtAllocator* allocator);
 
@@ -1515,9 +1328,8 @@ struct LoraAdapter : detail::Base<OrtLoraAdapter> {
   /// The function attempts to load the adapter from the specified byte array.
   /// \param bytes The byte array containing file LoraAdapter format
   /// \param num_bytes The number of bytes in the byte array
-  /// \param allocator optional pointer to a non-CPU device allocator. If nullptr, or if a data transfer implementation
-  ///        is unavailable during adapter creation, the data stays on CPU and is copied to the device at inference time
-  ///        if required by the model.
+  /// \param allocator optional pointer to a device allocator. If nullptr, the data stays on CPU. It would still
+  ///        be copied to device if required by the model at inference time.
   static LoraAdapter CreateLoraAdapterFromArray(const void* bytes, size_t num_bytes,
                                                 OrtAllocator* allocator);
 };
@@ -1570,19 +1382,6 @@ struct RunOptions : detail::Base<OrtRunOptions> {
    * \param stream The OrtSyncStream to associate with these run options. May be nullptr to clear.
    */
   RunOptions& SetSyncStream(OrtSyncStream* stream);
-
-  /** \brief Enable profiling for this run
-   *
-   * Wraps OrtApi::RunOptionsEnableProfiling
-   * \param profile_file_prefix The prefix for the profile file
-   */
-  RunOptions& EnableProfiling(const ORTCHAR_T* profile_file_prefix);
-
-  /** \brief Disable profiling for this run
-   *
-   * Wraps OrtApi::RunOptionsDisableProfiling
-   */
-  RunOptions& DisableProfiling();
 };
 
 namespace detail {
@@ -1650,9 +1449,6 @@ struct ConstSessionOptionsImpl : Base<T> {
   std::string GetConfigEntry(const char* config_key) const;  ///< Wraps OrtApi::GetSessionConfigEntry
   bool HasConfigEntry(const char* config_key) const;         ///< Wraps OrtApi::HasSessionConfigEntry
   std::string GetConfigEntryOrDefault(const char* config_key, const std::string& def) const;
-
-  bool GetMemPatternEnabled() const;       ///< Wraps OrtApi::GetMemPatternEnabled
-  ExecutionMode GetExecutionMode() const;  ///< Wraps OrtApi::GetSessionExecutionMode
 };
 
 template <typename T>
@@ -1690,11 +1486,6 @@ struct SessionOptionsImpl : ConstSessionOptionsImpl<T> {
   SessionOptionsImpl& DisablePerSessionThreads();  ///< Wraps OrtApi::DisablePerSessionThreads
 
   SessionOptionsImpl& AddConfigEntry(const char* config_key, const char* config_value);  ///< Wraps OrtApi::AddSessionConfigEntry
-
-  /// Register or clear the external EPContext read callback. Wraps OrtApi::SessionOptionsSetEpContextDataReadFunc.
-  SessionOptionsImpl& SetEpContextDataReadFunc(OrtReadNamedBufferFunc read_func, void* state);
-  /// Clear the external EPContext read callback. Wraps OrtApi::SessionOptionsSetEpContextDataReadFunc.
-  SessionOptionsImpl& ClearEpContextDataReadFunc();
 
   SessionOptionsImpl& AddInitializer(const char* name, const OrtValue* ort_val);                                             ///< Wraps OrtApi::AddInitializer
   SessionOptionsImpl& AddExternalInitializers(const std::vector<std::string>& names, const std::vector<Value>& ort_values);  ///< Wraps OrtApi::AddExternalInitializers
@@ -1771,24 +1562,6 @@ struct SessionOptions : detail::SessionOptionsImpl<OrtSessionOptions> {
   ConstSessionOptions GetConst() const { return ConstSessionOptions{this->p_}; }
 };
 
-/** \brief Move-only owner for the EPContext callback configuration used by plugin EPs.
- *
- * Construct during OrtEpFactory::CreateEp from the provided session options, retain for the EP lifetime, and query
- * the application callbacks from Compile. The wrapper owns the OrtEpContextConfig handle, not the application state.
- */
-struct EpContextConfig : detail::Base<OrtEpContextConfig> {
-  using Base = detail::Base<OrtEpContextConfig>;
-  using Base::Base;
-
-  explicit EpContextConfig(std::nullptr_t) noexcept {}
-  explicit EpContextConfig(const SessionOptions& session_options);  ///< Wraps OrtEpApi::SessionOptionsGetEpContextConfig.
-  explicit EpContextConfig(ConstSessionOptions session_options);    ///< Wraps OrtEpApi::SessionOptionsGetEpContextConfig.
-
-  /// Wraps OrtEpApi::EpContextConfigGetEpContextDataReadFunc.
-  void GetReadFunc(OrtReadNamedBufferFunc& read_func, void*& state) const;
-  void GetWriteFunc(OrtWriteNamedBufferFunc& write_func, void*& state) const;  ///< Wraps OrtEpApi::EpContextConfigGetEpContextDataWriteFunc.
-};
-
 /** \brief Options object used when compiling a model.
  *
  * Wraps ::OrtModelCompilationOptions object and methods
@@ -1809,12 +1582,6 @@ struct ModelCompilationOptions : detail::Base<OrtModelCompilationOptions> {
   ModelCompilationOptions& SetOutputModelPath(const ORTCHAR_T* output_model_path);  ///< Wraps OrtApi::ModelCompilationOptions_SetOutputModelPath
   ModelCompilationOptions& SetOutputModelExternalInitializersFile(const ORTCHAR_T* file_path,
                                                                   size_t initializer_size_threshold);  ///< Wraps OrtApi::ModelCompilationOptions_SetOutputModelExternalInitializersFile
-  ModelCompilationOptions& SetOutputModelExternalInitializersBuffer(const ORTCHAR_T* logical_file_name,
-                                                                    size_t initializer_size_threshold,
-                                                                    OrtAllocator* allocator,
-                                                                    void** output_buffer_ptr,
-                                                                    size_t* output_buffer_size_ptr);
-  ModelCompilationOptions& SetOutputModelExternalInitializersAlignment(size_t alignment, size_t minimum_size);
 
   ///< Wraps OrtApi::ModelCompilationOptions_SetOutputModelGetInitializerLocationFunc
   ModelCompilationOptions& SetOutputModelGetInitializerLocationFunc(
@@ -1827,17 +1594,11 @@ struct ModelCompilationOptions : detail::Base<OrtModelCompilationOptions> {
   ///< Wraps OrtApi::ModelCompilationOptions_SetOutputModelWriteFunc
   ModelCompilationOptions& SetOutputModelWriteFunc(OrtWriteBufferFunc write_func, void* state);
 
-  /// Register or clear the external EPContext write callback. Wraps OrtCompileApi::ModelCompilationOptions_SetEpContextDataWriteFunc.
-  ModelCompilationOptions& SetEpContextDataWriteFunc(OrtWriteNamedBufferFunc write_func, void* state = nullptr);
-
   ModelCompilationOptions& SetEpContextBinaryInformation(const ORTCHAR_T* output_directory,
                                                          const ORTCHAR_T* model_name);  ///< Wraps OrtApi::ModelCompilationOptions_SetEpContextBinaryInformation
   ModelCompilationOptions& SetFlags(uint32_t flags);                                    ///< Wraps OrtApi::ModelCompilationOptions_SetFlags
 
   ModelCompilationOptions& SetGraphOptimizationLevel(GraphOptimizationLevel graph_optimization_level);  ///< Wraps OrtApi::ModelCompilationOptions_SetGraphOptimizationLevel
-
-  ModelCompilationOptions& SetInputModel(const OrtModel* model);       ///< Wraps OrtCompileApi::ModelCompilationOptions_SetInputModel
-  ModelCompilationOptions& SetWeightlessEnabled(bool use_weightless);  ///< Wraps OrtCompileApi::ModelCompilationOptions_SetWeightlessEnabled
 };
 
 /** \brief Compiles an input model to generate a model with EPContext nodes that execute EP-specific kernels. Wraps OrtApi::CompileModels.
@@ -1847,52 +1608,6 @@ struct ModelCompilationOptions : detail::Base<OrtModelCompilationOptions> {
  * \return A Status indicating success or failure.
  */
 Status CompileModel(const Env& env, const ModelCompilationOptions& model_compilation_options);
-
-/** \brief Options used to select a component variant from a model package.
- *
- * The constructor captures execution provider configuration from session options.
- */
-struct ModelPackageOptions : detail::Base<OrtModelPackageOptions> {
-  using Base = detail::Base<OrtModelPackageOptions>;
-  using Base::Base;
-
-  explicit ModelPackageOptions(std::nullptr_t) {}
-  ModelPackageOptions(const Env& env, const SessionOptions& session_options);
-  ModelPackageOptions(const Env& env, ConstSessionOptions session_options);
-};
-
-/** \brief Context used to inspect a model package and select one of its components. */
-struct ModelPackageContext : detail::Base<OrtModelPackageContext> {
-  using Base = detail::Base<OrtModelPackageContext>;
-  using Base::Base;
-
-  explicit ModelPackageContext(std::nullptr_t) {}
-  explicit ModelPackageContext(const ORTCHAR_T* package_root);
-
-  int64_t GetSchemaVersion() const;
-  size_t GetComponentCount() const;
-  std::vector<std::string> GetComponentNames() const;
-  size_t GetVariantCount(const char* component_name) const;
-  std::vector<std::string> GetVariantNames(const char* component_name) const;
-  const char* GetVariantEpName(const char* component_name, const char* variant_name) const;
-  std::string ResolveStringRef(const char* base_dir, const char* input, bool must_exist) const;
-  ModelPackageComponentContext SelectComponent(const char* component_name,
-                                               const ModelPackageOptions& options) const;
-};
-
-/** \brief Context for a selected model package component and variant. */
-struct ModelPackageComponentContext : detail::Base<OrtModelPackageComponentContext> {
-  using Base = detail::Base<OrtModelPackageComponentContext>;
-  using Base::Base;
-
-  explicit ModelPackageComponentContext(std::nullptr_t) {}
-
-  std::string GetSelectedVariantName() const;
-  std::basic_string<ORTCHAR_T> GetSelectedVariantFolderPath() const;
-  Session CreateSession(const Env& env);
-  Session CreateSession(const Env& env, const SessionOptions& session_options);
-  Session CreateSession(const Env& env, ConstSessionOptions session_options);
-};
 
 /** \brief Wrapper around ::OrtModelMetadata
  *
@@ -2113,14 +1828,6 @@ struct SessionImpl : ConstSessionImpl<T> {
 
   void FinalizeModelEditorSession(const Model& model, const SessionOptions& options,
                                   OrtPrepackedWeightsContainer* prepacked_weights_container = nullptr);
-
-  /** \brief Release a previously captured graph.
-   *
-   * Wraps OrtApi::SessionReleaseCapturedGraph
-   *
-   * \param[in] graph_annotation_id The annotation ID of the captured graph to release.
-   */
-  void ReleaseCapturedGraph(int graph_annotation_id);
 };
 
 }  // namespace detail
@@ -2172,12 +1879,7 @@ struct TensorTypeAndShapeInfoImpl : Base<T> {
   using B::B;
 
   ONNXTensorElementDataType GetElementType() const;  ///< Wraps OrtApi::GetTensorElementType
-
-  /// Wraps OrtApi::GetTensorShapeElementCount.
-  /// Returns the number of logical elements in the tensor (the product of its shape dimensions).
-  /// Use Ort::Value::GetTensorSizeInBytes() when sizing or bounds-checking the raw buffer returned
-  /// by GetTensorRawData()/GetTensorData\<T\>().
-  size_t GetElementCount() const;
+  size_t GetElementCount() const;                    ///< Wraps OrtApi::GetTensorShapeElementCount
 
   size_t GetDimensionsCount() const;  ///< Wraps OrtApi::GetDimensionsCount
 
@@ -2458,11 +2160,7 @@ struct ConstValueImpl : Base<T> {
   /// <summary>
   /// Returns the total size of the tensor data in bytes. Throws an exception if the OrtValue
   /// does not contain a tensor or if it contains a tensor that contains strings.
-  /// For numeric tensors of a type that occupies at least one byte per element, this is
-  /// sizeof(element_type) * total_element_count. For packed sub-byte types (e.g. int4/uint4)
-  /// it is the actual packed storage size, which is smaller than the element count returned by
-  /// GetTensorTypeAndShapeInfo().GetElementCount(). Use this value (not the element count) when
-  /// copying or bounds-checking the raw buffer from GetTensorRawData()/GetTensorData\<T\>().
+  /// For numeric tensors, this is sizeof(element_type) * total_element_count.
   /// </summary>
   /// <returns>The total size of the tensor data in bytes</returns>
   size_t GetTensorSizeInBytes() const;  ///< Wraps OrtApi::GetTensorSizeInBytes
@@ -3136,9 +2834,7 @@ struct KernelContext {
   // which can be compared to nullptr.
   UnownedValue GetOutput(size_t index, const int64_t* dim_values, size_t dim_count) const;
   UnownedValue GetOutput(size_t index, const std::vector<int64_t>& dims) const;
-  UnownedValue GetPreallocatedOutput(size_t index) const;
   void* GetGPUComputeStream() const;
-  OrtSyncStream* GetSyncStream() const;
   Logger GetLogger() const;
   Ort::Allocator GetAllocator(const OrtMemoryInfo& memory_info) const;
   OrtKernelContext* GetOrtKernelContext() const { return ctx_; }
@@ -3157,7 +2853,6 @@ void GetAttr(const OrtKernelInfo* p, const char* name, int64_t&);
 void GetAttr(const OrtKernelInfo* p, const char* name, std::string&);
 void GetAttrs(const OrtKernelInfo* p, const char* name, std::vector<float>&);
 void GetAttrs(const OrtKernelInfo* p, const char* name, std::vector<int64_t>&);
-void GetAttrs(const OrtKernelInfo* p, const char* name, std::vector<std::string>&);
 }  // namespace attr_utils
 
 template <typename T>
@@ -3174,7 +2869,7 @@ struct KernelInfoImpl : Base<T> {
     return val;
   }
 
-  template <typename R>  // R is only implemented for float, int64_t, and string
+  template <typename R>  // R is only implemented for std::vector<float>, std::vector<int64_t>
   std::vector<R> GetAttributes(const char* name) const {
     std::vector<R> result;
     attr_utils::GetAttrs(this->p_, name, result);
@@ -3656,21 +3351,13 @@ struct GraphImpl : ConstGraphImpl<T> {
   using B::B;
 
 #if !defined(ORT_MINIMAL_BUILD)
-  /// <Wraps GetModelEditorApi().SetGraphInputs(). Strong exception safety: on success the Graph
-  /// takes ownership of every ValueInfo in `inputs` and each element is reset to nullptr; on
-  /// failure (an exception is thrown) the Graph state and every element of `inputs` are unchanged.
+  // <Wraps GetModelEditorApi().SetGraphInputs()
   void SetInputs(std::vector<ValueInfo>& inputs);
-  /// <Wraps GetModelEditorApi().SetGraphOutputs(). Strong exception safety: on success the Graph
-  /// takes ownership of every ValueInfo in `outputs` and each element is reset to nullptr; on
-  /// failure (an exception is thrown) the Graph state and every element of `outputs` are unchanged.
+  // <Wraps GetModelEditorApi().SetGraphOutputs()
   void SetOutputs(std::vector<ValueInfo>& outputs);
-  /// <Wraps GetModelEditorApi().AddInitializerToGraph(). Strong exception safety: on success the
-  /// Graph takes ownership of `initializer` (which is reset to nullptr); on failure (an exception
-  /// is thrown) `initializer` is unchanged and still owned by the caller.
+  // <Wraps GetModelEditorApi().AddInitializerToGraph()
   void AddInitializer(const std::string& name, Value& initializer, bool data_is_external);  // Graph takes ownership of Value
-  /// <Wraps GetModelEditorApi().AddNodeToGraph(). Strong exception safety: on success the Graph
-  /// takes ownership of `node` (which is reset to nullptr); on failure (an exception is thrown)
-  /// `node` is unchanged and still owned by the caller.
+  // <Wraps GetModelEditorApi().AddNodeToGraph()
   void AddNode(Node& node);  // Graph takes ownership of Node
 #endif                       // !defined(ORT_MINIMAL_BUILD)
 };
@@ -3704,9 +3391,7 @@ struct ModelImpl : detail::Base<T> {
   using B::B;
 
 #if !defined(ORT_MINIMAL_BUILD)
-  /// <Wraps GetModelEditorApi().AddGraphToModel(). Strong exception safety: on success the Model
-  /// takes ownership of `graph` (which is reset to nullptr); on failure (an exception is thrown)
-  /// `graph` is unchanged and still owned by the caller.
+  // <Wraps GetModelEditorApi().AddGraphToModel()
   void AddGraph(Graph& graph);
 #endif
 };
@@ -3816,81 +3501,6 @@ struct KernelRegistry : detail::Base<OrtKernelRegistry> {
 
 namespace detail {
 template <typename T>
-struct OpSchemaTypeConstraintImpl : Base<T> {
-  using B = Base<T>;
-  using B::B;
-
-  ///< Wraps OrtEpApi::OpSchemaTypeConstraint_GetTypeParamName
-  std::string GetTypeParamName() const;
-
-  ///< Wraps OrtEpApi::OpSchemaTypeConstraint_GetAllowedTypes
-  std::vector<std::string> GetAllowedTypes() const;
-
-  ///< Wraps OrtEpApi::OpSchemaTypeConstraint_GetInputIndices
-  std::vector<size_t> GetInputIndices() const;
-
-  ///< Wraps OrtEpApi::OpSchemaTypeConstraint_GetOutputIndices
-  std::vector<size_t> GetOutputIndices() const;
-};
-}  // namespace detail
-
-/// Non-owning wrapper around a `const OrtOpSchemaTypeConstraint*`.
-/// Holds a single type constraint from an operator schema, providing access to
-/// the constraint's name, allowed data types, and associated input/output indices.
-using ConstOpSchemaTypeConstraint = detail::OpSchemaTypeConstraintImpl<detail::Unowned<const OrtOpSchemaTypeConstraint>>;
-
-namespace detail {
-template <typename T>
-struct OpSchemaImpl : Base<T> {
-  using B = Base<T>;
-  using B::B;
-
-  ///< Wraps OrtEpApi::OpSchema_GetSinceVersion
-  int GetSinceVersion() const;
-
-  ///< Wraps OrtEpApi::OpSchema_GetNumInputs
-  size_t GetNumInputs() const;
-
-  ///< Wraps OrtEpApi::OpSchema_GetInputName
-  std::string GetInputName(size_t index) const;
-
-  ///< Wraps OrtEpApi::OpSchema_GetInputTypeConstraint. Returns the type constraint for the given input,
-  ///< or a wrapper around nullptr if the input has no type constraint.
-  ConstOpSchemaTypeConstraint GetInputTypeConstraint(size_t index) const;
-
-  ///< Wraps OrtEpApi::OpSchema_GetNumOutputs
-  size_t GetNumOutputs() const;
-
-  ///< Wraps OrtEpApi::OpSchema_GetOutputName
-  std::string GetOutputName(size_t index) const;
-
-  ///< Wraps OrtEpApi::OpSchema_GetOutputTypeConstraint. Returns the type constraint for the given output,
-  ///< or a wrapper around nullptr if the output has no type constraint.
-  ConstOpSchemaTypeConstraint GetOutputTypeConstraint(size_t index) const;
-
-  ///< Wraps OrtEpApi::OpSchema_GetTypeConstraintCount
-  size_t GetTypeConstraintCount() const;
-
-  ///< Wraps OrtEpApi::OpSchema_GetTypeConstraint. Returns the i-th type constraint.
-  ConstOpSchemaTypeConstraint GetTypeConstraint(size_t index) const;
-};
-}  // namespace detail
-
-/// Owning wrapper around an `OrtOpSchema*`.
-/// Provides access to operator schema metadata such as version, input/output names,
-/// and type constraints. The underlying OrtOpSchema is owned by this wrapper and
-/// released automatically on destruction.
-using OpSchema = detail::OpSchemaImpl<OrtOpSchema>;
-
-/// \brief Get an operator schema from the global schema registry.
-///
-/// Wraps OrtEpApi::GetOpSchema. Returns an OpSchema that may wrap nullptr if the schema is not found.
-/// Available schemas include standard ONNX ops (domain "" or "ai.onnx"), ONNX ML ops ("ai.onnx.ml"),
-/// and ORT contrib ops ("com.microsoft").
-OpSchema GetOpSchema(const char* name, int max_inclusive_version, const char* domain);
-
-namespace detail {
-template <typename T>
 struct SharedPrePackedWeightCacheImpl : Ort::detail::Base<T> {
   using B = Ort::detail::Base<T>;
   using B::B;
@@ -3920,6 +3530,5 @@ using UnownedSharedPrePackedWeightCache =
 
 ///< Wraps OrtEpApi::GetEnvConfigEntries()
 Ort::KeyValuePairs GetEnvConfigEntries();
-
 }  // namespace Ort
 #include "onnxruntime_cxx_inline.h"

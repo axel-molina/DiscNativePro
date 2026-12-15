@@ -76,6 +76,18 @@ jobs:
           Compress-Archive -Path "dist\*" -DestinationPath "DiscNativePro-Windows-x64.zip" -Force
           Write-Host "Package created: DiscNativePro-Windows-x64.zip"
 
+      - name: Check ONNX Runtime exports DirectML
+        shell: pwsh
+        run: |
+          $dumpbin = Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $dumpbin) { Write-Error "dumpbin not found"; exit 1 }
+          $out = & $dumpbin.FullName /exports "dist\onnxruntime.dll"
+          $dml = $out | Select-String -Pattern 'OrtSessionOptionsAppendExecutionProvider(_Ex)?_DML'
+          $dml | ForEach-Object { Write-Host $_.Line.Trim() }
+          if ((($dml | Measure-Object).Count) -lt 2) {
+            Write-Error "onnxruntime.dll no exporta ..._DML y ..._Ex_DML: el paquete caeria a CPU en silencio"
+            exit 1
+          }
       - name: Upload Windows Executable Artifact
         uses: actions/upload-artifact@v4
         with:
