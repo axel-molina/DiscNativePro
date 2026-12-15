@@ -36,6 +36,67 @@ namespace
         return parts;
     }
 
+    // Carpetas abiertas a mano y ultima unidad/carpeta de la vista USB: antes
+    // se perdian al cerrar la app y habia que volver a abrir la carpeta.
+    constexpr const char* usbCustomFoldersProperty = "library.usbCustomFolders";
+    constexpr const char* usbLastDriveProperty     = "library.usbLastDrive";
+    constexpr const char* usbLastFolderProperty    = "library.usbLastFolder";
+
+    juce::var readSettingsObject()
+    {
+        const auto file = AudioEngine::getSettingsFile();
+        if (file.existsAsFile())
+        {
+            const auto json = juce::JSON::parse (file);
+            if (json.isObject())
+                return json;
+        }
+        return juce::var (new juce::DynamicObject());
+    }
+
+    void writeSettingsObject (const juce::var& json)
+    {
+        AudioEngine::getSettingsFile().replaceWithText (juce::JSON::toString (json));
+    }
+
+    juce::StringArray readUsbStringArraySetting (const char* prop)
+    {
+        juce::StringArray out;
+        const auto json = readSettingsObject();
+        const auto v = json.getProperty (prop, {});
+        if (const auto* arr = v.getArray())
+            for (const auto& item : *arr)
+            {
+                const auto s = item.toString();
+                if (s.isNotEmpty() && ! out.contains (s))
+                    out.add (s);
+            }
+        return out;
+    }
+
+    void saveUsbStringArraySetting (const char* prop, const juce::StringArray& values)
+    {
+        auto json = readSettingsObject();
+        juce::Array<juce::var> arr;
+        for (const auto& s : values)
+            arr.add (s);
+        if (auto* obj = json.getDynamicObject())
+            obj->setProperty (prop, arr);
+        writeSettingsObject (json);
+    }
+
+    juce::String readUsbStringSetting (const char* prop)
+    {
+        return readSettingsObject().getProperty (prop, {}).toString();
+    }
+
+    void saveUsbStringSetting (const char* prop, const juce::String& value)
+    {
+        auto json = readSettingsObject();
+        if (auto* obj = json.getDynamicObject())
+            obj->setProperty (prop, value);
+        writeSettingsObject (json);
+    }
     // P88: ancho del sidebar USB persistido (mismo patrón que el árbol local P83).
     int readUsbSidebarWidthSetting()
     {
@@ -260,9 +321,27 @@ UsbLibraryView::UsbLibraryView(juce::AudioFormatManager& fm)
         refreshDrives();
     };
 
+    // Ultima unidad y carpeta abiertas en la sesion anterior.
+    const auto savedDriveId = readUsbStringSetting (usbLastDriveProperty);
+    const auto savedFolderName = readUsbStringSetting (usbLastFolderProperty);
+
     // Initial drive scan & periodic timer
     refreshDrives();
     startTimer(3000);
+
+    if (savedDriveId.isNotEmpty())
+    {
+        for (int i = 0; i < (int) drives.size(); ++i)
+        {
+            if (drives[(size_t) i].id == savedDriveId)
+            {
+                selectDrive (i);
+                if (savedFolderName.isNotEmpty())
+                    selectFolder (savedFolderName);
+                break;
+            }
+        }
+    }
 }
 
 UsbLibraryView::~UsbLibraryView()
@@ -337,6 +416,27 @@ void UsbLibraryView::refreshDrives()
             }
             if (!exists)
                 detected.push_back(d);
+        }
+    }
+
+    // Carpetas abiertas a mano en sesiones anteriores.
+    for (const auto& path : readUsbStringArraySetting (usbCustomFoldersProperty))
+    {
+        const juce::File folder (path);
+        if (! folder.isDirectory())
+            continue;
+        bool exists = false;
+        for (const auto& cur : detected)
+            if (cur.id == path) { exists = true; break; }
+        if (! exists)
+        {
+            UsbDrive d;
+            d.id = path;
+            d.root = folder;
+            d.name = folder.getFileName();
+            d.isRemovable = true;
+            d.isCustom = true;
+            detected.push_back (d);
         }
     }
 
@@ -513,6 +613,8 @@ void UsbLibraryView::selectDrive(int index)
     selectedDriveIndex = index;
     selectedFolderName = "Todas las pistas";
     currentlyScannedDriveId = drive.id;
+    saveUsbStringSetting (usbLastDriveProperty, drive.id);
+    saveUsbStringSetting (usbLastFolderProperty, selectedFolderName);
 
     if (asyncScanner)
         asyncScanner->cancelScan();
@@ -541,6 +643,7 @@ void UsbLibraryView::selectDrive(int index)
 void UsbLibraryView::selectFolder(const juce::String& folderName)
 {
     selectedFolderName = folderName;
+    saveUsbStringSetting (usbLastFolderProperty, selectedFolderName);
     filterTracks(searchBox.getText());
     // P88: cambiar de carpeta vuelve el scroll al inicio de la tabla.
     table.getViewport()->setViewPosition(0, 0);
@@ -708,6 +811,12 @@ void UsbLibraryView::openManualFolder()
             d.isRemovable = true;
             d.isCustom = true;
 
+            auto savedCustom = readUsbStringArraySetting (usbCustomFoldersProperty);
+            if (! savedCustom.contains (d.id))
+            {
+                savedCustom.add (d.id);
+                saveUsbStringArraySetting (usbCustomFoldersProperty, savedCustom);
+            }
             drives.push_back(d);
             selectDrive((int)drives.size() - 1);
         }

@@ -55,6 +55,48 @@ namespace
         file.replaceWithText(juce::JSON::toString(json));
     }
 
+    // Lista de carpetas importadas por el usuario (Mis Archivos). Antes no se
+    // guardaba y habia que reimportarlas en cada arranque.
+    constexpr const char* libraryFoldersProperty = "library.folders";
+
+    juce::StringArray readLibraryFoldersSetting()
+    {
+        juce::StringArray out;
+        const auto file = AudioEngine::getSettingsFile();
+        if (! file.existsAsFile())
+            return out;
+        const auto json = juce::JSON::parse (file);
+        if (! json.isObject())
+            return out;
+        const auto v = json.getProperty (libraryFoldersProperty, {});
+        if (const auto* arr = v.getArray())
+            for (const auto& item : *arr)
+            {
+                const auto path = item.toString();
+                if (path.isNotEmpty() && ! out.contains (path))
+                    out.add (path);
+            }
+        return out;
+    }
+
+    void saveLibraryFoldersSetting (const juce::StringArray& folders)
+    {
+        const auto file = AudioEngine::getSettingsFile();
+        juce::var json;
+        if (file.existsAsFile())
+            json = juce::JSON::parse (file);
+        if (! json.isObject())
+            json = juce::var (new juce::DynamicObject());
+
+        juce::Array<juce::var> arr;
+        for (const auto& f : folders)
+            arr.add (f);
+
+        if (auto* obj = json.getDynamicObject())
+            obj->setProperty (libraryFoldersProperty, arr);
+
+        file.replaceWithText (juce::JSON::toString (json));
+    }
     // P92: ancho y visibilidad del panel Automix persistidos en settings.json.
     constexpr const char* automixPanelWidthProperty = "library.automixPanelWidth";
     constexpr const char* automixPanelHiddenProperty = "library.automixPanelHidden";
@@ -984,6 +1026,7 @@ LibraryComponent::LibraryComponent(juce::AudioFormatManager& fm)
         filterTracks(searchBox.getText());
         folderTree.updateTree(allTracks);
         updateSyncStatus((int)filteredTracks.size(), false);
+        startNextRestoreFolder();
     };
 
     // 1. Far-Left Vertical Icon Rail
@@ -1391,6 +1434,19 @@ LibraryComponent::LibraryComponent(juce::AudioFormatManager& fm)
 
     // Escaneo inicial de la carpeta de Descargas persistentes
     scanDownloadsFolder();
+
+    // Carpetas importadas por el usuario: se vuelven a escanear al arrancar,
+    // pero cuando el componente ya esta montado (arrancarlo dentro del
+    // constructor tumbaba la app).
+    restoreFolders = readLibraryFoldersSetting();
+    if (! restoreFolders.isEmpty())
+    {
+        juce::Timer::callAfterDelay (300, [safe = juce::Component::SafePointer<LibraryComponent> (this)]()
+        {
+            if (safe != nullptr)
+                safe->startNextRestoreFolder();
+        });
+    }
 
     // Listener para registrar inmediatamente nuevas canciones descargadas de YouTube
     YouTubeAudioDownloader::getInstance().onTrackSavedToDownloads = [this](const juce::File& file, const juce::String& /*id*/, const juce::String& /*title*/, const juce::String& /*artist*/) {
@@ -1827,6 +1883,12 @@ void LibraryComponent::importFolder()
         auto folder = fc.getResult();
         if (folder.isDirectory())
         {
+            auto saved = readLibraryFoldersSetting();
+            if (! saved.contains (folder.getFullPathName()))
+            {
+                saved.add (folder.getFullPathName());
+                saveLibraryFoldersSetting (saved);
+            }
             scanFolderRecursive(folder);
             folderTree.updateTree(allTracks);
             folderTree.expandFolder(folder.getFileName());
@@ -1852,6 +1914,26 @@ void LibraryComponent::scanFolderRecursive(const juce::File& folder)
         isFolderSyncing = true;
         updateSyncStatus((int)filteredTracks.size(), true);
         folderScanner->startScan(folder, rootName);
+    }
+}
+
+void LibraryComponent::startNextRestoreFolder()
+{
+    if (folderScanner == nullptr)
+        return;
+
+    while (! restoreFolders.isEmpty())
+    {
+        const auto path = restoreFolders[0];
+        restoreFolders.remove (0);
+        const juce::File folder (path);
+        if (! folder.isDirectory())
+            continue;
+
+        isFolderSyncing = true;
+        updateSyncStatus ((int) filteredTracks.size(), true, folder.getFileName());
+        folderScanner->startScan (folder, folder.getFileName());
+        return;
     }
 }
 

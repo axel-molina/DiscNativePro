@@ -303,6 +303,11 @@ private:
     bool stemsRepaintLatch { false };
     void updateSyncStatus(int count, bool isScanning, const juce::String& currentFolder = {});
 
+    // Carpetas importadas por el usuario: se guardan en settings.json y se
+    // vuelven a escanear al arrancar (las fichas ya estan en la cache).
+    juce::StringArray restoreFolders;
+    void startNextRestoreFolder();
+
     // Hardware browsing state
     bool isBrowsingFolders { false };
 
