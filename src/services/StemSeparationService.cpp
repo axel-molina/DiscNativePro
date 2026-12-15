@@ -338,10 +338,24 @@ void StemSeparationService::enqueueBatchAsync(const std::vector<juce::File>& fil
 
 float StemSeparationService::getProgress()
 {
-    std::lock_guard<std::mutex> lock (stateMutex);
-    if (engine == nullptr || processingFirma.isEmpty())
+    return getProgressForPath({});
+}
+
+bool StemSeparationService::isProcessingPath (const juce::String& fullPath) const
+{
+    const auto h = (juce::uint64) fullPath.hashCode64();
+    return h != 0 && uiProcessingHash.load (std::memory_order_acquire) == h;
+}
+
+float StemSeparationService::getProgressForPath (const juce::String& fullPath) const
+{
+    // Sin mutex ni disco: solo atomics. Si viene vacio, devuelve el avance del
+    // trabajo en curso sea cual sea.
+    if (uiProcessingHash.load (std::memory_order_acquire) == 0)
         return -1.0f;
-    return engine->getProgress();
+    if (fullPath.isNotEmpty() && ! isProcessingPath (fullPath))
+        return -1.0f;
+    return engine != nullptr ? engine->getProgress() : -1.0f;
 }
 StemSeparationService::Status StemSeparationService::getStatus(const juce::File& audioFile)
 {
@@ -374,6 +388,8 @@ void StemSeparationService::run()
                 queue.pop_front();
                 inQueue.erase(signatureFor(next));
                 processingFirma = signatureFor(next);
+                uiProcessingHash.store ((juce::uint64) next.getFullPathName().hashCode64(),
+                                        std::memory_order_release);
                 haveNext = true;
             }
         }
@@ -394,6 +410,7 @@ void StemSeparationService::run()
         {
             std::lock_guard<std::mutex> lock(stateMutex);
             processingFirma = {};
+            uiProcessingHash.store (0, std::memory_order_release);
             if (!ok)
                 failed.insert(firma);
         }

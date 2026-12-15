@@ -41,6 +41,11 @@ public:
     // Avance 0..1 del trabajo en curso; -1 si no hay nada separandose.
     float getProgress();
 
+    // Snapshot sin locks ni disco para la UI (paint): identidad por hash del
+    // path en proceso y progreso atomico del motor.
+    bool isProcessingPath (const juce::String& fullPath) const;
+    float getProgressForPath (const juce::String& fullPath) const;
+
     // true si la build incluye el modelo htdemucs (resultado cacheado).
     static bool isModelAvailable();
 
@@ -91,6 +96,7 @@ private:
     std::set<juce::String> inQueue;   // firmas
     std::set<juce::String> failed;    // firmas (solo esta sesión)
     juce::String processingFirma;
+    std::atomic<juce::uint64> uiProcessingHash { 0 };   // hashCode64 del path en proceso (0 = nada)
 
     static std::atomic<int> modelAvailable; // 0 desconocido, 1 sí, 2 no
 

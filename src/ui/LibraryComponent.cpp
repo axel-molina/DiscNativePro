@@ -413,12 +413,13 @@ public:
             // P22: badge de stems (verde = ready, ámbar = processing; oculto si no hay)
             // Estado en vivo del servicio + cache: la cache no se guarda a tiempo
             // y el badge no aparecia mientras separaba.
-            const auto svcStatus = StemSeparationService::getInstance().getStatus(track.file);
+            const auto& stemsSvc = StemSeparationService::getInstance();
+            const auto stemsPath = track.file.getFullPathName();
             const auto cachedStatus = LibraryCacheManager::getInstance().getStemsStatus(track.file);
-            const bool stemsReady = (svcStatus == StemSeparationService::Status::Ready) || cachedStatus == "ready";
-            const bool stemsWorking = (svcStatus == StemSeparationService::Status::Processing)
-                                       || (svcStatus == StemSeparationService::Status::Queued)
-                                       || cachedStatus == "processing";
+            // paint(): nada de disco ni de mutex. La caché es un mapa en memoria
+            // y el servicio da el "en proceso" con un atomico por hash de path.
+            const bool stemsReady = cachedStatus == "ready";
+            const bool stemsWorking = cachedStatus == "processing" || stemsSvc.isProcessingPath(stemsPath);
 
             if (stemsReady || stemsWorking)
             {
@@ -431,7 +432,7 @@ public:
                 juce::String badgeText = ready ? "STEMS" : "SEP";
                 if (! ready)
                 {
-                    const float pr = StemSeparationService::getInstance().getProgress();
+                    const float pr = stemsSvc.getProgressForPath(stemsPath);
                     if (pr >= 0.0f)
                         badgeText = "SEP " + juce::String ((int) juce::jlimit (0.0f, 100.0f, pr * 100.0f)) + "%";
                 }
@@ -2405,12 +2406,13 @@ void LibraryComponent::paintCell(juce::Graphics& g, int rowNumber, int columnId,
             auto titleArea = cellBounds;
             // Estado en vivo del servicio + cache: la cache no se guarda a tiempo
             // y el badge no aparecia mientras separaba.
-            const auto svcStatus = StemSeparationService::getInstance().getStatus(track.file);
+            const auto& stemsSvc = StemSeparationService::getInstance();
+            const auto stemsPath = track.file.getFullPathName();
             const auto cachedStatus = LibraryCacheManager::getInstance().getStemsStatus(track.file);
-            const bool stemsReady = (svcStatus == StemSeparationService::Status::Ready) || cachedStatus == "ready";
-            const bool stemsWorking = (svcStatus == StemSeparationService::Status::Processing)
-                                       || (svcStatus == StemSeparationService::Status::Queued)
-                                       || cachedStatus == "processing";
+            // paint(): nada de disco ni de mutex. La caché es un mapa en memoria
+            // y el servicio da el "en proceso" con un atomico por hash de path.
+            const bool stemsReady = cachedStatus == "ready";
+            const bool stemsWorking = cachedStatus == "processing" || stemsSvc.isProcessingPath(stemsPath);
 
             if (stemsReady || stemsWorking)
             {
