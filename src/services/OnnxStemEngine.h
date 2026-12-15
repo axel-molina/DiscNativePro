@@ -36,6 +36,7 @@ public:
     // shouldCancel se consulta entre chunks. false = falla o cancelación.
     // Avance 0..1 de la separacion en curso (para la UI).
     float getProgress() const { return progress.load(); }
+    void resetProgress() { progress.store (0.0f); }
 
     bool separate(const juce::File& audioFile, const juce::File& outDir,
                   const CancelFn& shouldCancel = {});

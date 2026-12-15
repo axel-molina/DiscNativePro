@@ -1768,6 +1768,10 @@ void DeckComponent::refreshStemButtons()
         };
         const auto stemCol = stemCols[(size_t) juce::jlimit(0, 3, i)];
 
+        // Azul y violeta llevan mas alpha en apagado: con 0,62 su contraste
+        // quedaba por debajo del 3:1 (2,55 y 2,42).
+        const float labelAlpha = (i == 2 || i == 3) ? 0.85f : 0.62f;
+
         if (lit)
             b.setCustomColours(stemCol,
                                juce::Colours::black,
@@ -1775,8 +1779,8 @@ void DeckComponent::refreshStemButtons()
                                queued ? juce::Colour::fromRGB(37, 99, 235) : stemCol.brighter(0.35f));
         else
             b.setCustomColours(juce::Colour::fromRGB(18, 20, 26).interpolatedWith(stemCol, 0.10f),
-                               stemCol.withAlpha(0.62f),
-                               stemCol.withAlpha(0.62f),
+                               stemCol.withAlpha(labelAlpha),
+                               stemCol.withAlpha(labelAlpha),
                                queued ? juce::Colour::fromRGB(37, 99, 235) : stemCol.withAlpha(0.22f));
     }
 }

@@ -39,8 +39,6 @@ public:
     Status getStatus(const juce::File& audioFile);
 
     // Avance 0..1 del trabajo en curso; -1 si no hay nada separandose.
-    float getProgress();
-
     // Snapshot sin locks ni disco para la UI (paint): identidad por hash del
     // path en proceso y progreso atomico del motor.
     bool isProcessingPath (const juce::String& fullPath) const;

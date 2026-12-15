@@ -336,10 +336,7 @@ void StemSeparationService::enqueueBatchAsync(const std::vector<juce::File>& fil
     });
 }
 
-float StemSeparationService::getProgress()
-{
-    return getProgressForPath({});
-}
+
 
 bool StemSeparationService::isProcessingPath (const juce::String& fullPath) const
 {
@@ -387,6 +384,7 @@ void StemSeparationService::run()
                 next = queue.front();
                 queue.pop_front();
                 inQueue.erase(signatureFor(next));
+                if (engine != nullptr) engine->resetProgress();   // sin esto se ve el 100% del trabajo anterior
                 processingFirma = signatureFor(next);
                 uiProcessingHash.store ((juce::uint64) next.getFullPathName().hashCode64(),
                                         std::memory_order_release);
