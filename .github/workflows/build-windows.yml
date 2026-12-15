@@ -82,7 +82,7 @@ jobs:
           $dumpbin = Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $dumpbin) { Write-Error "dumpbin not found"; exit 1 }
           $out = & $dumpbin.FullName /exports "dist\onnxruntime.dll"
-          $dml = $out | Select-String -Pattern 'OrtSessionOptionsAppendExecutionProvider(_Ex)?_DML'
+          $dml = $out | Select-String -Pattern 'OrtSessionOptionsAppendExecutionProvider(Ex)?_DML'
           $dml | ForEach-Object { Write-Host $_.Line.Trim() }
           if ((($dml | Measure-Object).Count) -lt 2) {
             Write-Error "onnxruntime.dll no exporta ..._DML y ..._Ex_DML: el paquete caeria a CPU en silencio"
