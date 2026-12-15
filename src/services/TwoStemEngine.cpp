@@ -414,15 +414,24 @@ bool TwoStemEngine::init(juce::String* error)
 #if JUCE_WINDOWS
     // DirectML por el import lib del paquete (onnxruntime.lib exporta
     // OrtSessionOptionsAppendExecutionProvider_DML). Si falla, a CPU y al log.
+    auto anotar = [] (const juce::String& s)
+    {
+        juce::Logger::writeToLog (s);
+        // El Logger de JUCE no llega a fichero en esta app; la linea se escribe
+        // tambien directamente para que quede constancia de que EP esta activo.
+        juce::File::getSpecialLocation (juce::File::currentExecutableFile)
+            .getParentDirectory().getChildFile ("stems-ort.log")
+            .appendText (s + "\n");
+    };
+
     if (auto* st = OrtSessionOptionsAppendExecutionProvider_DML (impl->options, 0))
     {
-        juce::Logger::writeToLog (juce::String ("stems2: DirectML no disponible, se usa CPU: ")
-                                  + api->GetErrorMessage (st));
+        anotar (juce::String ("stems2: DirectML no disponible, se usa CPU: ") + api->GetErrorMessage (st));
         api->ReleaseStatus (st);
     }
     else
     {
-        juce::Logger::writeToLog ("stems2: DirectML activado");
+        anotar ("stems2: DirectML activado");
     }
 #endif    // ORTCHAR_T es wchar_t en Windows y char en macOS/Linux: convertir según plataforma.
 #if JUCE_WINDOWS
