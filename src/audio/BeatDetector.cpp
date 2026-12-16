@@ -239,7 +239,7 @@ BeatAnalysisResult BeatDetector::analyze(juce::AudioFormatReader* reader)
     const auto ac = autocorrelation (a.onset, maxLag);
 
     double bestBpm = 0.0, bestScore = -1.0;
-    for (double bpm = 75.0; bpm <= 180.0; bpm += 0.25)
+    for (double bpm = 60.0; bpm <= 200.0; bpm += 0.25)
     {
         const double s = tempoScore (ac, a.fps, bpm);
         if (s > bestScore) { bestScore = s; bestBpm = bpm; }
@@ -250,7 +250,7 @@ BeatAnalysisResult BeatDetector::analyze(juce::AudioFormatReader* reader)
     // refinado fino
     double refinedBpm = bestBpm;
     double fineBest = -1.0;
-    for (double bpm = juce::jmax (75.0, bestBpm - 0.6); bpm <= juce::jmin (180.0, bestBpm + 0.6); bpm += 0.01)
+    for (double bpm = juce::jmax (60.0, bestBpm - 0.6); bpm <= juce::jmin (200.0, bestBpm + 0.6); bpm += 0.01)
     {
         const double s = tempoScore (ac, a.fps, bpm);
         if (s > fineBest) { fineBest = s; refinedBpm = bpm; }
@@ -290,8 +290,8 @@ BeatAnalysisResult BeatDetector::analyze(juce::AudioFormatReader* reader)
         return bestS;
     };
     {
-        const double lo = juce::jmax (75.0, refinedBpm - 1.5);
-        const double hi = juce::jmin (180.0, refinedBpm + 1.5);
+        const double lo = juce::jmax (60.0, refinedBpm - 1.5);
+        const double hi = juce::jmin (200.0, refinedBpm + 1.5);
         double bestB = refinedBpm, bestS = -1.0;
         for (double b = lo; b <= hi; b += 0.02)
         {
@@ -315,68 +315,95 @@ BeatAnalysisResult BeatDetector::analyze(juce::AudioFormatReader* reader)
     if (result.bpm <= 0.0)
         return defaultRes;
 
-    // ---- 4. fase: combo de la envolvente sobre la rejilla ----
-    const double periodFrames = result.beatInterval * a.fps;
-    auto onsetAt = [&a] (double pos) -> double
-    {
-        if (pos < 0.0 || pos >= (double) (a.onset.size() - 1))
-            return 0.0;
-        const int i = (int) pos;
-        const double f = pos - (double) i;
-        return (double) a.onset[(size_t) i] * (1.0 - f) + (double) a.onset[(size_t) (i + 1)] * f;
-    };
-
-    double bestPhase = 0.0;
-    combAt (refinedBpm, &bestPhase);
-
-    // ---- 5. correccion fina con el ataque de la senal cruda ----
-    // La rejilla se coloca en la muestra con mayor energia cruda dentro de
-    // +-60 ms de cada pulso; se aplica la mediana del desplazamiento. Asi el
-    // offset queda en el ataque y no en el centro de la ventana del STFT.
-    const int frameLen = juce::jmax (1, (int) std::lround (0.03 * a.rate)); // 30 ms de ventana
+    // ---- 4. fase del grid sobre la senal cruda ----
+    // Subida de energia (ventana 10 ms) y busqueda del desfase que maximiza la
+    // subida en los pulsos del BPM (pasos de 2 ms). Antes la fase salia del
+    // flux del STFT (ventana de 341 ms) + una correccion de +-60 ms que no
+    // llegaba: el offset quedaba ~0.1 s tarde y el sync no cuadraba el grid.
+    const int win = juce::jmax (1, (int) std::lround (0.010 * a.rate));
     std::vector<double> energy ((size_t) a.raw.size(), 0.0);
     {
         double sum = 0.0;
         for (size_t i = 0; i < a.raw.size(); ++i)
         {
             sum += std::abs ((double) a.raw[i]);
-            if (i >= (size_t) frameLen) sum -= std::abs ((double) a.raw[i - (size_t) frameLen]);
-            energy[i] = sum / (double) juce::jmin ((size_t) frameLen, i + 1);
+            if (i >= (size_t) win) sum -= std::abs ((double) a.raw[i - (size_t) win]);
+            energy[i] = sum / (double) juce::jmin ((size_t) win, i + 1);
         }
     }
+    std::vector<double> rise ((size_t) a.raw.size(), 0.0);
+    for (size_t i = 1; i < energy.size(); ++i)
+        rise[i] = juce::jmax (0.0, energy[i] - energy[i - 1]);
 
-    const int reach = juce::jmax (1, (int) std::lround (0.060 * a.rate));
-    std::vector<double> shifts;
-    const int maxBeats = 400;
-    const double t0 = bestPhase / a.fps;
-    for (int k = 0; k < maxBeats; ++k)
+    const double periodSamples = result.beatInterval * a.rate;
+    if (periodSamples < 1.0)
+        return result;
+    const int steps = juce::jmax (32, (int) std::lround (periodSamples / (0.002 * a.rate)));
+    double phaseBest = -1.0, phaseBestSamples = 0.0;
+    for (int k = 0; k < steps; ++k)
     {
-        const double tSec = t0 + (double) k * result.beatInterval;
-        const int center = (int) std::llround (tSec * a.rate);
-        if (center >= (int) energy.size())
-            break;
-
-        int best = center;
-        double bestV = -1.0;
-        for (int j = -reach; j <= reach; ++j)
-        {
-            const int idx = center + j;
-            if (idx < 0 || idx >= (int) energy.size()) continue;
-            if (energy[(size_t) idx] > bestV) { bestV = energy[(size_t) idx]; best = idx; }
-        }
-        shifts.push_back ((double) (best - center));
+        const double ph = (double) k * periodSamples / (double) steps;
+        double s = 0.0;
+        for (double p = ph; p < (double) rise.size(); p += periodSamples)
+            s += rise[(size_t) std::lround (p)];
+        if (s > phaseBest) { phaseBest = s; phaseBestSamples = ph; }
     }
 
-    double bias = 0.0;
-    if (! shifts.empty())
-    {
-        std::sort (shifts.begin(), shifts.end());
-        bias = shifts[shifts.size() / 2];
-    }
-
-    double offsetSec = t0 + bias / a.rate;
+    double offsetSec = phaseBestSamples / a.rate;
     offsetSec = std::fmod (offsetSec, result.beatInterval);
     if (offsetSec < 0.0) offsetSec += result.beatInterval;
+
+    // ---- 5. fase alternativa por media circular del bombo (graves) ----
+    // La busqueda anterior tiene maximos planos en material con vocals/platos
+    // y a veces coge un offset 20-50 ms tarde. Un pasa-bajo de 120 Hz deja casi
+    // solo bombo: su subida de energia da una fase mucho mas estable.
+    // C = sum rise(t) * e^{-i 2pi t / P}  ->  fase = -arg(C) * P / 2pi.
+    {
+        const double rate = a.rate;
+        const double alpha = 1.0 - std::exp (-2.0 * 3.14159265358979323846 * 120.0 / rate);
+        double lp = 0.0;
+        std::vector<double> envelope (a.raw.size(), 0.0);
+        for (size_t i = 0; i < a.raw.size(); ++i)
+        {
+            lp += alpha * ((double) a.raw[i] - lp);
+            envelope[i] = std::abs (lp);
+        }
+
+        const int win2 = juce::jmax (1, (int) std::lround (0.010 * rate));
+        std::vector<double> env2 (envelope.size(), 0.0);
+        {
+            double sum = 0.0;
+            for (size_t i = 0; i < envelope.size(); ++i)
+            {
+                sum += envelope[i];
+                if (i >= (size_t) win2) sum -= envelope[i - (size_t) win2];
+                env2[i] = sum / (double) juce::jmin ((size_t) win2, i + 1);
+            }
+        }
+
+        const double twoPi = 2.0 * 3.14159265358979323846;
+        double cRe = 0.0, cIm = 0.0, total = 0.0;
+        const double period = result.beatInterval;
+        for (size_t i = 1; i < env2.size(); ++i)
+        {
+            const double r = juce::jmax (0.0, env2[i] - env2[i - 1]);
+            if (r <= 0.0) continue;
+            const double ang = twoPi * ((double) i / rate) / period;
+            cRe += r * std::cos (ang);
+            cIm -= r * std::sin (ang); // e^{-i ang}
+            total += r;
+        }
+        const double coherence = total > 1e-12 ? std::sqrt (cRe * cRe + cIm * cIm) / total : 0.0;
+        if (coherence > 0.05)
+        {
+            const double arg = std::atan2 (cIm, cRe);
+            double t0 = -arg * period / twoPi;
+            t0 = std::fmod (t0, period);
+            if (t0 < 0.0) t0 += period;
+            offsetSec = t0;
+        }
+    }
+
     result.offset = offsetSec;
     return result;
 }
