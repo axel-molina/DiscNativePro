@@ -34,13 +34,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "onnxruntime_error_code.h"
-
 /** \brief The API version defined in this header
  *
  * This value is used by some API functions to behave as this version of the header expects.
  */
-#define ORT_API_VERSION 31
+#define ORT_API_VERSION 24
 
 #ifdef __cplusplus
 extern "C" {
@@ -93,15 +91,8 @@ extern "C" {
 #define ORT_MUST_USE_RESULT
 #define ORTCHAR_T wchar_t
 #else
-// Make symbols visible on non-Windows platforms. The visibility attribute is
-// needed when ORT is built as a shared library without a version script
-// (e.g. when compiled within another project's build system). On non-Apple
-// platforms, the default ORT build uses a generated version script
-// (tools/ci_build/gen_def.py) that exports the needed symbols, so this was
-// previously only enabled for __APPLE__. Expanding to __GNUC__ (GCC/Clang)
-// covers additional embedding scenarios while remaining harmless when a
-// version script is also in use.
-#if defined(__GNUC__)
+// To make symbols visible on macOS/iOS
+#ifdef __APPLE__
 #define ORT_EXPORT __attribute__((visibility("default")))
 #else
 #define ORT_EXPORT
@@ -187,8 +178,7 @@ extern "C" {
  * @{
  */
 
-/** Tensor element types used by the C API.
- * Numeric values are ABI-stable and are not all identical to TensorProto::DataType.
+/** Copied from TensorProto::DataType
  * Currently, Ort doesn't support complex64, complex128
  */
 typedef enum ONNXTensorElementDataType {
@@ -222,8 +212,6 @@ typedef enum ONNXTensorElementDataType {
   // Int2 types were introduced in ONNX 1.20. See https://onnx.ai/onnx/technical/int2.html
   ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT2,  // maps to 4 packed uint2 values (size == 1 byte)
   ONNX_TENSOR_ELEMENT_DATA_TYPE_INT2,   // maps to 4 packed int2 values (size == 1 byte)
-  // Float8E8M0 type introduced in ONNX 1.21. 8-bit float with 8 exponent bits, 0 mantissa bits, no sign bit.
-  ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT8E8M0,  // Non-IEEE floating-point format, all values are powers of two
 } ONNXTensorElementDataType;
 
 // Synced with onnx TypeProto oneof
@@ -265,6 +253,24 @@ typedef enum OrtLoggingLevel {
   ORT_LOGGING_LEVEL_ERROR,    ///< Error messages.
   ORT_LOGGING_LEVEL_FATAL,    ///< Fatal error messages (most severe).
 } OrtLoggingLevel;
+
+typedef enum OrtErrorCode {
+  ORT_OK,
+  ORT_FAIL,
+  ORT_INVALID_ARGUMENT,
+  ORT_NO_SUCHFILE,
+  ORT_NO_MODEL,
+  ORT_ENGINE_ERROR,
+  ORT_RUNTIME_EXCEPTION,
+  ORT_INVALID_PROTOBUF,
+  ORT_MODEL_LOADED,
+  ORT_NOT_IMPLEMENTED,
+  ORT_INVALID_GRAPH,
+  ORT_EP_FAIL,
+  ORT_MODEL_LOAD_CANCELED,
+  ORT_MODEL_REQUIRES_COMPILATION,
+  ORT_NOT_FOUND,
+} OrtErrorCode;
 
 typedef enum OrtOpAttrType {
   ORT_OP_ATTR_UNDEFINED = 0,
@@ -322,7 +328,6 @@ ORT_RUNTIME_CLASS(Node);
 ORT_RUNTIME_CLASS(Graph);
 ORT_RUNTIME_CLASS(Model);
 ORT_RUNTIME_CLASS(ModelCompilationOptions);
-ORT_RUNTIME_CLASS(EpContextConfig);
 ORT_RUNTIME_CLASS(HardwareDevice);
 ORT_RUNTIME_CLASS(EpDevice);
 ORT_RUNTIME_CLASS(KeyValuePairs);
@@ -334,25 +339,12 @@ ORT_RUNTIME_CLASS(ExternalSemaphoreHandle);   // EP-imported view of shared exte
 ORT_RUNTIME_CLASS(DeviceEpIncompatibilityDetails);
 ORT_RUNTIME_CLASS(EpAssignedSubgraph);
 ORT_RUNTIME_CLASS(EpAssignedNode);
-ORT_RUNTIME_CLASS(ModelPackageOptions);
-ORT_RUNTIME_CLASS(ModelPackageContext);
-ORT_RUNTIME_CLASS(ModelPackageComponentContext);
 
 #ifdef _MSC_VER
 typedef _Return_type_success_(return == 0) OrtStatus* OrtStatusPtr;
 #else
 typedef OrtStatus* OrtStatusPtr;
 #endif
-
-/** \brief Generic function pointer type for experimental API lookup.
- *
- * Returned by OrtApi::GetExperimentalFunction. Cast to the correct function pointer type before calling.
- * The experimental API function pointer types are defined in onnxruntime_experimental_c_api.h.
- *
- * This is a function pointer rather than \c void* because casting between function pointers and object
- * pointers is undefined behavior in C and C++. Using a function pointer type keeps all casts well-defined.
- */
-typedef void(ORT_API_CALL* OrtExperimentalFnPtr)(void);
 
 /** \brief Memory allocation interface
  *
@@ -426,22 +418,6 @@ typedef struct OrtAllocator {
    * \since 1.23
    */
   void*(ORT_API_CALL* AllocOnStream)(struct OrtAllocator* this_, size_t size, OrtSyncStream* stream);
-
-  /** \brief Release unused memory held by the allocator back to the system.
-   *
-   * For arena-based allocators, this frees allocation regions that are completely unused.
-   * For mempool-based allocators, this trims the pool to a configured minimum.
-   * For non-arena allocators this is a no-op.
-   *
-   * \param[in] this_ OrtAllocator instance
-   *
-   * \return nullptr on success, or an OrtStatus* on failure.
-   *
-   * \note Implementation of this function is optional and Shrink may be set to a nullptr.
-   *       Callers must check for nullptr before invoking.
-   * \since 1.25
-   */
-  ORT_API2_STATUS(Shrink, _In_ struct OrtAllocator* this_);
 } OrtAllocator;
 
 typedef void(ORT_API_CALL* OrtLoggingFunction)(
@@ -591,61 +567,6 @@ typedef OrtStatus*(ORT_API_CALL* EpSelectionDelegate)(_In_ const OrtEpDevice** e
 typedef OrtStatus*(ORT_API_CALL* OrtWriteBufferFunc)(_In_ void* state,
                                                      _In_ const void* buffer,
                                                      _In_ size_t buffer_num_bytes);
-
-/** \brief Function called to write named binary data.
- *
- * Each invocation represents one complete write operation for `name`. ORT does not retain `buffer` after the callback
- * returns and does not serialize calls made by different EP instances or worker threads.
- *
- * \param[in] state Application-owned state. It must remain valid while the callback may be invoked and must be
- *                  synchronized by the application if calls can be concurrent.
- * \param[in] name Null-terminated UTF-8 logical data identifier.
- * \param[in] buffer Data to write. May be NULL only when `buffer_num_bytes` is zero.
- * \param[in] buffer_num_bytes Number of bytes in `buffer`.
- * \return nullptr on success, or an OrtStatus* describing the failure. ORT releases a non-null returned status.
- *
- * \since Version 1.31.
- */
-typedef OrtStatus*(ORT_API_CALL* OrtWriteNamedBufferFunc)(_In_ void* state,
-                                                          _In_ const char* name,
-                                                          _In_ const void* buffer,
-                                                          _In_ size_t buffer_num_bytes);
-
-/** \brief Function called to read named binary data.
- *
- * The callback must allocate the returned buffer with `allocator`. The consumer frees it with the same allocator.
- * ORT does not serialize calls made by different EP instances or worker threads.
- *
- * \param[in] state Application-owned state. It must remain valid while the callback may be invoked and must be
- *                  synchronized by the application if calls can be concurrent.
- * \param[in] name Null-terminated UTF-8 logical data identifier.
- * \param[in] allocator Allocator that must be used for the output buffer.
- * \param[out] buffer Allocated output buffer, or NULL for an empty payload.
- * \param[out] data_size Number of bytes in `buffer`.
- * \return nullptr on success, or an OrtStatus* describing the failure. ORT releases a non-null returned status.
- *
- * \since Version 1.31.
- */
-typedef OrtStatus*(ORT_API_CALL* OrtReadNamedBufferFunc)(_In_ void* state,
-                                                         _In_ const char* name,
-                                                         _In_ OrtAllocator* allocator,
-                                                         _Outptr_result_buffer_maybenull_(*data_size) void** buffer,
-                                                         _Out_ size_t* data_size);
-
-/** \brief Flags describing an execution provider's support for application-managed external EPContext data.
- *
- * \since Version 1.31.
- */
-typedef enum OrtEpContextDataCallbackSupportFlags {
-  /** The EP does not support application-managed external EPContext data. */
-  OrtEpContextDataCallbackSupportFlags_NONE = 0,
-
-  /** The EP will use the read callback if one is configured. */
-  OrtEpContextDataCallbackSupportFlags_READ = 1 << 0,
-
-  /** The EP will use the write callback if one is configured. */
-  OrtEpContextDataCallbackSupportFlags_WRITE = 1 << 1,
-} OrtEpContextDataCallbackSupportFlags;
 
 /** \brief Function called by ORT to allow user to specify how an initializer should be saved, that is, either
  * written to an external file or stored within the model. ORT calls this function for every initializer when
@@ -979,9 +900,6 @@ typedef struct OrtCompileApi OrtCompileApi;
 struct OrtInteropApi;
 typedef struct OrtInteropApi OrtInteropApi;
 
-struct OrtModelPackageApi;
-typedef struct OrtModelPackageApi OrtModelPackageApi;
-
 struct OrtEpApi;
 typedef struct OrtEpApi OrtEpApi;
 
@@ -1041,69 +959,6 @@ typedef OrtCustomThreadHandle (*OrtCustomCreateThreadFn)(void* ort_custom_thread
  */
 typedef void (*OrtCustomJoinThreadFn)(OrtCustomThreadHandle ort_custom_thread_handle);
 
-/** \brief Thread pool work enqueue callback
- *
- * Called when work is about to be enqueued to a thread pool worker thread.
- * This runs on the thread that is submitting the work.
- * \param[in] user_context The user-provided context passed when configuring callbacks
- * \return Callback-specific data that will be passed to the configured
- *         OrtThreadPoolCallbacksConfig::on_start_work and OrtThreadPoolCallbacksConfig::on_stop_work.
- *         May return NULL.
- */
-typedef _Ret_maybenull_ void* (*OrtThreadPoolWorkEnqueueFn)(_In_opt_ void* user_context)NO_EXCEPTION;
-
-/** \brief Thread pool work start callback
- *
- * Called when a thread is about to start executing work.
- * This typically runs on a worker thread, but may also run on the submitting thread
- * when the work queue is full and work is executed synchronously.
- * \param[in] user_context The user-provided context passed when configuring callbacks
- * \param[in] enqueue_data Data returned by the corresponding OrtThreadPoolCallbacksConfig::on_enqueue call
- */
-typedef void (*OrtThreadPoolWorkStartFn)(_In_opt_ void* user_context, _In_opt_ void* enqueue_data) NO_EXCEPTION;
-
-/** \brief Thread pool work stop callback
- *
- * Called when a thread has finished executing work.
- * This typically runs on a worker thread, but may also run on the submitting thread
- * when the work queue is full and work is executed synchronously.
- * Guaranteed to be called regardless of whether the work finishes successfully or not.
- * \param[in] user_context The user-provided context passed when configuring callbacks
- * \param[in] enqueue_data Data returned by the corresponding OrtThreadPoolCallbacksConfig::on_enqueue call
- */
-typedef void (*OrtThreadPoolWorkStopFn)(_In_opt_ void* user_context, _In_opt_ void* enqueue_data) NO_EXCEPTION;
-
-/** \brief Thread pool work abandon callback
- *
- * Called when enqueued work is abandoned (revoked or rejected) without execution.
- * This allows the caller to free any resources associated with enqueue_data.
- * \param[in] user_context The user-provided context passed when configuring callbacks
- * \param[in] enqueue_data Data returned by the corresponding OrtThreadPoolCallbacksConfig::on_enqueue call
- */
-typedef void (*OrtThreadPoolWorkAbandonFn)(_In_opt_ void* user_context, _In_opt_ void* enqueue_data) NO_EXCEPTION;
-
-/** \brief Configuration for thread pool work callbacks.
- *
- * A versioned struct that bundles all thread pool callback function pointers and a user context.
- * Pass to OrtApi::SetPerSessionThreadPoolCallbacks.
- *
- * \note The version field must be set to ORT_API_VERSION.
- * \note New fields MUST only be appended at the end of this struct.
- *
- * \since Version 1.25.
- */
-typedef struct OrtThreadPoolCallbacksConfig {
-  uint32_t version;                       /**< Must be ORT_API_VERSION */
-  OrtThreadPoolWorkEnqueueFn on_enqueue;  /**< Called when work is enqueued. May be NULL. */
-  OrtThreadPoolWorkStartFn on_start_work; /**< Called when work starts. May be NULL. */
-  OrtThreadPoolWorkStopFn on_stop_work;   /**< Called when work completes. May be NULL. */
-  OrtThreadPoolWorkAbandonFn on_abandon;  /**< Called when work is abandoned. May be NULL. */
-  void* user_context;                     /**< User-provided context passed to all callbacks. May be NULL.
-                                               Must remain valid for the lifetime of the session.
-                                               Subject to concurrent invocations from multiple threads
-                                               and must be thread-safe. May affect inference performance. */
-} OrtThreadPoolCallbacksConfig;
-
 typedef OrtStatus*(ORT_API_CALL* RegisterCustomOpsFn)(OrtSessionOptions* options, const OrtApiBase* api);
 
 /** \brief Callback function for RunAsync
@@ -1115,31 +970,18 @@ typedef OrtStatus*(ORT_API_CALL* RegisterCustomOpsFn)(OrtSessionOptions* options
  */
 typedef void (*RunAsyncCallbackFn)(void* user_data, OrtValue** outputs, size_t num_outputs, OrtStatusPtr status);
 
-/** \brief External memory handle type for importing GPU/NPU resources.
+/** \brief External memory handle type for importing GPU resources.
  *
+ * \todo Add OPAQUE_WIN32 for Windows Vulkan-specific memory handles
+ * \todo Add POSIX file descriptor (OPAQUE_FD) for Linux Vulkan/CUDA/OpenCL interop
  * \todo Add Linux DMA-BUF file descriptor for embedded GPU memory sharing
  *
  * \since Version 1.24.
  */
 typedef enum OrtExternalMemoryHandleType {
-  ORT_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE = 0,   /**< Shared HANDLE from ID3D12Device::CreateSharedHandle(resource) */
-  ORT_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_HEAP = 1,       /**< Shared HANDLE from ID3D12Device::CreateSharedHandle(heap) */
-  ORT_EXTERNAL_MEMORY_HANDLE_TYPE_MEMORY_WIN32 = 2,     /**< Shared HANDLE from vkGetMemoryWin32HandleKHR or
-                                                             clGetMemObjectInfo with CL_EXTERNAL_MEMORY_HANDLE_OPAQUE_WIN32_KHR */
-  ORT_EXTERNAL_MEMORY_HANDLE_TYPE_MEMORY_OPAQUE_FD = 3, /**< File descriptor from vkGetMemoryOpaqueFdKHR or
-                                                             clGetMemObjectInfo with CL_EXTERNAL_MEMORY_HANDLE_OPAQUE_FD_KHR */
-  ORT_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION = 4,  /**< Host-allocated CPU virtual address (pointer). Must be page-aligned.
-                                                             Equivalent to VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT
-                                                             or CL_MEM_USE_HOST_PTR, @since 1.30 */
+  ORT_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE = 0, /**< Shared HANDLE from ID3D12Device::CreateSharedHandle(resource) */
+  ORT_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_HEAP = 1,     /**< Shared HANDLE from ID3D12Device::CreateSharedHandle(heap) */
 } OrtExternalMemoryHandleType;
-
-// Previous enum values added for backwards compatibility
-#ifndef ORT_EXTERNAL_MEMORY_HANDLE_TYPE_VK_MEMORY_WIN32
-#define ORT_EXTERNAL_MEMORY_HANDLE_TYPE_VK_MEMORY_WIN32 ORT_EXTERNAL_MEMORY_HANDLE_TYPE_MEMORY_WIN32
-#endif
-#ifndef ORT_EXTERNAL_MEMORY_HANDLE_TYPE_VK_MEMORY_OPAQUE_FD
-#define ORT_EXTERNAL_MEMORY_HANDLE_TYPE_VK_MEMORY_OPAQUE_FD ORT_EXTERNAL_MEMORY_HANDLE_TYPE_MEMORY_OPAQUE_FD
-#endif
 
 /** \brief Descriptor for importing external memory.
  *
@@ -1162,9 +1004,7 @@ typedef struct OrtExternalMemoryDescriptor {
  * \since Version 1.24.
  */
 typedef enum OrtExternalSemaphoreType {
-  ORT_EXTERNAL_SEMAPHORE_D3D12_FENCE = 0,                     /**< Shared HANDLE from ID3D12Device::CreateSharedHandle(fence) */
-  ORT_EXTERNAL_SEMAPHORE_VK_TIMELINE_SEMAPHORE_WIN32 = 1,     /**< Shared HANDLE from vkGetSemaphoreWin32HandleKHR of a VkSemaphore created as VK_SEMAPHORE_TYPE_TIMELINE */
-  ORT_EXTERNAL_SEMAPHORE_VK_TIMELINE_SEMAPHORE_OPAQUE_FD = 2, /**< File descriptor from vkGetSemaphoreFdKHR of a VkSemaphore created as VK_SEMAPHORE_TYPE_TIMELINE */
+  ORT_EXTERNAL_SEMAPHORE_D3D12_FENCE = 0, /**< Shared HANDLE from ID3D12Device::CreateSharedHandle(fence) */
 } OrtExternalSemaphoreType;
 
 /** \brief Descriptor for importing external semaphores.
@@ -1179,71 +1019,6 @@ typedef struct OrtExternalSemaphoreDescriptor {
   OrtExternalSemaphoreType type; /**< Type of the external semaphore */
   void* native_handle;           /**< Platform-specific handle (e.g., Windows HANDLE) */
 } OrtExternalSemaphoreDescriptor;
-
-/** \brief Graphics API type for interop configuration.
- *
- * Specifies the graphics API used for GPU interop with the execution provider.
- * This enables synchronization between graphics workloads (e.g., rendering, compute shaders)
- * and ONNX Runtime inference.
- *
- * \since Version 1.25.
- */
-typedef enum OrtGraphicsApi {
-  ORT_GRAPHICS_API_NONE = 0,   /**< No graphics interop (default) */
-  ORT_GRAPHICS_API_D3D12 = 1,  /**< Direct3D 12 interop */
-  ORT_GRAPHICS_API_VULKAN = 2, /**< Vulkan interop */
-} OrtGraphicsApi;
-
-/** \brief Configuration for initializing graphics interop on an EP factory.
- *
- * This structure contains all parameters needed to set up graphics interop between
- * ONNX Runtime and an external graphics API (D3D12, Vulkan). The factory stores this
- * configuration and uses it when creating synchronization streams.
- *
- * Design rationale:
- * - Single init function with all required params to avoid multiple init signatures
- * - Factory stores the context and uses it in stream creation
- * - Supports extensibility via additional_options for future requirements
- *
- * Example usage for D3D12:
- * \code
- *   const OrtInteropApi* interop_api = ort_api->GetInteropApi();
- *   OrtGraphicsInteropConfig config = {0};
- *   config.version = ORT_API_VERSION;
- *   config.graphics_api = ORT_GRAPHICS_API_D3D12;
- *   config.command_queue = my_d3d12_command_queue;  // ID3D12CommandQueue*
- *   status = interop_api->InitGraphicsInteropForEpDevice(ep_device, &config);
- * \endcode
- *
- * \note The version field must be set to ORT_API_VERSION.
- *       This ensures forward compatibility as fields may be added in future versions.
- *
- * \since Version 1.25.
- */
-typedef struct OrtGraphicsInteropConfig {
-  uint32_t version;            /**< Must be ORT_API_VERSION */
-  OrtGraphicsApi graphics_api; /**< The graphics API to use for interop */
-
-  /** \brief Command queue/submission queue for graphics workloads (optional).
-   *
-   * Optional. When provided, the factory may use it for efficient GPU-side synchronization
-   * with inference streams (performance optimization). When null, the Interop API still
-   * works; streams use the default context.
-   *
-   * For D3D12: ID3D12CommandQueue*
-   * For Vulkan: pass NULL
-   */
-  void* command_queue;
-
-  /** \brief Additional API-specific options (optional).
-   *
-   * Can be used for future extensibility without changing the struct layout.
-   * For example, D3D12 fence sharing flags or provider-specific options like
-   * onnxruntime::nv::provider_option_names::kExternalComputeQueueDataParamNV_data
-   * for Vulkan interop for the NvTensorRTRTX provider.
-   */
-  const OrtKeyValuePairs* additional_options;
-} OrtGraphicsInteropConfig;
 
 /** \brief Descriptor for creating a tensor from imported external memory.
  *
@@ -2457,9 +2232,7 @@ struct OrtApi {
    *
    * If the `size` parameter is less than the actual string attribute's size and `out`
    * is not nullptr, the value of `size` is set to the true size of the string attribute
-   * and a failure status is returned.
-   *
-   * The true size of the string attribute includes the trailing null character.
+   * and a failure status is returned.)
    *
    * \param[in] info ::OrtKernelInfo instance
    * \param[in] name Null terminated string of the name of the attribute
@@ -3079,7 +2852,6 @@ struct OrtApi {
    * For example, given a tensor with shape of [3,224,224], a pointer to the element at location [2,150,128] can be retrieved
    *
    * This function only works for numeric type tensors (No strings, etc).
-   * This function does not support sub-byte packed types (e.g., int4).
    * This is a no-copy method whose returned pointer is valid until the passed in ::OrtValue is free'd.
    *
    * \param[in] value
@@ -4149,11 +3921,10 @@ struct OrtApi {
 
   /** \brief Replace initialized Tensors with external data with the data provided in initializers.
    *
-   * The function will find the initialized TensorProtos with external data in the main graph with the provided names and
+   * The function will find the initialized TensorProtos with external data in the graph with the provided names and
    * replace them with the provided tensors. The API verifies that the TensorProto being replaced
    * has an external data reference and has the same name, dimensions and data type as its replacement. The replacement
-   * does not apply to initializers in subgraphs and will occur before any of the optimizations take place.
-   * The data will be copied into the graph
+   * will occur before any of the optimizations take place. The data will be copied into the graph
    * since TensorProto can't refer to the user provided buffers.
    *
    * Once the model has been loaded, the OrtValue(s) added to SessionOptions instance will be removed
@@ -5361,23 +5132,18 @@ struct OrtApi {
 
   /** \brief Replace initialized Tensors with external data with the provided files in memory
    *
-   * The function will find the initialized TensorProtos with external data in the main graph with the provided
+   * The function will find the initialized TensorProtos with external data in the graph with the provided
    * external file names and the file content in memory. The API gets the external file name, offset, data length
    * from TensorProto, and locate the tensor data from the file in memory buffer.
    * It creates a Tensor to replace the existing Tensor in graph. The replacement
-   * will occur before any of the optimizations take place. By default, the data is copied during session creation.
-   * Initializers in subgraphs are not replaced by this API.
-   *
-   * If the session config `session.use_external_initializer_file_buffers_directly` is set to `"1"`, naturally aligned
-   * native-endian slices may be used directly. Other slices are copied. Every session created from these options may
-   * outlive the options, so the application must keep all supplied buffers unchanged and alive until all such sessions
-   * are released. If session creation fails, the buffers may be released after the call returns.
+   * will occur before any of the optimizations take place. The data will be copied into the graph
+   * since TensorProto can't refer to the user provided buffers.
    *
    * \param[in] options
    * \param[in] external_initializer_file_names Array of null terminated UTF-8 encoded strings of the file names
    *            which holds the external initializers.
    * \param[in] external_initializer_file_buffer_array Array of pointers to the buffer of the file content.
-   *            The buffer can be freed after session creation unless direct-buffer mode is enabled as described above.
+   *            The buffer can be freed after session creation.
    * \param[in] external_initializer_file_lengths Array of size_t to indicate the length of file content
    * \param[in] num_external_initializer_files Number of external files
    *
@@ -5399,9 +5165,9 @@ struct OrtApi {
    * the platform does not support memory mapping, in which case the file will be read into memory.
    *
    * \param[in] adapter_file_path adapter file path.
-   * \param[in] allocator optional pointer to a non-CPU device allocator. If specified and a data transfer implementation
-   *            is available during adapter creation, the data is copied to the device before Run() is invoked.
-   *            Otherwise, the data stays on CPU and is copied to the device if required by the model at inference time.
+   * \param[in] allocator optional pointer to a device allocator. If specified
+   *            data is copied to the device at some point before Run() is invoked. If nullptr, data stays on CPU.
+   *            The data would still be copied to device if required by the model at inference time.
    * \param[out] out A pointer to a newly created OrtLoraAdapter instance. Must be released with
    *                  OrtApi::ReleaseLoraAdapter.
    *
@@ -5419,9 +5185,9 @@ struct OrtApi {
    *
    * \param[in] bytes pointer to a valid Lora Adapter format buffer.
    * \param[in] num_bytes length of bytes buffer.
-   * \param[in] allocator optional pointer to a non-CPU device allocator. If specified and a data transfer implementation
-   *            is available during adapter creation, the data is copied to the device before Run() is invoked.
-   *            Otherwise, the data stays on CPU and is copied to the device if required by the model at inference time.
+   * \param[in] allocator optional pointer to a device allocator. If specified
+   *            data is copied to the device at some point before Run() is invoked. If nullptr, data stays on CPU.
+   *            The data would still be copied to device if required by the model at inference time.
    * \param[out] out A pointer to a newly created OrtLoraAdapter instance. Must be released with
    *                  OrtApi::ReleaseLoraAdapter.
    *
@@ -5488,11 +5254,13 @@ struct OrtApi {
   ORT_CLASS_RELEASE(Node);
 
   /** \brief Release an OrtGraph.
+   * \snippet{doc} snippets.dox OrtStatus Return Value
    * \since Version 1.22.
    */
   ORT_CLASS_RELEASE(Graph);
 
   /** \brief Release an OrtModel.
+   * \snippet{doc} snippets.dox OrtStatus Return Value
    * \since Version 1.22.
    */
   ORT_CLASS_RELEASE(Model);
@@ -5851,13 +5619,9 @@ struct OrtApi {
 
   /** \brief Compute total size in bytes of the tensor data contained in an OrtValue.
    *
-   * Returns the total number of bytes used to store the tensor data. For numeric tensors of a
-   * type that occupies at least one byte per element, this is sizeof(element_type) *
-   * total_element_count. For packed sub-byte types (e.g. int4/uint4, which store multiple
-   * elements per byte) it is the actual packed storage size, which is smaller than
-   * sizeof(element_type) * total_element_count. Use this value (not the element count) when
-   * copying or bounds-checking the raw tensor buffer. OrtValues that are not tensors or that are
-   * tensors that contain strings will cause an error to be returned.
+   * Returns the total number of bytes used to store the tensor data. For numeric tensors,
+   * this is sizeof(element_type) * total_element_count. OrtValues that are not tensors or
+   * that are tensors that contain strings will cause an error to be returned.
    *
    * \param[in] ort_value OrtValue instance containing a tensor
    * \param[out] size The total size of the tensor data in bytes
@@ -6966,20 +6730,11 @@ struct OrtApi {
 
   /** \brief Validate a compiled model's compatibility information for one or more EP devices.
    *
-   * Validates an opaque compatibility string against the ordered EP device configuration that the caller intends to
-   * use. The caller is not expected to know which devices were used to compile the model. Device order may be
-   * significant, and the EP factory interprets the configuration using the same selection, fallback, and participation
-   * rules as OrtEpFactory::CreateEp.
-   *
-   * If the model is subsequently loaded, the caller should pass the same OrtEpDevice values in the same order to
-   * SessionOptionsAppendExecutionProvider_V2. This function validates a caller-selected configuration; it does not
-   * discover or return the device configuration for which an opaque compiled model was produced.
-   *
-   * \param[in] ep_devices The ordered EP devices to validate against (e.g., from GetEpDevices).
-   *                        All devices must belong to the same execution provider factory.
-   * \param[in] num_ep_devices The number of EP devices provided. Must be greater than zero.
+   * \param[in] ep_devices The EP devices to validate against (e.g., from GetEpDevices).
+   *                        All devices must belong to the same execution provider.
+   * \param[in] num_ep_devices The number of EP devices provided.
    * \param[in] compatibility_info The compatibility info string produced when the model was compiled.
-   * \param[out] out_status The compatibility status for the intended EP device configuration.
+   * \param[out] out_status The resulting compatibility status for the EP devices.
    *
    * \snippet{doc} snippets.dox OrtStatus Return Value
    *
@@ -7443,7 +7198,7 @@ struct OrtApi {
 
   /** \brief Get the element data type and shape for an OrtValue that represents a Tensor (scalar, dense, or sparse).
    *
-   * \note This function is an alternative to OrtApi::GetTensorTypeAndShape that does not allocate a new array for
+   * \note This function is an alternative to ::GetTensorTypeAndShape() that does not allocate a new array for
    *       the shape data. The OrtValue instance's internal shape data is returned directly.
    *
    * \note Returns an error if the underlying OrtValue is not a Tensor.
@@ -7465,242 +7220,6 @@ struct OrtApi {
                   _Out_ ONNXTensorElementDataType* elem_type,
                   _Outptr_result_maybenull_ const int64_t** shape_data,
                   _Out_ size_t* shape_data_count);
-
-  /** \brief Enable profiling for this run
-   *
-   * \param[in] options
-   * \param[in] profile_file_prefix The prefix for the profile file. The actual filename will be:
-   *                                [profile_file_prefix]_[timestamp].json
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.25.
-   */
-  ORT_API2_STATUS(RunOptionsEnableProfiling, _Inout_ OrtRunOptions* options, _In_ const ORTCHAR_T* profile_file_prefix);
-
-  /** \brief Disable profiling for this run
-   *
-   * \param[in] options
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.25.
-   */
-  ORT_API2_STATUS(RunOptionsDisableProfiling, _Inout_ OrtRunOptions* options);
-
-  /** \brief Fetch an array of strings stored as an attribute in the graph node
-   *
-   * If `out` is nullptr, the value of `size` is set to the true size of the attribute
-   * array and a success status is returned.
-   *
-   * Otherwise, the strings and pointer array are allocated using `allocator`.
-   * The caller must free each string and the pointer array with `allocator`.
-   * If the attribute array is empty, `*out` is set to nullptr and `*size` is set to 0.
-   *
-   * \param[in] info instance
-   * \param[in] name name of the attribute to be parsed
-   * \param[in] allocator allocator used to allocate the returned string array and strings
-   * \param[out] out pointer to the returned array of null-terminated UTF-8 strings
-   * \param[out] size actual size of attribute array
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.25.
-   */
-  ORT_API2_STATUS(KernelInfoGetAttributeArray_string, _In_ const OrtKernelInfo* info, _In_ const char* name,
-                  _Inout_ OrtAllocator* allocator, _Outptr_result_buffer_maybenull_(*size) char*** out, _Out_ size_t* size);
-
-  /// \name OrtEnv
-  /// @{
-
-  /** \brief Set thread pool work callbacks for per-session thread pools.
-   *
-   * Stores callbacks on the Env that will be applied to per-session thread pools
-   * created by subsequent sessions. Does not affect sessions already created or
-   * global thread pools created via OrtApi::CreateEnvWithGlobalThreadPools.
-   *
-   * Requires ORT built with --enable_session_threadpool_callbacks.
-   *
-   * \param[in] env OrtEnv instance.
-   * \param[in] config Versioned callbacks configuration. ORT copies the struct contents;
-   *                   the caller does not need to keep the struct alive after this call returns.
-   *                   However, all pointers within the struct must remain valid for the
-   *                   lifetime of any session that uses these callbacks.
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.25.
-   */
-  ORT_API2_STATUS(SetPerSessionThreadPoolCallbacks, _Inout_ OrtEnv* env,
-                  _In_ const OrtThreadPoolCallbacksConfig* config);
-
-  /// @}
-
-  /** \brief Check if the memory pattern optimization is enabled in the session options.
-   *
-   * \param[in] options
-   * \param[out] out Set to 1 if the memory pattern optimization is enabled, 0 otherwise.
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.27.
-   *
-   * \see OrtApi::EnableMemPattern, OrtApi::DisableMemPattern
-   */
-  ORT_API2_STATUS(GetMemPatternEnabled, _In_ const OrtSessionOptions* options, _Out_ int* out);
-
-  /** \brief Get the current execution mode setting.
-   *
-   * \param[in] options
-   * \param[out] out Set to the current execution mode (ORT_SEQUENTIAL or ORT_PARALLEL).
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.27.
-   *
-   * \see OrtApi::SetSessionExecutionMode
-   */
-  ORT_API2_STATUS(GetSessionExecutionMode, _In_ const OrtSessionOptions* options, _Out_ ExecutionMode* out);
-
-  /** \brief Release a previously captured graph and its associated resources.
-   *
-   * When graph capture is enabled, the EP records information during initial runs (e.g., GPU commands)
-   * and replays them on subsequent runs. This function releases the captured resources for a specific
-   * graph annotation ID, freeing memory.
-   *
-   * \param[in] session The OrtSession instance.
-   * \param[in] graph_annotation_id The annotation ID of the captured graph to release.
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.27.
-   */
-  ORT_API2_STATUS(SessionReleaseCapturedGraph, _In_ OrtSession* session, _In_ int graph_annotation_id);
-
-  /** \brief Retrieve an experimental function pointer by name.
-   *
-   * Experimental functions are not part of the stable ABI and may be added or removed between releases without notice.
-   * Use the companion header onnxruntime_experimental_c_api.h for typedefs, name constants, and (for C++) typed
-   * accessors.
-   *
-   * \param[in] name The null-terminated name of the experimental function to look up.
-   *                 Names follow the pattern "<target struct>_<function name>_SinceV<ORT API version added>".
-   *                 Name constants are defined in onnxruntime_experimental_c_api.h.
-   * \return The function pointer cast to ::OrtExperimentalFnPtr, or nullptr if the function is not available in this
-   *         build. The caller must cast the returned pointer to the correct function pointer type before calling.
-   *         Function pointer typedefs are defined in onnxruntime_experimental_c_api.h.
-   *
-   * \since Version 1.28.
-   */
-  ORT_API_T(OrtExperimentalFnPtr, GetExperimentalFunction, _In_ const char* name);
-
-  /** \brief Get the framework synchronization stream associated with a kernel context.
-   *
-   * This returns the framework stream wrapper for the execution provider stream used by this kernel invocation.
-   * It is intended for APIs that need a stable framework stream object for stream-aware allocation and
-   * synchronization bookkeeping. Use KernelContext_GetGPUComputeStream when launching native GPU work.
-   *
-   * \param[in] context OrtKernelContext instance.
-   * \param[out] out Returns the framework synchronization stream, or nullptr if the kernel has no stream.
-   *                 Do not free or mutate the returned pointer. It is owned by the underlying session.
-   *                 The pointer may be stored and used for stream-aware allocation and synchronization
-   *                 bookkeeping beyond the Compute call (e.g. an allocator may persist it in arena
-   *                 chunks); it remains valid until the owning Session::Run() completes its teardown.
-   *                 Do not retain or dereference it after the run that produced this kernel context ends.
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.28.
-   */
-  ORT_API2_STATUS(KernelContext_GetSyncStream, _In_ const OrtKernelContext* context,
-                  _Outptr_result_maybenull_ OrtSyncStream** out);
-
-  /** \brief Set the source ONNX model as a byte buffer for weightless EPContext sessions.
-   *
-   * When creating a session from a weightless EPContext model, the EP may need access to the source model's
-   * initializer data. This function provides the source model as an in-memory byte buffer, for scenarios
-   * where the source model is not available as a file on disk (e.g., loaded from a package or downloaded).
-   *
-   * The caller retains ownership of the buffer and must ensure it remains valid for the lifetime of the session.
-   *
-   * \note If the source model is available as a file on disk, use the session config entry
-   *       "ep.context_source_model_path" (kOrtSessionOptionEpContextSourceModelPath) instead.
-   *
-   * \note If both a buffer (via this function) and a file path (via "ep.context_source_model_path") are
-   *       provided, the EP should prefer the buffer. The recommended EP precedence is:
-   *       buffer > file path > "onnx_model_filename" EPContext node attribute.
-   *
-   * \param[in] options The OrtSessionOptions instance.
-   * \param[in] source_model_data Pointer to the source model byte buffer.
-   * \param[in] source_model_data_length Size of the byte buffer in bytes.
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.29.
-   */
-  ORT_API2_STATUS(SessionOptionsSetWeightlessSourceModelBuffer, _Inout_ OrtSessionOptions* options,
-                  _In_ const void* source_model_data, _In_ size_t source_model_data_length);
-
-  /** \brief Get a preallocated output tensor without allocating an output.
-   *
-   * Returns a borrowed OrtValue that is already allocated for this output. The
-   * value may have been supplied by the caller of Run or IoBinding, or
-   * preallocated by ORT for an internal execution such as a control-flow
-   * subgraph. The returned value is valid only while the current kernel Compute
-   * call is executing and must not be released. If the output is unallocated or
-   * optional, `*output` is set to nullptr. This function never allocates,
-   * resizes, or replaces an output value.
-   *
-   * The caller must validate the returned tensor's shape and element type before
-   * writing to it, and must not write to an incompatible tensor. ORT generally
-   * rejects element type, rank, and static-dimension mismatches for top-level
-   * outputs during pre-run validation. For dynamic output dimensions, however,
-   * the shape check that KernelContext_GetOutput performs is skipped on this
-   * path, so a model with dynamic output shapes can yield a buffer smaller than
-   * the computed output. Calling KernelContext_GetOutput with the computed shape
-   * does not resize or replace an incompatible preallocated tensor; because the
-   * output slot is already allocated, ORT returns an error for the mismatch.
-   *
-   * \param[in] context OrtKernelContext instance.
-   * \param[in] output_index Output index in the current kernel.
-   * \param[out] output Borrowed preallocated output, or nullptr when the
-   *              current output is unallocated or optional.
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.30.
-   */
-  ORT_API2_STATUS(KernelContext_GetPreallocatedOutput, _In_ const OrtKernelContext* context, _In_ size_t output_index,
-                  _Outptr_result_maybenull_ OrtValue** output);
-
-  /** \brief Register a callback that supplies external EPContext binary data during session initialization.
-   *
-   * Execution providers that support external EPContext data retrieve this callback from an OrtEpContextConfig. The
-   * callback is not used for EPContext nodes whose data is embedded in the ONNX model. Passing NULL clears the
-   * callback and its state. If an external EPContext node is assigned to an EP that does not advertise READ support,
-   * session initialization fails before that EP's Compile() call.
-   *
-   * \param[in] options Session options used to create the session and execution providers.
-   * \param[in] read_func Read callback, or NULL to clear a previously registered callback.
-   * \param[in] state Application-owned state passed to `read_func`. Ignored when `read_func` is NULL.
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.31.
-   */
-  ORT_API2_STATUS(SessionOptionsSetEpContextDataReadFunc, _Inout_ OrtSessionOptions* options,
-                  _In_opt_ OrtReadNamedBufferFunc read_func, _In_opt_ void* state);
-
-  /** \brief Get the stable model package API table.
-   *
-   * The returned table provides model package inspection, variant selection, and session creation APIs.
-   * The table is owned by ONNX Runtime and must not be released.
-   *
-   * \return Pointer to the ::OrtModelPackageApi table.
-   *
-   * \since Version 1.31.
-   */
-  const OrtModelPackageApi*(ORT_API_CALL* GetModelPackageApi)(void);
 };
 
 /*
@@ -7729,10 +7248,7 @@ typedef enum OrtCustomOpInputOutputCharacteristic {
  * the implementor of the custom op.
  */
 struct OrtCustomOp {
-  uint32_t version;  // Initialize to ORT_API_VERSION. ORT will cap the API version used to select the OrtApi passed
-                     // to CreateKernel/CreateKernelV2 callbacks, so custom ops compiled against a newer ORT can load
-                     // on an older runtime if they only use APIs available at the runtime version. Newer OrtCustomOp
-                     // function pointers are gated by per-function version checks within ORT.
+  uint32_t version;  // Must be initialized to ORT_API_VERSION
 
   // This callback creates the kernel, which is a user defined
   // parameter that is passed to the Kernel* callbacks below. It is
@@ -7964,12 +7480,7 @@ struct OrtModelEditorApi {
   /** \brief Set the inputs for the OrtGraph.
    *
    * Set the graph inputs. This will replace any existing inputs with the new values.
-   *
-   * Atomicity / all-or-nothing: on success, the OrtGraph takes ownership of every OrtValueInfo in
-   * `inputs`, and each entry in the array is reset to nullptr to make the transfer explicit. On any
-   * failure, the graph's previous inputs are preserved and ownership of NONE of the OrtValueInfo
-   * instances is transferred -- the caller remains responsible for releasing them. Calling
-   * OrtApi::ReleaseValueInfo on an entry whose array slot has been nulled out would cause a double-free.
+   * The OrtGraph takes ownership of the OrtValueInfo instances and you should NOT call ReleaseOrtValueInfo.
    *
    * \param[in] graph The OrtGraph instance to update.
    * \param[in] inputs The input OrtValueInfo instances.
@@ -7980,17 +7491,12 @@ struct OrtModelEditorApi {
    * \since Version 1.22.
    */
   ORT_API2_STATUS(SetGraphInputs, _Inout_ OrtGraph* graph,
-                  _In_reads_(inputs_len) _Inout_ OrtValueInfo** inputs, _In_ size_t inputs_len);
+                  _In_reads_(inputs_len) _In_ OrtValueInfo** inputs, _In_ size_t inputs_len);
 
   /** \brief Set the outputs for the OrtGraph.
    *
    * Set the graph outputs. This will replace any existing outputs with the new values.
-   *
-   * Atomicity / all-or-nothing: on success, the OrtGraph takes ownership of every OrtValueInfo in
-   * `outputs`, and each entry in the array is reset to nullptr to make the transfer explicit. On any
-   * failure, the graph's previous outputs are preserved and ownership of NONE of the OrtValueInfo
-   * instances is transferred -- the caller remains responsible for releasing them. Calling
-   * OrtApi::ReleaseValueInfo on an entry whose array slot has been nulled out would cause a double-free.
+   * The OrtGraph takes ownership of the OrtValueInfo instances provided and you should NOT call ReleaseOrtValueInfo.
    *
    * \param[in] graph The OrtGraph instance to update.
    * \param[in] outputs The output OrtValueInfo instances.
@@ -8001,37 +7507,31 @@ struct OrtModelEditorApi {
    * \since Version 1.22.
    */
   ORT_API2_STATUS(SetGraphOutputs, _Inout_ OrtGraph* graph,
-                  _In_reads_(outputs_len) _Inout_ OrtValueInfo** outputs, _In_ size_t outputs_len);
+                  _In_reads_(outputs_len) _In_ OrtValueInfo** outputs, _In_ size_t outputs_len);
 
   /** \brief Add an initializer to the OrtGraph
    *
-   * Atomicity / all-or-nothing: on success, the OrtGraph takes ownership of `tensor` and the caller
-   * must NOT call OrtApi::ReleaseValue on it. On any failure, ownership is NOT transferred and the caller
-   * remains responsible for releasing the OrtValue. Calling OrtApi::ReleaseValue after a successful
-   * transfer would cause a double-free.
-   * Adding the same OrtValue pointer twice (under any name) is rejected with ORT_INVALID_ARGUMENT.
-   * Adding a duplicate initializer name is also rejected. The Model Editor API does not currently
-   * support removing or replacing an initializer once it has been added.
+   * ORT will take ownership of the OrtValue and you should NOT call ReleaseOrtValue.
    *
    * Two options:
    *
    * Allocated memory:
-   *    Use OrtApi::CreateTensorAsOrtValue (allocates memory) and populate the tensor with the data.
+   *    Use CreateTensorAsOrtValue (allocates memory) and populate the tensor with the data.
    *    Set `data_is_external` to false.
    *
    * Pre-existing memory:
-   *    Use OrtApi::CreateTensorWithDataAsOrtValue or OrtApi::CreateTensorWithDataAndDeleterAsOrtValue to create an OrtValue
+   *    Use CreateTensorWithDataAsOrtValue or CreateTensorWithDataAndDeleterAsOrtValue to create an OrtValue
    *    with a tensor that contains a pointer to the existing data.
    *    Set `data_is_external` to true.
    *
    *    The pointer must remain valid for the duration of the inference session.
-   *    If using OrtApi::CreateTensorWithDataAsOrtValue you are responsible for freeing the memory after the inference session
+   *    If using CreateTensorWithDataAsOrtValue you are responsible for freeing the memory after the inference session
    *    is released.
-   *    If using OrtApi::CreateTensorWithDataAndDeleterAsOrtValue, ORT will free the memory using the provided deleter as
+   *    If using CreateTensorWithDataAndDeleterAsOrtValue, ORT will free the memory using the provided deleter as
    *    soon as the OrtValue is no longer in use.
    *
    *    NOTE: A tensor containing pre-existing memory MUST have 128 bytes of data or more.
-   *          For smaller tensors use OrtApi::CreateTensorAsOrtValue.
+   *          For smaller tensors use CreateTensorAsOrtValue.
    *
    *          ONNX shape inferencing does not support external data. An initializer involved in shape inferencing is
    *          typically small (a single value or limited by the rank of a tensor) and uses less than 128 bytes of
@@ -8047,16 +7547,12 @@ struct OrtModelEditorApi {
    *
    * \since Version 1.22.
    */
-  ORT_API2_STATUS(AddInitializerToGraph, _Inout_ OrtGraph* graph, _In_ const char* name, _Inout_ OrtValue* tensor,
+  ORT_API2_STATUS(AddInitializerToGraph, _Inout_ OrtGraph* graph, _In_ const char* name, _In_ OrtValue* tensor,
                   bool data_is_external);
 
   /** \brief Add an OrtNode to an OrtGraph
    *
-   * Atomicity / all-or-nothing: on success, the OrtGraph takes ownership of `node` and the caller
-   * must NOT call OrtApi::ReleaseNode. On any failure, ownership is NOT transferred and the caller remains
-   * responsible for releasing the OrtNode. Calling OrtApi::ReleaseNode after a successful transfer would
-   * cause a double-free.
-   * Adding the same OrtNode pointer twice is rejected with ORT_INVALID_ARGUMENT.
+   * Add the node to the graph. The OrtGraph will take ownership of OrtNode and you should NOT call ReleaseOrtNode.
    *
    * \param[in] graph The OrtGraph instance to update.
    * \param[in] node The OrtNode instance to add to the graph.
@@ -8065,7 +7561,7 @@ struct OrtModelEditorApi {
    *
    * \since Version 1.22.
    */
-  ORT_API2_STATUS(AddNodeToGraph, _Inout_ OrtGraph* graph, _Inout_ OrtNode* node);
+  ORT_API2_STATUS(AddNodeToGraph, _Inout_ OrtGraph* graph, _In_ OrtNode* node);
 
   /** \brief Create an OrtModel.
    *
@@ -8093,13 +7589,9 @@ struct OrtModelEditorApi {
 
   /** \brief Add an OrtGraph to an OrtModel.
    *
-   * Add the graph to a model. Each OrtModel may hold at most one OrtGraph; a second call is rejected
-   * with ORT_INVALID_ARGUMENT.
+   * Add the graph to a model. This should be called once when creating a new model.
    *
-   * Atomicity / all-or-nothing: on success, the OrtModel takes ownership of `graph` and the caller
-   * must NOT call OrtApi::ReleaseGraph. On any failure, ownership is NOT transferred and the caller
-   * remains responsible for releasing the OrtGraph. Calling OrtApi::ReleaseGraph after a successful
-   * transfer would cause a double-free.
+   * The OrtModel takes ownership of the OrtGraph and you should NOT call ReleaseOrtGraph.
    *
    * \param[in] model The OrtModel instance to update.
    * \param[in] graph The OrtGraph instance to add to the model.
@@ -8108,7 +7600,7 @@ struct OrtModelEditorApi {
    *
    * \since Version 1.22.
    */
-  ORT_API2_STATUS(AddGraphToModel, _Inout_ OrtModel* model, _Inout_ OrtGraph* graph);
+  ORT_API2_STATUS(AddGraphToModel, _Inout_ OrtModel* model, _In_ OrtGraph* graph);
 
   /** \brief Create an OrtSession using the OrtModel.
    *
@@ -8117,7 +7609,7 @@ struct OrtModelEditorApi {
    * and SetGraphOutputs must have been called.
    * This will validate the model, run optimizers, and prepare the session for inferencing.
    *
-   * OrtApi::ReleaseModel must be called to free the OrtModel after session creation.
+   * ReleaseOrtModel must be called to free the OrtModel after session creation.
    *
    * \param[in] env The OrtEnv instance.
    * \param[in] model The OrtModel instance.
@@ -8137,13 +7629,13 @@ struct OrtModelEditorApi {
    * Nodes can be added before or after the existing nodes in the model. ONNX Runtime will connect the nodes when the
    * model is finalized.
    *
-   * To add nodes and initializers to the existing model, first create an OrtModel using CreateModel().
-   * Add nodes and initializers to the OrtModel using AddNodeToGraph() and AddInitializerToGraph().
-   * Graph inputs/outputs should be updated with SetGraphInputs() and SetGraphOutputs() as needed to reflect changes made
+   * To add nodes and initializers to the existing model, first create an OrtModel using CreateModel.
+   * Add nodes and initializers to the OrtModel using AddNodeToGraph and AddInitializerToGraph.
+   * Graph inputs/outputs should be updated with SetGraphInputs and SetGraphOutputs as needed to reflect changes made
    * by the new nodes. The list of graph inputs/outputs should be for the overall model and not just the new nodes.
    *
-   * Add the new information from the OrtModel to the original model using ApplyModelToSession(), and prepare the
-   * session for inferencing by calling FinalizeModelEditorSession().
+   * Add the new information from the OrtModel to the original model using ApplyModelToSession, and prepare the
+   * session for inferencing by calling FinalizeModelEditorSession.
    *
    * \param{in} env The OrtEnv instance.
    * \param{in} model_path The path to the existing ONNX model to augment.
@@ -8163,13 +7655,13 @@ struct OrtModelEditorApi {
    * Nodes can be added before or after the existing nodes in the model. ONNX Runtime will connect the nodes when the
    * model is finalized.
    *
-   * To add nodes and initializers to the existing model, first create an OrtModel using CreateModel().
-   * Add nodes and initializers to the OrtModel using AddNodeToGraph() and AddInitializerToGraph().
-   * Graph inputs/outputs should be updated with SetGraphInputs() and SetGraphOutputs() as needed to reflect changes made
+   * To add nodes and initializers to the existing model, first create an OrtModel using CreateModel.
+   * Add nodes and initializers to the OrtModel using AddNodeToGraph and AddInitializerToGraph.
+   * Graph inputs/outputs should be updated with SetGraphInputs and SetGraphOutputs as needed to reflect changes made
    * by the new nodes. The list of graph inputs/outputs should be for the overall model and not just the new nodes.
    *
-   * Add the new information from the OrtModel to the original model using ApplyModelToSession(), and prepare the
-   * session for inferencing by calling FinalizeModelEditorSession().
+   * Add the new information from the OrtModel to the original model using ApplyModelToSession, and prepare the
+   * session for inferencing by calling FinalizeModelEditorSession.
    *
    * \param{in} env The OrtEnv instance.
    * \param{in} model_data The model data for the existing model to augment.
@@ -8523,129 +8015,6 @@ struct OrtCompileApi {
   ORT_API2_STATUS(ModelCompilationOptions_SetOutputModelGetInitializerLocationFunc,
                   _In_ OrtModelCompilationOptions* model_compile_options,
                   _In_ OrtGetInitializerLocationFunc get_initializer_location_func, _In_ void* state);
-
-  /** \brief Sets the OrtModel to compile.
-   *
-   * Sets an OrtModel created via the Model Editor API as the input for compilation.
-   *
-   * The input model's source (file path, memory buffer, or OrtModel) must be set with
-   * one of: ModelCompilationOptions_SetInputModelPath, ModelCompilationOptions_SetInputModelFromBuffer,
-   * or ModelCompilationOptions_SetInputModel.
-   *
-   * The OrtModel must have a complete graph with inputs, outputs, and nodes defined.
-   * The caller retains ownership of the OrtModel and must not release it until after
-   * CompileModel returns.
-   *
-   * \param[in] model_compile_options The OrtModelCompilationOptions instance.
-   * \param[in] model The OrtModel to compile. The model is borrowed (not copied or owned).
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.24.
-   */
-  ORT_API2_STATUS(ModelCompilationOptions_SetInputModel,
-                  _In_ OrtModelCompilationOptions* model_compile_options,
-                  _In_ const OrtModel* model);
-
-  /** \brief Enable or disable weightless mode for model compilation.
-   *
-   * When enabled, the compiled EPContext model will not embed constant initializer data in the EP's
-   * compiled binary. Instead, the initializer data must be provided when creating a session from the
-   * compiled model, either from the source model (via the "onnx_model_filename" EPContext node attribute
-   * or the "ep.context_source_model_path" session option) or from externalized weights.
-   *
-   * This enables smaller compiled models and allows sharing initializer data across multiple compiled
-   * model variants (e.g., multi-platform caches for different hardware generations).
-   *
-   * ORT verifies that the target EP supports weightless mode during CompileModel() by calling
-   * OrtEp::GetWeightlessSupport(). If the EP does not support weightless mode, CompileModel()
-   * returns an error.
-   *
-   * \param[in] model_compile_options The OrtModelCompilationOptions instance.
-   * \param[in] use_weightless If true, enable weightless mode. If false, disable (default behavior).
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.29.
-   */
-  ORT_API2_STATUS(ModelCompilationOptions_SetWeightlessEnabled,
-                  _In_ OrtModelCompilationOptions* model_compile_options,
-                  _In_ bool use_weightless);
-
-  /** \brief Register a callback that receives external EPContext binary data during model compilation.
-   *
-   * Execution providers that support external EPContext data retrieve this callback from an OrtEpContextConfig. The
-   * callback is used only when EPContext data is not embedded in the generated ONNX model. Passing NULL clears the
-   * callback and its state. If a compiling EP does not advertise WRITE support, compilation fails before that EP's
-   * Compile() call.
-   *
-   * \param[in] model_compile_options Model compilation options.
-   * \param[in] write_func Write callback, or NULL to clear a previously registered callback.
-   * \param[in] state Application-owned state passed to `write_func`. Ignored when `write_func` is NULL.
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.31.
-   */
-  ORT_API2_STATUS(ModelCompilationOptions_SetEpContextDataWriteFunc,
-                  _In_ OrtModelCompilationOptions* model_compile_options,
-                  _In_opt_ OrtWriteNamedBufferFunc write_func, _In_opt_ void* state);
-
-  /** \brief Store external initializers for the compiled model in one caller-owned buffer.
-   *
-   * This destination replaces any external-initializer file or callback destination configured previously. The
-   * logical file name must be a non-empty relative path. Leading current-directory prefixes (`./` or `.\\`) are
-   * removed before the name is recorded in each externalized TensorProto.
-   * This setter only configures the destination; CompileModel allocates the buffer using `allocator`.
-   * The allocator must provide host-accessible memory (CPU or host-accessible/pinned device memory).
-   * Device-only allocators are rejected with ORT_INVALID_ARGUMENT.
-   * On successful CompileModel completion, the caller owns the allocated buffer and must release it with `allocator`.
-   * If no data is externalized, the output buffer is NULL and its size is zero.
-   * Only main-graph initializers are externalized to this buffer; subgraph initializers remain embedded in the model.
-   * If CompileModel fails, both outputs are unchanged and temporary allocations are freed.
-   * The allocator and output pointer locations must remain valid until CompileModel returns.
-   * If the model also uses an output buffer, its buffer and size output locations must each be distinct from those
-   * provided here. CompileModel rejects aliased output locations with ORT_INVALID_ARGUMENT.
-   *
-   * The output model may be written to a file, buffer, or write callback. When the output model is written to a file,
-   * the caller is responsible for persisting or otherwise supplying this buffer under `logical_file_name` when the
-   * model is loaded.
-   *
-   * \param[in] model_compile_options The OrtModelCompilationOptions instance.
-   * \param[in] logical_file_name Logical external-data file name stored in the model.
-   * \param[in] external_initializers_size_threshold Initializers at least this size are externalized.
-   * \param[in] allocator Allocator providing host-accessible memory for the output buffer.
-   * \param[out] output_buffer_ptr Receives the allocated buffer, or NULL when no data is externalized.
-   * \param[out] output_buffer_size_ptr Receives the allocated buffer size.
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   * \since Version 1.31.
-   */
-  ORT_API2_STATUS(ModelCompilationOptions_SetOutputModelExternalInitializersBuffer,
-                  _In_ OrtModelCompilationOptions* model_compile_options,
-                  _In_ const ORTCHAR_T* logical_file_name,
-                  size_t external_initializers_size_threshold,
-                  _Inout_ OrtAllocator* allocator,
-                  _Outptr_ void** output_buffer_ptr,
-                  _Out_ size_t* output_buffer_size_ptr);
-
-  /** \brief Configure additional alignment for externalized initializer offsets.
-   *
-   * Applies to file and buffer destinations for initializers at least `minimum_size` bytes. An alignment of zero
-   * disables the additional policy. Otherwise, alignment must be a power of two.
-   * By default, offsets for initializers of at least 1 MiB (1048576 bytes) are aligned to 4096 bytes, even if this
-   * setter is never called. Natural alignment for each tensor's element type is always applied, including when
-   * the additional policy is disabled. These settings align offsets, not the allocator-provided buffer address.
-   *
-   * \param[in] model_compile_options The OrtModelCompilationOptions instance.
-   * \param[in] alignment Required byte alignment, or zero to disable.
-   * \param[in] minimum_size Minimum initializer size at which alignment is applied.
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   * \since Version 1.31.
-   */
-  ORT_API2_STATUS(ModelCompilationOptions_SetOutputModelExternalInitializersAlignment,
-                  _In_ OrtModelCompilationOptions* model_compile_options,
-                  size_t alignment,
-                  size_t minimum_size);
 };
 
 /**
@@ -8864,313 +8233,6 @@ struct OrtInteropApi {
                   _In_ uint64_t value);
 
   /// @}
-  /// \name Graphics interop
-  /// @{
-
-  /** \brief Initialize graphics interop for an execution provider device.
-   *
-   * Requests the EP factory to set up graphics interop for the given ep_device using the
-   * provided config. How the factory uses the config (e.g. creating a context, affecting
-   * later stream creation) is implementation-defined. The config (OrtGraphicsInteropConfig)
-   * supplies the graphics API and optional handles; the command_queue member is optional.
-   * Passing command_queue and calling this before CreateSyncStreamForEpDevice for the same
-   * ep_device may allow the factory to enable more efficient GPU-side sync; see the EP
-   * documentation for details.
-   *
-   * Initialization is tied to the OrtEpDevice instance and applies across all sessions
-   * that use that ep_device (i.e. it is global per ep_device, not per-session).
-   *
-   * \param[in] ep_device The OrtEpDevice to initialize graphics interop for.
-   * \param[in] config Configuration (OrtGraphicsInteropConfig): required fields are version (ORT_API_VERSION)
-   *             and graphics_api; optional handles include command_queue and additional_options.
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.25.
-   */
-  ORT_API2_STATUS(InitGraphicsInteropForEpDevice, _In_ const OrtEpDevice* ep_device,
-                  _In_ const OrtGraphicsInteropConfig* config);
-
-  /** \brief Deinitialize graphics interop for an execution provider device.
-   *
-   * This function cleans up the graphics interop context that was created by InitGraphicsInteropForEpDevice.
-   * Should be called when graphics interop is no longer needed for the ep_device.
-   *
-   * The caller must release all resources that use the interop context before calling this function:
-   * - OrtSyncStream instances created for this ep_device via CreateSyncStreamForEpDevice
-   * - OrtExternalSemaphoreHandle and OrtExternalResourceImporter instances created for this ep_device
-   * Failure to do so may lead to undefined behavior if the implementation destroys the underlying context.
-   *
-   * \param[in] ep_device The OrtEpDevice to deinitialize graphics interop for.
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.25.
-   */
-  ORT_API2_STATUS(DeinitGraphicsInteropForEpDevice, _In_ const OrtEpDevice* ep_device);
-
-  /// @}
-};
-
-/** \brief Stable API table for model package workflows.
- *
- * A model package contains one or more components, each with variants targeting execution providers and devices.
- * Obtain this table from OrtApi::GetModelPackageApi().
- *
- * Typical usage creates model package options from session options, opens a package context, selects a component,
- * and creates an OrtSession from the selected variant. Objects returned by this API must be released with the
- * corresponding release function in this table.
- *
- * \since Version 1.31.
- */
-struct OrtModelPackageApi {
-  /** \brief Create model package options from session options.
-   *
-   * Captures the execution provider configuration used to select a component variant.
-   *
-   * \param[in] env The ORT environment.
-   * \param[in] session_options Session options containing the execution provider configuration.
-   * \param[out] out Receives the created options. Release with ReleaseModelPackageOptions().
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.31.
-   */
-  ORT_API2_STATUS(CreateModelPackageOptionsFromSessionOptions,
-                  _In_ const OrtEnv* env,
-                  _In_ const OrtSessionOptions* session_options,
-                  _Outptr_ OrtModelPackageOptions** out);
-
-  /** \brief Release model package options.
-   *
-   * \param[in] input The options to release. May be NULL.
-   *
-   * \since Version 1.31.
-   */
-  ORT_CLASS_RELEASE(ModelPackageOptions);
-
-  /** \brief Open a model package.
-   *
-   * Parses the package manifest and metadata rooted at `package_root`.
-   *
-   * \param[in] package_root Path to the model package root directory.
-   * \param[out] out Receives the created context. Release with ReleaseModelPackageContext().
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.31.
-   */
-  ORT_API2_STATUS(CreateModelPackageContext,
-                  _In_ const ORTCHAR_T* package_root,
-                  _Outptr_ OrtModelPackageContext** out);
-
-  /** \brief Release a model package context.
-   *
-   * \param[in] input The context to release. May be NULL.
-   *
-   * \since Version 1.31.
-   */
-  ORT_CLASS_RELEASE(ModelPackageContext);
-
-  /** \brief Get the model package schema version.
-   *
-   * \param[in] ctx The model package context.
-   * \param[out] out_version Receives the schema version.
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.31.
-   */
-  ORT_API2_STATUS(ModelPackage_GetSchemaVersion,
-                  _In_ const OrtModelPackageContext* ctx,
-                  _Out_ int64_t* out_version);
-
-  /** \brief Get the number of components in a model package.
-   *
-   * \param[in] ctx The model package context.
-   * \param[out] out_count Receives the component count.
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.31.
-   */
-  ORT_API2_STATUS(ModelPackage_GetComponentCount,
-                  _In_ const OrtModelPackageContext* ctx,
-                  _Out_ size_t* out_count);
-
-  /** \brief Get the component names in a model package.
-   *
-   * The returned array and UTF-8 strings are owned by `ctx` and remain valid until `ctx` is released.
-   *
-   * \param[in] ctx The model package context.
-   * \param[out] out_names Receives the component name array, or NULL when the package has no components.
-   * \param[out] out_count Receives the number of names in `out_names`.
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.31.
-   */
-  ORT_API2_STATUS(ModelPackage_GetComponentNames,
-                  _In_ const OrtModelPackageContext* ctx,
-                  _Outptr_result_buffer_maybenull_(*out_count) const char* const** out_names,
-                  _Out_ size_t* out_count);
-
-  /** \brief Get the number of variants for a component.
-   *
-   * \param[in] ctx The model package context.
-   * \param[in] component_name UTF-8 component name.
-   * \param[out] out_count Receives the variant count.
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.31.
-   */
-  ORT_API2_STATUS(ModelPackage_GetVariantCount,
-                  _In_ const OrtModelPackageContext* ctx,
-                  _In_ const char* component_name,
-                  _Out_ size_t* out_count);
-
-  /** \brief Get the variant names for a component.
-   *
-   * The returned array and UTF-8 strings are owned by `ctx` and remain valid until `ctx` is released.
-   *
-   * \param[in] ctx The model package context.
-   * \param[in] component_name UTF-8 component name.
-   * \param[out] out_variant_names Receives the variant name array, or NULL when the component has no variants.
-   * \param[out] out_count Receives the number of names in `out_variant_names`.
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.31.
-   */
-  ORT_API2_STATUS(ModelPackage_GetVariantNames,
-                  _In_ const OrtModelPackageContext* ctx,
-                  _In_ const char* component_name,
-                  _Outptr_result_buffer_maybenull_(*out_count) const char* const** out_variant_names,
-                  _Out_ size_t* out_count);
-
-  /** \brief Get the execution provider name declared by a variant.
-   *
-   * The returned UTF-8 string is owned by `ctx` and remains valid until `ctx` is released. `out_ep` is set to NULL
-   * when the variant does not declare an execution provider.
-   *
-   * \param[in] ctx The model package context.
-   * \param[in] component_name UTF-8 component name.
-   * \param[in] variant_name UTF-8 variant name.
-   * \param[out] out_ep Receives the execution provider name or NULL.
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.31.
-   */
-  ORT_API2_STATUS(ModelPackage_GetVariantEpName,
-                  _In_ const OrtModelPackageContext* ctx,
-                  _In_ const char* component_name,
-                  _In_ const char* variant_name,
-                  _Outptr_result_maybenull_ const char** out_ep);
-
-  /** \brief Resolve a package path reference.
-   *
-   * Resolves content-addressed `sha256:<hex>[/path]` references and package-relative paths. When `must_exist` is
-   * nonzero, the resolved path must exist. The returned UTF-8 path is owned by `ctx` and remains valid until the next
-   * call to this function on the same context or until `ctx` is released.
-   *
-   * \param[in] ctx The model package context.
-   * \param[in] base_dir Base directory for relative references, or NULL to use the package root.
-   * \param[in] input UTF-8 path reference to resolve.
-   * \param[in] must_exist Nonzero to require that the resolved path exists.
-   * \param[out] out_path Receives the resolved UTF-8 path.
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.31.
-   */
-  ORT_API2_STATUS(ModelPackage_ResolveStringRef,
-                  _In_ const OrtModelPackageContext* ctx,
-                  _In_opt_ const char* base_dir,
-                  _In_ const char* input,
-                  _In_ int must_exist,
-                  _Outptr_ const char** out_path);
-
-  /** \brief Select a component and resolve its best matching variant.
-   *
-   * The returned component context is independent of `context` and must be released with
-   * ReleaseModelPackageComponentContext().
-   *
-   * \param[in] context The model package context.
-   * \param[in] component_name UTF-8 component name.
-   * \param[in] options Options that provide the execution provider configuration for variant selection.
-   * \param[out] out Receives the selected component context.
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.31.
-   */
-  ORT_API2_STATUS(SelectComponent,
-                  _In_ const OrtModelPackageContext* context,
-                  _In_ const char* component_name,
-                  _In_ const OrtModelPackageOptions* options,
-                  _Outptr_ OrtModelPackageComponentContext** out);
-
-  /** \brief Release a selected component context.
-   *
-   * \param[in] input The component context to release. May be NULL.
-   *
-   * \since Version 1.31.
-   */
-  ORT_CLASS_RELEASE(ModelPackageComponentContext);
-
-  /** \brief Get the selected variant name.
-   *
-   * The returned UTF-8 string is owned by `ctx` and remains valid until `ctx` is released.
-   *
-   * \param[in] ctx The selected component context.
-   * \param[out] out_name Receives the selected variant name.
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.31.
-   */
-  ORT_API2_STATUS(ModelPackageComponent_GetSelectedVariantName,
-                  _In_ const OrtModelPackageComponentContext* ctx,
-                  _Outptr_ const char** out_name);
-
-  /** \brief Get the selected variant directory.
-   *
-   * The returned path is owned by `ctx` and remains valid until `ctx` is released.
-   *
-   * \param[in] ctx The selected component context.
-   * \param[out] folder_path Receives the selected variant directory path.
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.31.
-   */
-  ORT_API2_STATUS(ModelPackageComponent_GetSelectedVariantFolderPath,
-                  _In_ const OrtModelPackageComponentContext* ctx,
-                  _Outptr_ const ORTCHAR_T** folder_path);
-
-  /** \brief Create a session for the selected component variant.
-   *
-   * When `session_options` is NULL, ONNX Runtime creates fresh session options and applies the selected variant's
-   * session and provider options. When `session_options` is non-NULL, the caller's options are used and package
-   * provider options are not applied; package path-valued session options are still added when the caller did not
-   * provide them.
-   *
-   * \param[in] env The ORT environment.
-   * \param[in] context The selected component context.
-   * \param[in] session_options Optional caller-provided session options.
-   * \param[out] session Receives the created session. Release with OrtApi::ReleaseSession().
-   *
-   * \snippet{doc} snippets.dox OrtStatus Return Value
-   *
-   * \since Version 1.31.
-   */
-  ORT_API2_STATUS(CreateSession,
-                  _In_ const OrtEnv* env,
-                  _In_ OrtModelPackageComponentContext* context,
-                  _In_opt_ const OrtSessionOptions* session_options,
-                  _Outptr_ OrtSession** session);
 };
 
 /*

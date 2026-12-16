@@ -225,19 +225,6 @@ inline void* AllocatorImpl<T>::Alloc(size_t size) {
 }
 
 template <typename T>
-inline void* AllocatorImpl<T>::Reserve(size_t size) {
-  // Reserve was added in version 18. For older allocators the field may be
-  // uninitialized, so we must not dereference it.
-  if (this->p_->version >= 18 && this->p_->Reserve) {
-    return this->p_->Reserve(this->p_, size);
-  }
-  // Fall back to Alloc() for allocators that don't implement Reserve,
-  // matching the ORT-core adapter behavior (IAllocatorImplWrappingOrtAllocator,
-  // IArenaImplWrappingOrtAllocator).
-  return this->p_->Alloc(this->p_, size);
-}
-
-template <typename T>
 inline MemoryAllocation AllocatorImpl<T>::GetAllocation(size_t size) {
   void* out;
   ThrowOnError(GetApi().AllocatorAlloc(this->p_, size, &out));
@@ -262,15 +249,6 @@ inline KeyValuePairs AllocatorImpl<T>::GetStats() const {
   OrtKeyValuePairs* out;
   ThrowOnError(GetApi().AllocatorGetStats(this->p_, &out));
   return KeyValuePairs(out);
-}
-
-template <typename T>
-inline void AllocatorImpl<T>::Shrink() {
-  // Shrink was added in version 25. For older allocators the field may be
-  // uninitialized, so we must not dereference it.
-  if (this->p_->version >= 25 && this->p_->Shrink) {
-    ThrowOnError(this->p_->Shrink(this->p_));
-  }
 }
 }  // namespace detail
 
@@ -824,98 +802,6 @@ inline std::string EpAssignedNodeImpl<T>::GetOperatorType() const {
 }
 }  // namespace detail
 
-// ProfilingEvent implementations
-namespace detail {
-template <typename T>
-inline OrtProfilingEventCategory ConstProfilingEventImpl<T>::GetCategory() const {
-  OrtProfilingEventCategory out{};
-  ThrowOnError(GetEpApi().ProfilingEvent_GetCategory(this->p_, &out));
-  return out;
-}
-
-template <typename T>
-inline const char* ConstProfilingEventImpl<T>::GetName() const {
-  const char* name = nullptr;
-  ThrowOnError(GetEpApi().ProfilingEvent_GetName(this->p_, &name));
-  return name;
-}
-
-template <typename T>
-inline int64_t ConstProfilingEventImpl<T>::GetTimestampUs() const {
-  int64_t out = 0;
-  ThrowOnError(GetEpApi().ProfilingEvent_GetTimestampUs(this->p_, &out));
-  return out;
-}
-
-template <typename T>
-inline int64_t ConstProfilingEventImpl<T>::GetDurationUs() const {
-  int64_t out = 0;
-  ThrowOnError(GetEpApi().ProfilingEvent_GetDurationUs(this->p_, &out));
-  return out;
-}
-
-template <typename T>
-inline const char* ConstProfilingEventImpl<T>::GetArgValue(const char* key) const {
-  const char* value = nullptr;
-  ThrowOnError(GetEpApi().ProfilingEvent_GetArgValue(this->p_, key, &value));
-  return value;
-}
-}  // namespace detail
-
-inline ProfilingEvent::ProfilingEvent(OrtProfilingEventCategory category,
-                                      int32_t process_id,
-                                      int32_t thread_id,
-                                      const char* event_name,
-                                      int64_t timestamp_us,
-                                      int64_t duration_us,
-                                      const std::unordered_map<std::string, std::string>& args) {
-  const size_t num_args = args.size();
-  std::vector<const char*> arg_keys;
-  std::vector<const char*> arg_vals;
-
-  arg_keys.reserve(num_args);
-  arg_vals.reserve(num_args);
-  for (const auto& [k, v] : args) {
-    arg_keys.push_back(k.c_str());
-    arg_vals.push_back(v.c_str());
-  }
-
-  ThrowOnError(GetEpApi().CreateProfilingEvent(category, process_id, thread_id, event_name,
-                                               timestamp_us, duration_us,
-                                               arg_keys.data(), arg_vals.data(), num_args, &p_));
-}
-
-inline ProfilingEvent::ProfilingEvent(OrtProfilingEventCategory category,
-                                      int32_t process_id,
-                                      int32_t thread_id,
-                                      const char* event_name,
-                                      int64_t timestamp_us,
-                                      int64_t duration_us,
-                                      const char* const* arg_keys,
-                                      const char* const* arg_values,
-                                      size_t num_args) {
-  ThrowOnError(GetEpApi().CreateProfilingEvent(category, process_id, thread_id, event_name,
-                                               timestamp_us, duration_us,
-                                               arg_keys, arg_values, num_args, &p_));
-}
-
-// ProfilingEventsContainer implementations
-namespace detail {
-template <typename T>
-inline Status ProfilingEventsContainerImpl<T>::AddEvents(const OrtProfilingEvent* const* events, size_t num_events) {
-  return Status{GetEpApi().ProfilingEventsContainer_AddEvents(this->p_, events, num_events)};
-}
-
-template <typename T>
-inline Status ProfilingEventsContainerImpl<T>::AddEvents(const std::vector<ProfilingEvent>& events) {
-  static_assert(sizeof(ProfilingEvent) == sizeof(OrtProfilingEvent*) &&
-                    alignof(ProfilingEvent) == alignof(OrtProfilingEvent*),
-                "ProfilingEvent must have the same size and alignment as a raw pointer for reinterpret_cast");
-  const auto* event_ptrs = reinterpret_cast<const OrtProfilingEvent* const*>(events.data());
-  return AddEvents(event_ptrs, events.size());
-}
-}  // namespace detail
-
 inline Env::Env(OrtLoggingLevel logging_level, _In_ const char* logid) {
   ThrowOnError(GetApi().CreateEnv(logging_level, logid, &p_));
   if (strcmp(logid, "onnxruntime-node") == 0) {
@@ -1018,11 +904,6 @@ inline Env& Env::UnregisterExecutionProviderLibrary(const char* registration_nam
   return *this;
 }
 
-inline Env& Env::SetPerSessionThreadPoolCallbacks(const OrtThreadPoolCallbacksConfig& config) {
-  ThrowOnError(GetApi().SetPerSessionThreadPoolCallbacks(p_, &config));
-  return *this;
-}
-
 inline std::vector<ConstEpDevice> Env::GetEpDevices() const {
   size_t num_devices = 0;
   const OrtEpDevice* const* device_ptrs = nullptr;
@@ -1039,57 +920,6 @@ inline std::vector<ConstEpDevice> Env::GetEpDevices() const {
   return devices;
 }
 
-inline size_t Env::GetNumHardwareDevices() const {
-  size_t num_devices = 0;
-  ThrowOnError(GetApi().GetNumHardwareDevices(p_, &num_devices));
-  return num_devices;
-}
-
-inline std::vector<ConstHardwareDevice> Env::GetHardwareDevices() const {
-  size_t num_devices = 0;
-  ThrowOnError(GetApi().GetNumHardwareDevices(p_, &num_devices));
-
-  std::vector<ConstHardwareDevice> devices;
-  if (num_devices > 0) {
-    std::vector<const OrtHardwareDevice*> device_ptrs(num_devices);
-    ThrowOnError(GetApi().GetHardwareDevices(p_, device_ptrs.data(), num_devices));
-    devices.reserve(num_devices);
-    for (size_t i = 0; i < num_devices; ++i) {
-      devices.emplace_back(device_ptrs[i]);
-    }
-  }
-
-  return devices;
-}
-
-inline DeviceEpIncompatibilityDetails Env::GetHardwareDeviceEpIncompatibilityDetails(
-    const char* ep_name, ConstHardwareDevice hw) const {
-  OrtDeviceEpIncompatibilityDetails* details = nullptr;
-  ThrowOnError(GetApi().GetHardwareDeviceEpIncompatibilityDetails(p_, ep_name, hw, &details));
-  return DeviceEpIncompatibilityDetails{details};
-}
-
-template <typename T>
-inline uint32_t detail::DeviceEpIncompatibilityDetailsImpl<T>::GetReasonsBitmask() const {
-  uint32_t reasons_bitmask = 0;
-  ThrowOnError(GetApi().DeviceEpIncompatibilityDetails_GetReasonsBitmask(this->p_, &reasons_bitmask));
-  return reasons_bitmask;
-}
-
-template <typename T>
-inline const char* detail::DeviceEpIncompatibilityDetailsImpl<T>::GetNotes() const {
-  const char* notes = nullptr;
-  ThrowOnError(GetApi().DeviceEpIncompatibilityDetails_GetNotes(this->p_, &notes));
-  return notes;
-}
-
-template <typename T>
-inline int32_t detail::DeviceEpIncompatibilityDetailsImpl<T>::GetErrorCode() const {
-  int32_t error_code = 0;
-  ThrowOnError(GetApi().DeviceEpIncompatibilityDetails_GetErrorCode(this->p_, &error_code));
-  return error_code;
-}
-
 inline Status Env::CopyTensors(const std::vector<Value>& src_tensors,
                                const std::vector<Value>& dst_tensors,
                                OrtSyncStream* stream) const {
@@ -1103,11 +933,6 @@ inline Status Env::CopyTensors(const std::vector<Value>& src_tensors,
   const OrtValue* const* src_tensors_ptr = reinterpret_cast<const OrtValue* const*>(src_tensors.data());
   OrtValue* const* dst_tensors_ptr = reinterpret_cast<OrtValue* const*>(dst_tensors.data());
   OrtStatus* status = GetApi().CopyTensors(p_, src_tensors_ptr, dst_tensors_ptr, stream, src_tensors.size());
-  return Status(status);
-}
-
-inline Status Env::CopyTensor(const OrtValue* src_tensor, OrtValue* dst_tensor, OrtSyncStream* stream) const {
-  OrtStatus* status = GetApi().CopyTensors(p_, &src_tensor, &dst_tensor, stream, 1);
   return Status(status);
 }
 
@@ -1252,16 +1077,6 @@ inline RunOptions& RunOptions::SetSyncStream(OrtSyncStream* stream) {
   return *this;
 }
 
-inline RunOptions& RunOptions::EnableProfiling(const ORTCHAR_T* profile_file_prefix) {
-  ThrowOnError(GetApi().RunOptionsEnableProfiling(p_, profile_file_prefix));
-  return *this;
-}
-
-inline RunOptions& RunOptions::DisableProfiling() {
-  ThrowOnError(GetApi().RunOptionsDisableProfiling(p_));
-  return *this;
-}
-
 inline ModelCompilationOptions::ModelCompilationOptions(const Env& env, const SessionOptions& session_options) {
   ThrowOnError(GetCompileApi().CreateModelCompilationOptionsFromSessionOptions(env, session_options, &this->p_));
 }
@@ -1311,21 +1126,6 @@ inline ModelCompilationOptions& ModelCompilationOptions::SetOutputModelExternalI
   return *this;
 }
 
-inline ModelCompilationOptions& ModelCompilationOptions::SetOutputModelExternalInitializersBuffer(
-    const ORTCHAR_T* logical_file_name, size_t initializer_size_threshold, OrtAllocator* allocator,
-    void** output_buffer_ptr, size_t* output_buffer_size_ptr) {
-  Ort::ThrowOnError(GetCompileApi().ModelCompilationOptions_SetOutputModelExternalInitializersBuffer(
-      this->p_, logical_file_name, initializer_size_threshold, allocator, output_buffer_ptr, output_buffer_size_ptr));
-  return *this;
-}
-
-inline ModelCompilationOptions& ModelCompilationOptions::SetOutputModelExternalInitializersAlignment(
-    size_t alignment, size_t minimum_size) {
-  Ort::ThrowOnError(GetCompileApi().ModelCompilationOptions_SetOutputModelExternalInitializersAlignment(
-      this->p_, alignment, minimum_size));
-  return *this;
-}
-
 inline ModelCompilationOptions&
 ModelCompilationOptions::SetOutputModelGetInitializerLocationFunc(
     OrtGetInitializerLocationFunc get_initializer_location_func, void* state) {
@@ -1350,13 +1150,6 @@ inline ModelCompilationOptions& ModelCompilationOptions::SetOutputModelWriteFunc
   return *this;
 }
 
-inline ModelCompilationOptions& ModelCompilationOptions::SetEpContextDataWriteFunc(
-    OrtWriteNamedBufferFunc write_func, void* state) {
-  Ort::ThrowOnError(
-      GetCompileApi().ModelCompilationOptions_SetEpContextDataWriteFunc(this->p_, write_func, state));
-  return *this;
-}
-
 inline ModelCompilationOptions& ModelCompilationOptions::SetEpContextEmbedMode(
     bool embed_ep_context_in_model) {
   Ort::ThrowOnError(GetCompileApi().ModelCompilationOptions_SetEpContextEmbedMode(
@@ -1375,140 +1168,6 @@ inline ModelCompilationOptions& ModelCompilationOptions::SetGraphOptimizationLev
   Ort::ThrowOnError(GetCompileApi().ModelCompilationOptions_SetGraphOptimizationLevel(this->p_,
                                                                                       graph_optimization_level));
   return *this;
-}
-
-inline ModelCompilationOptions& ModelCompilationOptions::SetInputModel(const OrtModel* model) {
-  Ort::ThrowOnError(GetCompileApi().ModelCompilationOptions_SetInputModel(this->p_, model));
-  return *this;
-}
-
-inline ModelCompilationOptions& ModelCompilationOptions::SetWeightlessEnabled(bool use_weightless) {
-  Ort::ThrowOnError(GetCompileApi().ModelCompilationOptions_SetWeightlessEnabled(this->p_, use_weightless));
-  return *this;
-}
-
-inline ModelPackageOptions::ModelPackageOptions(const Env& env, const SessionOptions& session_options) {
-  ThrowOnError(GetModelPackageApi().CreateModelPackageOptionsFromSessionOptions(env, session_options, &this->p_));
-}
-
-inline ModelPackageOptions::ModelPackageOptions(const Env& env, ConstSessionOptions session_options) {
-  ThrowOnError(GetModelPackageApi().CreateModelPackageOptionsFromSessionOptions(env, session_options, &this->p_));
-}
-
-inline ModelPackageContext::ModelPackageContext(const ORTCHAR_T* package_root) {
-  ThrowOnError(GetModelPackageApi().CreateModelPackageContext(package_root, &this->p_));
-}
-
-inline int64_t ModelPackageContext::GetSchemaVersion() const {
-  int64_t version = 0;
-  ThrowOnError(GetModelPackageApi().ModelPackage_GetSchemaVersion(this->p_, &version));
-  return version;
-}
-
-inline size_t ModelPackageContext::GetComponentCount() const {
-  size_t count = 0;
-  ThrowOnError(GetModelPackageApi().ModelPackage_GetComponentCount(this->p_, &count));
-  return count;
-}
-
-inline std::vector<std::string> ModelPackageContext::GetComponentNames() const {
-  const char* const* names = nullptr;
-  size_t count = 0;
-  ThrowOnError(GetModelPackageApi().ModelPackage_GetComponentNames(this->p_, &names, &count));
-  std::vector<std::string> result;
-  result.reserve(count);
-  for (size_t i = 0; i < count; ++i) {
-    result.emplace_back(names[i]);
-  }
-  return result;
-}
-
-inline size_t ModelPackageContext::GetVariantCount(const char* component_name) const {
-  size_t count = 0;
-  ThrowOnError(GetModelPackageApi().ModelPackage_GetVariantCount(this->p_, component_name, &count));
-  return count;
-}
-
-inline std::vector<std::string> ModelPackageContext::GetVariantNames(const char* component_name) const {
-  const char* const* names = nullptr;
-  size_t count = 0;
-  ThrowOnError(GetModelPackageApi().ModelPackage_GetVariantNames(this->p_, component_name, &names, &count));
-  std::vector<std::string> result;
-  result.reserve(count);
-  for (size_t i = 0; i < count; ++i) {
-    result.emplace_back(names[i]);
-  }
-  return result;
-}
-
-inline const char* ModelPackageContext::GetVariantEpName(const char* component_name,
-                                                         const char* variant_name) const {
-  const char* ep = nullptr;
-  ThrowOnError(GetModelPackageApi().ModelPackage_GetVariantEpName(
-      this->p_, component_name, variant_name, &ep));
-  return ep;
-}
-
-inline std::string ModelPackageContext::ResolveStringRef(const char* base_dir, const char* input,
-                                                         bool must_exist) const {
-  const char* path = nullptr;
-  ThrowOnError(GetModelPackageApi().ModelPackage_ResolveStringRef(
-      this->p_, base_dir, input, must_exist ? 1 : 0, &path));
-  return std::string{path};
-}
-
-inline ModelPackageComponentContext ModelPackageContext::SelectComponent(
-    const char* component_name, const ModelPackageOptions& options) const {
-  OrtModelPackageComponentContext* out = nullptr;
-  ThrowOnError(GetModelPackageApi().SelectComponent(this->p_, component_name, options, &out));
-  return ModelPackageComponentContext{out};
-}
-
-inline std::string ModelPackageComponentContext::GetSelectedVariantName() const {
-  const char* name = nullptr;
-  ThrowOnError(GetModelPackageApi().ModelPackageComponent_GetSelectedVariantName(this->p_, &name));
-  return std::string{name};
-}
-
-inline std::basic_string<ORTCHAR_T> ModelPackageComponentContext::GetSelectedVariantFolderPath() const {
-  const ORTCHAR_T* path = nullptr;
-  ThrowOnError(GetModelPackageApi().ModelPackageComponent_GetSelectedVariantFolderPath(this->p_, &path));
-  return std::basic_string<ORTCHAR_T>{path};
-}
-
-inline Session ModelPackageComponentContext::CreateSession(const Env& env) {
-  OrtSession* out = nullptr;
-  ThrowOnError(GetModelPackageApi().CreateSession(env, this->p_, nullptr, &out));
-  return Session{out};
-}
-
-inline Session ModelPackageComponentContext::CreateSession(const Env& env,
-                                                           const SessionOptions& session_options) {
-  OrtSession* out = nullptr;
-  ThrowOnError(GetModelPackageApi().CreateSession(env, this->p_, session_options, &out));
-  return Session{out};
-}
-
-inline Session ModelPackageComponentContext::CreateSession(const Env& env,
-                                                           ConstSessionOptions session_options) {
-  OrtSession* out = nullptr;
-  ThrowOnError(GetModelPackageApi().CreateSession(env, this->p_, session_options, &out));
-  return Session{out};
-}
-
-inline EpContextConfig::EpContextConfig(const SessionOptions& session_options)
-    : EpContextConfig{session_options.GetConst()} {}
-
-inline EpContextConfig::EpContextConfig(ConstSessionOptions session_options) {
-  ThrowOnError(GetEpApi().SessionOptionsGetEpContextConfig(session_options, &this->p_));
-}
-
-inline void EpContextConfig::GetReadFunc(OrtReadNamedBufferFunc& read_func, void*& state) const {
-  ThrowOnError(GetEpApi().EpContextConfigGetEpContextDataReadFunc(this->p_, &read_func, &state));
-}
-
-inline void EpContextConfig::GetWriteFunc(OrtWriteNamedBufferFunc& write_func, void*& state) const {
-  ThrowOnError(GetEpApi().EpContextConfigGetEpContextDataWriteFunc(this->p_, &write_func, &state));
 }
 
 namespace detail {
@@ -1549,20 +1208,6 @@ inline std::string ConstSessionOptionsImpl<T>::GetConfigEntryOrDefault(const cha
   }
 
   return this->GetConfigEntry(config_key);
-}
-
-template <typename T>
-inline bool ConstSessionOptionsImpl<T>::GetMemPatternEnabled() const {
-  int out = 0;
-  ThrowOnError(GetApi().GetMemPatternEnabled(this->p_, &out));
-  return out != 0;
-}
-
-template <typename T>
-inline ExecutionMode ConstSessionOptionsImpl<T>::GetExecutionMode() const {
-  ExecutionMode out{};
-  ThrowOnError(GetApi().GetSessionExecutionMode(this->p_, &out));
-  return out;
 }
 
 template <typename T>
@@ -1670,19 +1315,6 @@ inline SessionOptionsImpl<T>& SessionOptionsImpl<T>::Add(OrtCustomOpDomain* cust
 template <typename T>
 inline SessionOptionsImpl<T>& SessionOptionsImpl<T>::AddConfigEntry(const char* config_key, const char* config_value) {
   ThrowOnError(GetApi().AddSessionConfigEntry(this->p_, config_key, config_value));
-  return *this;
-}
-
-template <typename T>
-inline SessionOptionsImpl<T>& SessionOptionsImpl<T>::SetEpContextDataReadFunc(
-    OrtReadNamedBufferFunc read_func, void* state) {
-  ThrowOnError(GetApi().SessionOptionsSetEpContextDataReadFunc(this->p_, read_func, state));
-  return *this;
-}
-
-template <typename T>
-inline SessionOptionsImpl<T>& SessionOptionsImpl<T>::ClearEpContextDataReadFunc() {
-  ThrowOnError(GetApi().SessionOptionsSetEpContextDataReadFunc(this->p_, nullptr, nullptr));
   return *this;
 }
 
@@ -2037,7 +1669,6 @@ inline std::vector<std::string> ConstSessionImpl<T>::GetOverridableInitializerNa
     char* name;
     ThrowOnError(GetApi().SessionGetOverridableInitializerName(this->p_, i, allocator, &name));
     initializer_names.emplace_back(name);
-    allocator.Free(name);
   }
 
   return initializer_names;
@@ -2271,11 +1902,6 @@ inline void SessionImpl<T>::FinalizeModelEditorSession(const Model& model, const
   ThrowOnError(GetModelEditorApi().FinalizeModelEditorSession(this->p_, options, prepacked_weights_container));
 }
 #endif  // #if !defined(ORT_MINIMAL_BUILD)
-
-template <typename T>
-inline void SessionImpl<T>::ReleaseCapturedGraph(int graph_annotation_id) {
-  ThrowOnError(GetApi().SessionReleaseCapturedGraph(this->p_, graph_annotation_id));
-}
 
 }  // namespace detail
 
@@ -3035,21 +2661,9 @@ inline UnownedValue KernelContext::GetOutput(size_t index, const std::vector<int
   return UnownedValue(out);
 }
 
-inline UnownedValue KernelContext::GetPreallocatedOutput(size_t index) const {
-  OrtValue* out = nullptr;
-  Ort::ThrowOnError(GetApi().KernelContext_GetPreallocatedOutput(ctx_, index, &out));
-  return UnownedValue(out);
-}
-
 inline void* KernelContext::GetGPUComputeStream() const {
   void* out = nullptr;
   Ort::ThrowOnError(GetApi().KernelContext_GetGPUComputeStream(ctx_, &out));
-  return out;
-}
-
-inline OrtSyncStream* KernelContext::GetSyncStream() const {
-  OrtSyncStream* out = nullptr;
-  Ort::ThrowOnError(GetApi().KernelContext_GetSyncStream(ctx_, &out));
   return out;
 }
 
@@ -3433,39 +3047,6 @@ inline void attr_utils::GetAttrs(const OrtKernelInfo* p, const char* name, std::
   out.resize(size);
   Ort::ThrowOnError(GetApi().KernelInfoGetAttributeArray_int64(p, name, out.data(), &size));
   out.swap(result);
-}
-
-inline void attr_utils::GetAttrs(const OrtKernelInfo* p, const char* name, std::vector<std::string>& result) {
-  AllocatorWithDefaultOptions allocator;
-  char** out = nullptr;
-  size_t size = 0;
-
-  Ort::ThrowOnError(GetApi().KernelInfoGetAttributeArray_string(p, name, allocator, nullptr, &size));
-  if (size == 0) {
-    result.clear();
-    return;
-  }
-
-  Ort::ThrowOnError(GetApi().KernelInfoGetAttributeArray_string(p, name, allocator, &out, &size));
-
-  auto deleter = detail::AllocatedFree(allocator);
-  std::unique_ptr<void, decltype(deleter)> array_guard(out, deleter);
-  auto strings_deleter = [&deleter, size](char** values) {
-    for (size_t i = 0; i < size; ++i) {
-      if (values[i] != nullptr) {
-        deleter(values[i]);
-      }
-    }
-  };
-  std::unique_ptr<char*, decltype(strings_deleter)> strings_guard(out, strings_deleter);
-
-  std::vector<std::string> strings;
-  strings.reserve(size);
-  for (size_t i = 0; i < size; ++i) {
-    strings.emplace_back(out[i]);
-  }
-
-  strings.swap(result);
 }
 }  // namespace detail
 
@@ -4123,18 +3704,14 @@ inline void GraphImpl<T>::AddInitializer(const std::string& name, Value& initial
 
 template <typename T>
 inline void GraphImpl<T>::AddNode(Node& node) {
-  // Graph takes ownership of `node` only on success. Pass the raw pointer via implicit conversion
-  // (which does not release the wrapper) so that on failure `node` still owns it; release after the
-  // C call returns OK.
-  ThrowOnError(GetModelEditorApi().AddNodeToGraph(this->p_, node));
-  node.release();
+  // Graph takes ownership of `node`
+  ThrowOnError(GetModelEditorApi().AddNodeToGraph(this->p_, node.release()));
 }
 
 template <typename T>
 inline void ModelImpl<T>::AddGraph(Graph& graph) {
-  // Model takes ownership of `graph` only on success. See AddNode for the rationale.
-  ThrowOnError(GetModelEditorApi().AddGraphToModel(this->p_, graph));
-  graph.release();
+  // Model takes ownership of `graph`
+  ThrowOnError(GetModelEditorApi().AddGraphToModel(this->p_, graph.release()));
 }
 #endif  // !defined(ORT_MINIMAL_BUILD)
 
@@ -4316,114 +3893,4 @@ inline Ort::KeyValuePairs GetEnvConfigEntries() {
 
   return Ort::KeyValuePairs{entries};
 }
-
-namespace detail {
-template <typename T>
-inline int OpSchemaImpl<T>::GetSinceVersion() const {
-  int version = 0;
-  ThrowOnError(GetEpApi().OpSchema_GetSinceVersion(this->p_, &version));
-  return version;
-}
-
-template <typename T>
-inline size_t OpSchemaImpl<T>::GetNumInputs() const {
-  size_t num = 0;
-  ThrowOnError(GetEpApi().OpSchema_GetNumInputs(this->p_, &num));
-  return num;
-}
-
-template <typename T>
-inline std::string OpSchemaImpl<T>::GetInputName(size_t index) const {
-  const char* name = nullptr;
-  ThrowOnError(GetEpApi().OpSchema_GetInputName(this->p_, index, &name));
-  return std::string(name);
-}
-
-template <typename T>
-inline Ort::ConstOpSchemaTypeConstraint OpSchemaImpl<T>::GetInputTypeConstraint(size_t index) const {
-  const OrtOpSchemaTypeConstraint* tc = nullptr;
-  ThrowOnError(GetEpApi().OpSchema_GetInputTypeConstraint(this->p_, index, &tc));
-  return Ort::ConstOpSchemaTypeConstraint{tc};
-}
-
-template <typename T>
-inline size_t OpSchemaImpl<T>::GetNumOutputs() const {
-  size_t num = 0;
-  ThrowOnError(GetEpApi().OpSchema_GetNumOutputs(this->p_, &num));
-  return num;
-}
-
-template <typename T>
-inline std::string OpSchemaImpl<T>::GetOutputName(size_t index) const {
-  const char* name = nullptr;
-  ThrowOnError(GetEpApi().OpSchema_GetOutputName(this->p_, index, &name));
-  return std::string(name);
-}
-
-template <typename T>
-inline Ort::ConstOpSchemaTypeConstraint OpSchemaImpl<T>::GetOutputTypeConstraint(size_t index) const {
-  const OrtOpSchemaTypeConstraint* tc = nullptr;
-  ThrowOnError(GetEpApi().OpSchema_GetOutputTypeConstraint(this->p_, index, &tc));
-  return Ort::ConstOpSchemaTypeConstraint{tc};
-}
-
-template <typename T>
-inline size_t OpSchemaImpl<T>::GetTypeConstraintCount() const {
-  size_t count = 0;
-  ThrowOnError(GetEpApi().OpSchema_GetTypeConstraintCount(this->p_, &count));
-  return count;
-}
-
-template <typename T>
-inline Ort::ConstOpSchemaTypeConstraint OpSchemaImpl<T>::GetTypeConstraint(size_t index) const {
-  const OrtOpSchemaTypeConstraint* tc = nullptr;
-  ThrowOnError(GetEpApi().OpSchema_GetTypeConstraint(this->p_, index, &tc));
-  return Ort::ConstOpSchemaTypeConstraint{tc};
-}
-
-template <typename T>
-inline std::string OpSchemaTypeConstraintImpl<T>::GetTypeParamName() const {
-  const char* name = nullptr;
-  ThrowOnError(GetEpApi().OpSchemaTypeConstraint_GetTypeParamName(this->p_, &name));
-  return std::string(name);
-}
-
-template <typename T>
-inline std::vector<std::string> OpSchemaTypeConstraintImpl<T>::GetAllowedTypes() const {
-  const char* const* types = nullptr;
-  size_t num_types = 0;
-  ThrowOnError(GetEpApi().OpSchemaTypeConstraint_GetAllowedTypes(this->p_, &types, &num_types));
-  std::vector<std::string> result;
-  result.reserve(num_types);
-  for (size_t i = 0; i < num_types; ++i) {
-    result.emplace_back(types[i]);
-  }
-  return result;
-}
-
-template <typename T>
-inline std::vector<size_t> OpSchemaTypeConstraintImpl<T>::GetInputIndices() const {
-  const size_t* indices = nullptr;
-  size_t count = 0;
-  ThrowOnError(GetEpApi().OpSchemaTypeConstraint_GetInputIndices(this->p_, &indices, &count));
-  if (count == 0) return {};
-  return std::vector<size_t>(indices, indices + count);
-}
-
-template <typename T>
-inline std::vector<size_t> OpSchemaTypeConstraintImpl<T>::GetOutputIndices() const {
-  const size_t* indices = nullptr;
-  size_t count = 0;
-  ThrowOnError(GetEpApi().OpSchemaTypeConstraint_GetOutputIndices(this->p_, &indices, &count));
-  if (count == 0) return {};
-  return std::vector<size_t>(indices, indices + count);
-}
-}  // namespace detail
-
-inline OpSchema GetOpSchema(const char* name, int max_inclusive_version, const char* domain) {
-  OrtOpSchema* schema = nullptr;
-  ThrowOnError(GetEpApi().GetOpSchema(name, max_inclusive_version, domain, &schema));
-  return OpSchema{schema};
-}
-
 }  // namespace Ort

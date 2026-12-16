@@ -2,6 +2,13 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <onnxruntime_c_api.h>
+
+#if JUCE_WINDOWS
+// Exportado por onnxruntime.lib del paquete DirectML. Se declara a mano para no
+// incluir dml_provider_factory.h, que arrastra d3d12.h y los macros min/max.
+extern "C" OrtStatus* __stdcall OrtSessionOptionsAppendExecutionProvider_DML (OrtSessionOptions*, int);
+#endif
+
 #include <kiss_fft.h>
 #include <kiss_fftr.h>
 
@@ -404,7 +411,29 @@ bool TwoStemEngine::init(juce::String* error)
     }
 #endif
 
-    // ORTCHAR_T es wchar_t en Windows y char en macOS/Linux: convertir según plataforma.
+#if JUCE_WINDOWS
+    // DirectML por el import lib del paquete (onnxruntime.lib exporta
+    // OrtSessionOptionsAppendExecutionProvider_DML). Si falla, a CPU y al log.
+    auto anotar = [] (const juce::String& s)
+    {
+        juce::Logger::writeToLog (s);
+        // El Logger de JUCE no llega a fichero en esta app; la linea se escribe
+        // tambien directamente para que quede constancia de que EP esta activo.
+        juce::File::getSpecialLocation (juce::File::currentExecutableFile)
+            .getParentDirectory().getChildFile ("stems-ort.log")
+            .appendText (s + "\n");
+    };
+
+    if (auto* st = OrtSessionOptionsAppendExecutionProvider_DML (impl->options, 0))
+    {
+        anotar (juce::String ("stems2: DirectML no disponible, se usa CPU: ") + api->GetErrorMessage (st));
+        api->ReleaseStatus (st);
+    }
+    else
+    {
+        anotar ("stems2: DirectML activado");
+    }
+#endif    // ORTCHAR_T es wchar_t en Windows y char en macOS/Linux: convertir según plataforma.
 #if JUCE_WINDOWS
     const juce::CharPointer_UTF16 modelPathUtf16 (model.getFullPathName().toUTF16());
     ORT_CHECK(api->CreateSession(impl->env, reinterpret_cast<const ORTCHAR_T*> (modelPathUtf16.getAddress()),
