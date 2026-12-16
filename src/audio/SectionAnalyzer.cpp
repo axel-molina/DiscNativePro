@@ -182,7 +182,8 @@ std::vector<TrackSection> SectionAnalyzer::analyze(juce::AudioFormatReader* read
     }
     std::sort (cands.begin(), cands.end(), [](const Cand& a, const Cand& b)
     {
-        if (a.score != b.score) return a.score > b.score;
+        if (a.score > b.score) return true;
+        if (a.score < b.score) return false;
         return a.bar < b.bar;
     });
 

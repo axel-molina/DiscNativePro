@@ -639,7 +639,7 @@ void AudioEngine::setTempoBlend(bool active)
     else
     {
         // Apagar TEMPO BLEND suelta tambien el enganche del boton SYNC.
-        syncLockActive.store(false);
+        releaseSyncLock();
     }
 }
 
@@ -717,7 +717,7 @@ bool AudioEngine::syncDeckTo(int deckIndex)
     // Toggle: pulsar SYNC otra vez sobre la misma bandeja suelta el enganche.
     if (syncLockActive.load() && syncLockMaster.load() == otherIndex)
     {
-        syncLockActive.store(false);
+        releaseSyncLock();
         return false;
     }
 
@@ -756,7 +756,21 @@ bool AudioEngine::syncDeckTo(int deckIndex)
 
 void AudioEngine::releaseSyncLock()
 {
+    // Limpieza completa (la usan el toggle, TEMPO BLEND, la carga de pista, el
+    // seek manual y la intervencion de pitch): no debe quedar una alineacion armada.
     syncLockActive.store (false);
+    phaseAlignState = PhaseAlignState::Idle;
+    phaseAlignArmedFlag = false;
+    phaseAlignSeekCount = 0;
+    phaseUserOverride.store (true);
+    if (phaseNudgeActiveFlag || std::abs (deck1.getPitchBend()) > 1e-6f
+        || std::abs (deck2.getPitchBend()) > 1e-6f)
+    {
+        deck1.setPitchBend (0.0f);
+        deck2.setPitchBend (0.0f);
+        phaseAppliedNudgeVal = 0.0f;
+        phaseNudgeActiveFlag = false;
+    }
 }
 
 void AudioEngine::setCrossfader(float val)
@@ -823,8 +837,14 @@ void AudioEngine::applyTempoBlend(float val)
     double pitchPercent1 = ((targetBpm / b1) - 1.0) * 100.0;
     double pitchPercent2 = ((targetBpm / b2) - 1.0) * 100.0;
 
-    deck1.setPitchPercent((float)pitchPercent1);
-    deck2.setPitchPercent((float)pitchPercent2);
+    // SYNC tiene prioridad: mientras hay lock, TEMPO BLEND no escribe el pitch
+    // del esclavo (si no, el detector de intervencion suelta el SYNC al mover el fader).
+    const bool lockActive = syncLockActive.load();
+    const int lockMaster = syncLockMaster.load();
+    if (!(lockActive && lockMaster == 1))
+        deck1.setPitchPercent((float)pitchPercent1);
+    if (!(lockActive && lockMaster == 0))
+        deck2.setPitchPercent((float)pitchPercent2);
 }
 
 // Helpers puros y testeables (P3-bis)
@@ -910,46 +930,39 @@ void AudioEngine::processPhaseAlign()
             phaseAppliedNudgeVal = 0.0f;
             phaseNudgeActiveFlag = false;
         }
-        phaseAlignState = PhaseAlignState::Idle;
-        phaseAlignArmedFlag = false;
-        phaseAlignSeekCount = 0;
-        phaseUserOverride.store(true);
-        syncLockActive.store(false);
+        releaseSyncLock();
         return;
     }
 
-    if (!masterDeck.isPlaying() || !slaveDeck.isPlaying()) return;
-    if (masterDeck.isScratching() || slaveDeck.isScratching()) return;
-
-    // SYNC continuo: solo con las dos bandejas sonando. Si el master cambia de
-    // tempo (slider de pitch), el esclavo lo sigue como en VDJ. Si el usuario
-    // mueve a mano el pitch del ESCLAVO, se suelta el enganche.
+    // Intervencion de pitch del esclavo: se comprueba ANTES del guard de
+    // isPlaying (no toca audio) para detectarlo tambien con las bandejas paradas.
     if (syncLockActive.load())
     {
         const float applied = syncAppliedPitchPercent.load();
         const float actual = slaveDeck.getPitchPercent();
         if (std::abs (actual - applied) > 0.005f)
         {
-            syncLockActive.store (false);
-            phaseAlignState = PhaseAlignState::Idle;
-            phaseAlignArmedFlag = false;
-            phaseAlignSeekCount = 0;
-            phaseUserOverride.store (true);
+            releaseSyncLock();
             return;
-        }
-        if (masterDeck.getBpm() > 0.0 && slaveDeck.getOriginalBpm() > 0.0)
-        {
-            const double slaveOrig = slaveDeck.getOriginalBpm();
-            const double target = normalizeBpmTo (masterDeck.getBpm(), slaveOrig);
-            const double pct = (target / slaveOrig - 1.0) * 100.0;
-            if (std::abs (pct - (double) slaveDeck.getPitchPercent()) > 0.0005)
-            {
-                slaveDeck.setPitchPercent ((float) pct);
-                syncAppliedPitchPercent.store (slaveDeck.getPitchPercent());
-            }
         }
     }
 
+    if (!masterDeck.isPlaying() || !slaveDeck.isPlaying()) return;
+    if (masterDeck.isScratching() || slaveDeck.isScratching()) return;
+
+    // SYNC continuo: solo con las dos bandejas sonando. Si el master cambia de
+    // tempo (slider de pitch), el esclavo lo sigue como en VDJ.
+    if (syncLockActive.load() && masterDeck.getBpm() > 0.0 && slaveDeck.getOriginalBpm() > 0.0)
+    {
+        const double slaveOrig = slaveDeck.getOriginalBpm();
+        const double target = normalizeBpmTo (masterDeck.getBpm(), slaveOrig);
+        const double pct = (target / slaveOrig - 1.0) * 100.0;
+        if (std::abs (pct - (double) slaveDeck.getPitchPercent()) > 0.0005)
+        {
+            slaveDeck.setPitchPercent ((float) pct);
+            syncAppliedPitchPercent.store (slaveDeck.getPitchPercent());
+        }
+    }
     // Abortar por intervencion del usuario: comparar getPitchBend() con el ultimo nudge escrito por el controlador
     if (phaseNudgeActiveFlag)
     {
