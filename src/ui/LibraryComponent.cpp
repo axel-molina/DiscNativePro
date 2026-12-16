@@ -23,6 +23,37 @@
 
 namespace
 {
+    // Texto del badge de stems, compartido por la tabla y la cola de Automix.
+    // Estado: cache en memoria (getStemsStatus) + snapshot atomico del servicio.
+    struct StemsBadge
+    {
+        bool visible { false };
+        bool ready { false };
+        juce::String text;
+    };
+
+    StemsBadge stemsBadgeFor (const TrackItem& track)
+    {
+        StemsBadge b;
+        const auto& svc = StemSeparationService::getInstance();
+        const auto path = track.file.getFullPathName();
+        const auto cachedStatus = LibraryCacheManager::getInstance().getStemsStatus (track.file);
+
+        b.ready = cachedStatus == "ready";
+        const bool working = cachedStatus == "processing" || svc.isProcessingPath (path);
+        if (! b.ready && ! working)
+            return b;
+
+        b.visible = true;
+        b.text = b.ready ? "STEMS" : "SEP";
+        if (working && ! b.ready)
+        {
+            const float pr = svc.getProgressForPath (path);
+            if (pr >= 0.0f)
+                b.text = "SEP " + juce::String ((int) juce::jlimit (0.0f, 100.0f, pr * 100.0f)) + "%";
+        }
+        return b;
+    }
     constexpr const char* folderTreeWidthProperty = "library.folderTreeWidth";
 
     // P83: ancho del árbol de carpetas persistido en settings.json (merge sobre
@@ -411,16 +442,21 @@ public:
             numArea.removeFromRight(20);
 
             // P22: badge de stems (verde = ready, ámbar = processing; oculto si no hay)
-            const auto stemsStatus = LibraryCacheManager::getInstance().getStemsStatus(track.file);
-            if (stemsStatus == "ready" || stemsStatus == "processing")
+            // Estado en vivo del servicio + cache: la cache no se guarda a tiempo
+            // y el badge no aparecia mientras separaba.
+            const auto badge = stemsBadgeFor (track);
+            if (badge.visible)
             {
-                auto stemsArea = numArea.removeFromRight(30).reduced(1, 6);
-                const bool ready = stemsStatus == "ready";
+                auto stemsArea = numArea.removeFromRight(34).reduced(1, 6);
+                const bool ready = badge.ready;
                 g.setColour((ready ? juce::Colour::fromRGB(34, 197, 94) : juce::Colour::fromRGB(245, 158, 11)).withAlpha(0.14f));
                 g.fillRoundedRectangle(stemsArea.toFloat(), 3.0f);
                 g.setColour(ready ? juce::Colour::fromRGB(74, 222, 128) : juce::Colour::fromRGB(251, 191, 36));
                 g.setFont(juce::FontOptions(7.5f, juce::Font::bold));
-                g.drawText(ready ? "STEMS" : "SEP", stemsArea, juce::Justification::centred, false);
+                juce::String badgeText = badge.text;
+                if (! ready && badgeText.startsWith ("SEP "))
+                    badgeText = badgeText.replace (" ", "");
+                g.drawText (badgeText, stemsArea, juce::Justification::centred, false);
             }
 
             // BPM badge or status tag
@@ -2388,16 +2424,18 @@ void LibraryComponent::paintCell(juce::Graphics& g, int rowNumber, int columnId,
         case 3: // Título (+ badge SEP/STEMS reservado a la derecha)
         {
             auto titleArea = cellBounds;
-            const auto stemsStatus = LibraryCacheManager::getInstance().getStemsStatus(track.file);
-            if (stemsStatus == "ready" || stemsStatus == "processing")
+            // Estado en vivo del servicio + cache: la cache no se guarda a tiempo
+            // y el badge no aparecia mientras separaba.
+            const auto badge = stemsBadgeFor (track);
+            if (badge.visible)
             {
-                const bool ready = stemsStatus == "ready";
+                const bool ready = badge.ready;
                 auto pill = titleArea.removeFromRight(46).reduced(3, 8).toFloat();
                 g.setColour((ready ? juce::Colour::fromRGB(34, 197, 94) : juce::Colour::fromRGB(245, 158, 11)).withAlpha(0.14f));
                 g.fillRoundedRectangle(pill, 3.0f);
                 g.setColour(ready ? juce::Colour::fromRGB(74, 222, 128) : juce::Colour::fromRGB(251, 191, 36));
                 g.setFont(juce::FontOptions(7.5f, juce::Font::bold));
-                g.drawText(ready ? "STEMS" : "SEP", pill, juce::Justification::centred, false);
+                g.drawText(badge.text, pill, juce::Justification::centred, false);
             }
             g.setColour(juce::Colours::white);
             g.setFont(juce::FontOptions(12.0f, juce::Font::bold));

@@ -1757,16 +1757,31 @@ void DeckComponent::refreshStemButtons()
             continue;
         stemButtonShown[static_cast<size_t>(i)] = state;
         auto& b = stemButtons[static_cast<size_t>(i)];
+
+        // Color por stem: verde VOC, ambar DRM/INST, azul BAS, violeta OTH.
+        // Encendido = bloque solido; apagado = mismo tono muy atenuado.
+        static const juce::Colour stemCols[4] = {
+            juce::Colour::fromRGB(34, 197, 94),
+            juce::Colour::fromRGB(245, 158, 11),
+            juce::Colour::fromRGB(59, 130, 246),
+            juce::Colour::fromRGB(168, 85, 247)
+        };
+        const auto stemCol = stemCols[(size_t) juce::jlimit(0, 3, i)];
+
+        // Azul y violeta llevan mas alpha en apagado: con 0,62 su contraste
+        // quedaba por debajo del 3:1 (2,55 y 2,42).
+        const float labelAlpha = (i == 2 || i == 3) ? 0.85f : 0.62f;
+
         if (lit)
-            b.setCustomColours(juce::Colour::fromRGB(30, 34, 44),
-                               juce::Colour::fromRGB(220, 224, 232),
-                               juce::Colour::fromRGB(220, 224, 232),
-                               queued ? juce::Colour::fromRGB(37, 99, 235) : juce::Colour::fromRGB(48, 54, 70));
+            b.setCustomColours(stemCol,
+                               juce::Colours::black,
+                               juce::Colours::black,
+                               queued ? juce::Colour::fromRGB(37, 99, 235) : stemCol.brighter(0.35f));
         else
-            b.setCustomColours(juce::Colour::fromRGB(18, 20, 26),
-                               juce::Colour::fromRGB(100, 106, 120),
-                               juce::Colour::fromRGB(100, 106, 120),
-                               queued ? juce::Colour::fromRGB(37, 99, 235) : juce::Colour::fromRGB(30, 34, 42));
+            b.setCustomColours(juce::Colour::fromRGB(18, 20, 26).interpolatedWith(stemCol, 0.10f),
+                               stemCol.withAlpha(labelAlpha),
+                               stemCol.withAlpha(labelAlpha),
+                               queued ? juce::Colour::fromRGB(37, 99, 235) : stemCol.withAlpha(0.22f));
     }
 }
 
