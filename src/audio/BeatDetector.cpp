@@ -298,7 +298,7 @@ BeatAnalysisResult BeatDetector::analyze(juce::AudioFormatReader* reader, const 
     const auto ac = autocorrelation (a.onset, maxLag);
 
     double bestBpm = 0.0, bestScore = -1.0;
-    for (double bpm = 75.0; bpm <= 180.0; bpm += 0.25)
+    for (double bpm = 60.0; bpm <= 200.0; bpm += 0.25)
     {
         const double s = tempoScore (ac, a.fps, bpm);
         if (s > bestScore) { bestScore = s; bestBpm = bpm; }
@@ -309,7 +309,7 @@ BeatAnalysisResult BeatDetector::analyze(juce::AudioFormatReader* reader, const 
     // refinado fino
     double refinedBpm = bestBpm;
     double fineBest = -1.0;
-    for (double bpm = juce::jmax (75.0, bestBpm - 0.6); bpm <= juce::jmin (180.0, bestBpm + 0.6); bpm += 0.01)
+    for (double bpm = juce::jmax (60.0, bestBpm - 0.6); bpm <= juce::jmin (200.0, bestBpm + 0.6); bpm += 0.01)
     {
         const double s = tempoScore (ac, a.fps, bpm);
         if (s > fineBest) { fineBest = s; refinedBpm = bpm; }
@@ -349,8 +349,8 @@ BeatAnalysisResult BeatDetector::analyze(juce::AudioFormatReader* reader, const 
         return bestS;
     };
     {
-        const double lo = juce::jmax (75.0, refinedBpm - 1.5);
-        const double hi = juce::jmin (180.0, refinedBpm + 1.5);
+        const double lo = juce::jmax (60.0, refinedBpm - 1.5);
+        const double hi = juce::jmin (200.0, refinedBpm + 1.5);
         double bestB = refinedBpm, bestS = -1.0;
         for (double b = lo; b <= hi; b += 0.02)
         {
