@@ -2265,8 +2265,8 @@ void DeckPlayer::recomputeAutoCues()
             else if (s.type == SectionType::Verse && verse == nullptr)    verse = &s;
         }
 
-        // 0. Intro: inicio de la primera seccion.
-        cues[0] = snapBar (sections.front().startSec);
+        // 0. Intro: inicio de la seccion Intro (o de la primera seccion).
+        cues[0] = snapBar (intro != nullptr ? intro->startSec : sections.front().startSec);
 
         // 1. Primer vocal (lead-in): primeras dos muestras seguidas con voz, o
         //    si no hay envolvente vocal, el primer verso / estribillo.
@@ -2301,7 +2301,6 @@ void DeckPlayer::recomputeAutoCues()
         // 5. Outro: primera seccion de Outro, o el inicio de la ultima seccion.
         if (outro != nullptr) cues[5] = snapBar (outro->startSec);
         else cues[5] = snapBar (sections.back().startSec);
-        (void) intro;
 
         // 6. Mix Out: 16 compases antes del final.
         cues[6] = snapBar (duration - 16.0 * barSec);
@@ -2310,10 +2309,25 @@ void DeckPlayer::recomputeAutoCues()
         cues[7] = snapBar (duration - 8.0 * barSec);
     }
 
+    // Dedupe: no repetir el mismo punto en dos pads (p. ej. sin Buildup,
+    // drop y chorus caen al mismo sitio). El punto 0 queda como pad vacio.
+    std::array<double, numHotCues> finalCues {};
     bool any = false;
     for (size_t i = 0; i < autoCues.size(); ++i)
     {
-        const double c = (cues[i] > 0.0 && cues[i] < duration) ? cues[i] : 0.0;
+        double c = (cues[i] > 0.0 && cues[i] < duration) ? cues[i] : 0.0;
+        if (c > 0.0)
+        {
+            for (size_t j = 0; j < i; ++j)
+            {
+                if (finalCues[j] > 0.0 && std::abs (finalCues[j] - c) < 0.05)
+                {
+                    c = 0.0;
+                    break;
+                }
+            }
+        }
+        finalCues[i] = c;
         autoCues[i].store(c);
         any = any || c > 0.0;
     }

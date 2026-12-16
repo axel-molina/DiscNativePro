@@ -21,6 +21,8 @@ namespace
         if (fis->read (hdr, 10) != 10) return 0.0;
         if (hdr[0] != 'I' || hdr[1] != 'D' || hdr[2] != '3') return 0.0;
         const int ver = hdr[3];
+        if (ver < 3) return 0.0; // ID3v2.2 usa frames de 6 bytes: no soportado
+        const bool v4 = ver >= 4;
         auto ss = [] (const unsigned char* p) -> unsigned
         { return ((unsigned)p[0] << 21) | ((unsigned)p[1] << 14) | ((unsigned)p[2] << 7) | p[3]; };
         int total = (int) ss ((const unsigned char*) hdr + 6);
@@ -28,16 +30,28 @@ namespace
         if (total <= 0) return 0.0;
         std::vector<char> buf ((size_t) total);
         const int got = fis->read (buf.data(), total);
+        if (got <= 0) return 0.0;
         int pos = 0;
+        // Extended header (flag 0x40): saltarlo.
+        if ((hdr[5] & 0x40) != 0)
+        {
+            if (got < 4) return 0.0;
+            const unsigned extSize = v4 ? ss ((const unsigned char*) buf.data())
+                                        : (((unsigned char) buf[0] << 24) | ((unsigned char) buf[1] << 16)
+                                           | ((unsigned char) buf[2] << 8) | (unsigned char) buf[3]);
+            pos = v4 ? (int) extSize : (int) extSize + 4; // v2.4 incluye el propio campo
+            if (pos < 0 || pos > got) return 0.0;
+        }
         while (pos + 10 <= got)
         {
             const char* id = buf.data() + pos;
             if (id[0] == 0) break;
             unsigned size = 0;
-            if (ver == 4) size = ss ((const unsigned char*) buf.data() + pos + 4);
+            if (v4) size = ss ((const unsigned char*) buf.data() + pos + 4);
             else size = ((unsigned char) buf[pos + 4] << 24) | ((unsigned char) buf[pos + 5] << 16)
                       | ((unsigned char) buf[pos + 6] << 8) | (unsigned char) buf[pos + 7];
-            if (size == 0 || (int) size > got - pos - 10) break;
+            const unsigned avail = (unsigned) (got - pos - 10);
+            if (size == 0 || size > avail) break;
             if (std::memcmp (id, "TBPM", 4) == 0)
             {
                 const char* d = buf.data() + pos + 10;

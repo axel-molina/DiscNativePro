@@ -70,7 +70,10 @@ std::vector<TrackSection> SectionAnalyzer::analyze(juce::AudioFormatReader* read
     std::vector<kiss_fft_scalar> buf ((size_t) n);
     juce::AudioBuffer<float> audio (channels, n);
 
-    const double edgesHz[kBands + 1] = { 0.0, 120.0, 400.0, 1500.0, 4000.0, 8000.0, sr * 0.5 };
+    const double nyq = sr * 0.5;
+    double edgesHz[kBands + 1] = { 0.0, 120.0, 400.0, 1500.0, 4000.0, 8000.0, nyq };
+    for (int k = 1; k < kBands; ++k) edgesHz[k] = juce::jmin (edgesHz[k], nyq);
+    for (int k = 1; k <= kBands; ++k) edgesHz[k] = juce::jmax (edgesHz[k], edgesHz[k - 1]);
     std::vector<BeatFeatures> feats ((size_t) beatCount);
 
     for (int beat = 0; beat < beatCount; ++beat)

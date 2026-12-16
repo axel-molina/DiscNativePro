@@ -182,10 +182,10 @@ public:
     bool hasHotCue(int index) const;
     double getHotCue(int index) const;
 
-    // F6: Magic Cues. Preset automático sobre la estructura (F0/F3): Intro,
-    // 4 compases antes de la primera voz, Drop, Outro y Outro-8 compases.
-    // Mientras está activo, has/jump/getHotCue usan el preset; guardar o borrar
-    // un cue manual lo desactiva (el usuario toma el control).
+    // F6: Magic Cues. Preset automatico sobre la estructura (F0/F3): Intro,
+    // primera voz, Build->Drop->Chorus, Bridge, Outro, 16 y 8 compases antes
+    // del final, cuantizado al compas. Mientras esta activo, has/jump/getHotCue
+    // usan el preset; guardar o borrar un cue manual lo desactiva (el usuario toma el control).
     static constexpr int autoCuesVersion = 2;
     bool isMagicCuesEnabled() const { return magicOn.load(); }
     bool hasMagicCues() const { return autoCuesReady.load(); }
