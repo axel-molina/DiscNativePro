@@ -585,6 +585,9 @@ void LibraryCacheManager::loadCache()
                 meta.bpm = static_cast<double>(itemObj->getProperty("bpm"));
                 meta.key = itemObj->getProperty("key").toString();
                 meta.rating = juce::jlimit(0, 5, static_cast<int>(itemObj->getProperty("rating")));
+                meta.year = static_cast<int>(itemObj->getProperty("year"));
+                meta.genre = itemObj->getProperty("genre").toString();
+                meta.bitrateKbps = static_cast<int>(itemObj->getProperty("bitrate"));
                 meta.lastModifiedTime = static_cast<juce::int64>(itemObj->getProperty("modTime"));
                 meta.fileSizeBytes = static_cast<juce::int64>(itemObj->getProperty("size"));
                 meta.gridBpm = static_cast<double>(itemObj->getProperty("gridBpm"));
@@ -790,6 +793,9 @@ void LibraryCacheManager::saveCache()
         itemObj->setProperty("bpm", meta.bpm);
         itemObj->setProperty("key", meta.key);
         itemObj->setProperty("rating", meta.rating);
+        itemObj->setProperty("year", meta.year);
+        itemObj->setProperty("genre", meta.genre);
+        itemObj->setProperty("bitrate", meta.bitrateKbps);
         itemObj->setProperty("modTime", meta.lastModifiedTime);
         itemObj->setProperty("size", meta.fileSizeBytes);
         itemObj->setProperty("gridBpm", meta.gridBpm);

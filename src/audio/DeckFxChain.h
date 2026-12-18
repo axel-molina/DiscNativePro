@@ -94,6 +94,12 @@ struct FxSlot
     float phLeft { 0.0f };
     float phRight { 0.0f };
 
+    // Suavizado del mezclador seco/humedo (evita chasquidos al mover WET/ON) y
+    // ultimo periodo del LFO del flanger (para conservar la fase al cambiar velocidad).
+    float wetSmoothed { 0.5f };
+    bool wetSmoothedInit { false };
+    double flPeriodPrev { -1.0 };
+
     void prepare(double sampleRate, int blockSize);
     void reset();
     void process(juce::AudioBuffer<float>& buffer,

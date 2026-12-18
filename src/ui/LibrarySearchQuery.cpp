@@ -222,6 +222,8 @@ namespace
             return exact ? equalsCI (f.album, value) : containsCI (f.album, value);
         if (field == "key" || field == "k")
             return exact ? equalsCI (f.key, value) : containsCI (f.key, value);
+        if (field == "genre" || field == "g")
+            return exact ? equalsCI (f.genre, value) : containsCI (f.genre, value);
         if (field == "folder" || field == "dir")
             return exact ? equalsCI (f.folder, value) : containsCI (f.folder, value);
         if (field == "path" || field == "location")
@@ -268,6 +270,12 @@ namespace
                 if (parseDouble (stripQuotes (value), v))
                     r = (f.rating == (int) v);
             }
+            else if (field == "year" || field == "y")
+                r = numericMatch ((double) f.year, stripQuotes (value), fuzzy);
+            else if (field == "genre" || field == "g")
+                r = matchText (f, field, value);
+            else if (field == "bitrate" || field == "br")
+                r = numericMatch ((double) f.bitrateKbps, stripQuotes (value), fuzzy);
             else if (field == "key" || field == "k")
             {
                 if (fuzzy) r = keysCompatible (f.key, stripQuotes (value));

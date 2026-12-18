@@ -1812,9 +1812,18 @@ void DeckComponent::refreshHotCueButtons()
         bool enabled = !videoDisabled && deck.isLoaded();
         bool active = !videoDisabled && deck.hasHotCue(i);
         int state = (enabled ? 2 : 0) + (active ? 1 : 0);
-        if (state == hotCueButtonShown[static_cast<size_t>(i)])
+        // Etiqueta de Serato si existe (solo mientras el cue esta activo); si no, numero.
+        const juce::String label = active ? deck.getHotCueLabel(i) : juce::String();
+        const juce::String text = label.isNotEmpty() ? label : juce::String(i + 1);
+        const bool textChanged = (text != hotCueTextShown[static_cast<size_t>(i)]);
+        if (state == hotCueButtonShown[static_cast<size_t>(i)] && ! textChanged)
             continue;
         hotCueButtonShown[static_cast<size_t>(i)] = state;
+        if (textChanged)
+        {
+            hotCueTextShown[static_cast<size_t>(i)] = text;
+            pad.setText(text);
+        }
         pad.setEnabled(enabled);
         if (active)
             pad.setCustomColours(DeckPlayer::hotCueColour(i),

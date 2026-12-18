@@ -29,6 +29,8 @@ void FxSlot::prepare(double sampleRate, int blockSize)
     flDelayR.assign (kFlangerMaxSamples, 0.0f);
     flPos = 0;
     flLfoFrames = 0.0;
+    flPeriodPrev = -1.0;
+    wetSmoothedInit = false;
 
     for (int s = 0; s < kPhaserStages; ++s)
     {
@@ -56,6 +58,8 @@ void FxSlot::reset()
     std::fill (flDelayR.begin(), flDelayR.end(), 0.0f);
     flPos = 0;
     flLfoFrames = 0.0;
+    flPeriodPrev = -1.0;
+    wetSmoothedInit = false;
     for (int s = 0; s < kPhaserStages; ++s)
     {
         phInL[s] = phInR[s] = phOutL[s] = phOutR[s] = 0.0f;
@@ -155,6 +159,9 @@ void FxSlot::process(juce::AudioBuffer<float>& buffer,
             const double beatSec = (currentBpm > 30.0) ? 60.0 / currentBpm : 0.5;
             const double beats = 0.5 + (double) param * 7.5;
             const double period = juce::jmax (1.0, beats * beatSec * sr);
+            if (flPeriodPrev > 0.0 && std::abs (period - flPeriodPrev) > 1.0)
+                flLfoFrames *= period / flPeriodPrev; // conservar fase al cambiar velocidad
+            flPeriodPrev = period;
 
             constexpr double kMinDelayMs = 0.22;
             constexpr double kMaxDelayMs = 13.0;
@@ -322,17 +329,27 @@ void FxSlot::process(juce::AudioBuffer<float>& buffer,
         }
     }
 
-    // 3. Dry/Wet Crossfade: buffer = dry * (1 - wet) + wetSample * wet
-    float dryGain = 1.0f - wet;
+    // 3. Dry/Wet Crossfade con rampa por muestra desde el valor del bloque anterior
+    // (sin saltos al mover el mando WET o activar el efecto).
+    if (! wetSmoothedInit)
+    {
+        wetSmoothed = wet;
+        wetSmoothedInit = true;
+    }
+    const float wetStep = (wet - wetSmoothed) / (float) juce::jmax (1, numSamples);
     for (int ch = 0; ch < numChannels; ++ch)
     {
         auto* out = buffer.getWritePointer(ch);
         const auto* inDry = scratch.getReadPointer(ch);
+        float w = wetSmoothed;
         for (int i = 0; i < numSamples; ++i)
         {
-            out[i] = (inDry[i] * dryGain) + (out[i] * wet);
+            w += wetStep;
+            const float dw = 1.0f - w;
+            out[i] = (inDry[i] * dw) + (out[i] * w);
         }
     }
+    wetSmoothed = wet;
 }
 
 DeckFxChain::DeckFxChain()

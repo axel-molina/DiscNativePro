@@ -28,6 +28,10 @@ struct TrackItem
     bool isDemo { false };
     // Valoración personal (0 = sin valorar; 1–5 estrellas).
     int rating { 0 };
+    // Metadatos extra para la busqueda (year:, genre:, bitrate:).
+    int year { 0 };
+    juce::String genre;
+    int bitrateKbps { 0 };
     // F8: firma de estructura de la caché F0 (p. ej. «I2-V8-B2-D8-O2») y
     // secciones reales para pintar el icono de estructura de la fila.
     juce::String structureSignature;

@@ -20,6 +20,9 @@ struct CachedTrackMetadata
     juce::String key;
     // Valoración personal por pista (0 = sin valorar; 1–5 estrellas).
     int rating { 0 };
+    int year { 0 };
+    juce::String genre;
+    int bitrateKbps { 0 };
     // P16: beat grid corregido a mano. gridBpm <= 0 = sin corrección.
     double gridBpm { 0.0 };
     double gridFirstBeatOffset { 0.0 };

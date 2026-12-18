@@ -181,6 +181,8 @@ public:
     void clearHotCue(int index);
     bool hasHotCue(int index) const;
     double getHotCue(int index) const;
+    void setHotCueLabel(int index, const juce::String& label);
+    juce::String getHotCueLabel(int index) const;
 
     // F6: Magic Cues. Preset automatico sobre la estructura (F0/F3): Intro,
     // primera voz, Build->Drop->Chorus, Bridge, Outro, 16 y 8 compases antes
@@ -420,6 +422,7 @@ private:
     juce::int64 prevReadPos { -1 };      // para medir el avance real por bloque
 
     std::array<std::atomic<double>, numHotCues> hotCues;
+    std::array<juce::String, numHotCues> hotCueLabels;
     std::array<std::atomic<bool>, numHotCues> hotCuesActive;
     // F6: preset automático y switch Magic (atómico: lo lee el hilo MIDI).
     std::array<std::atomic<double>, numHotCues> autoCues;

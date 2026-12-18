@@ -2092,6 +2092,9 @@ TrackItem LibraryComponent::addTrack(const juce::File& file, const juce::String&
         item.bpm = cachedMeta.bpm;
         item.key = cachedMeta.key;
         item.rating = cachedMeta.rating;
+        item.year = cachedMeta.year;
+        item.genre = cachedMeta.genre;
+        item.bitrateKbps = cachedMeta.bitrateKbps;
         item.structureSignature = cachedMeta.structureSignature;
         item.sections = cachedMeta.sections;
         allTracks.push_back(item);
@@ -2123,6 +2126,11 @@ TrackItem LibraryComponent::addTrack(const juce::File& file, const juce::String&
         item.title = DeckComponent::sanitizeTrackString(item.title);
         item.artist = DeckComponent::sanitizeTrackString(item.artist);
         item.album = DeckComponent::sanitizeTrackString(item.album);
+
+        item.year = reader->metadataValues.getValue("year", "").getIntValue();
+        item.genre = reader->metadataValues.getValue("genre", "");
+        if (item.duration > 0.0 && file.getSize() > 0)
+            item.bitrateKbps = (int) std::lround ((double) file.getSize() * 8.0 / item.duration / 1000.0);
 
         if (item.artist.isEmpty() || item.artist == "Artista Local" || item.artist == "Local Artist")
         {
@@ -2401,6 +2409,9 @@ void LibraryComponent::filterTracks(const juce::String& query)
             f.bpm = t.bpm;
             f.duration = t.duration;
             f.rating = t.rating;
+            f.year = t.year;
+            f.genre = t.genre;
+            f.bitrateKbps = t.bitrateKbps;
             f.structure = t.structureSignature;
             if (! LibrarySearch::matches (f, query))
                 continue;
