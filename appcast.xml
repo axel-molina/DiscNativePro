@@ -32,7 +32,16 @@
 <sparkle:version>1.6.1</sparkle:version>
 <enclosure url="https://github.com/axel-molina/DiscNativePro/releases/download/v1.6.1/DiscNativePro-macOS-Universal.zip" sparkle:edSignature="BlbfTbtedgb8CCSKLMw5D8kW8GbIP+5rlLWGxsNJqrYwpSKHmno0QwE4vxZbi8snwd+BFczQfnZ68JNnmnUKAg==" length="162512137" type="application/octet-stream" />
 </item>
+    <item>
+<title>Version 1.7.0</title>
+<sparkle:releaseNotesLink>https://github.com/axel-molina/DiscNativePro/releases/tag/v1.7.0</sparkle:releaseNotesLink>
+<pubDate>Fri, 18 Dec 2026 11:07:44 GMT</pubDate>
+<sparkle:shortVersionString>1.7.0</sparkle:shortVersionString>
+<sparkle:version>1.7.0</sparkle:version>
+<enclosure url="https://github.com/axel-molina/DiscNativePro/releases/download/v1.7.0/DiscNativePro-macOS-Universal.zip" sparkle:edSignature="byS7/+2UKpMfYKIgxQspPDLkgZK5TANWDdyQ0dIuvhZySaDiP3lTVzc+nx6xhbZCPPY3mLjYo0ahvwDEU03zBg==" length="162533109" type="application/octet-stream" />
+</item>
   </channel>
+
 
 
 
