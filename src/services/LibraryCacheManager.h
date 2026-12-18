@@ -78,6 +78,9 @@ public:
     void updateAutoCues(const juce::File& file, const std::array<double, 8>& cues,
                         int version, bool magicOn);
     void updateHotCues(const juce::File& file, const std::array<double, 8>& hotCues);
+    // Fuerza que el escaner de fondo recalcule BPM, tonalidad, secciones, silencio y
+    // ganancia (no toca cues ni grid manual).
+    void invalidateAnalysis(const juce::File& file);
     void updateSeratoImport(const juce::File& file, const std::array<juce::String, 8>& labels,
                             const std::vector<std::pair<double, double>>& loops);
     // Valoración por canción: 0–5, persistida de inmediato (no se invalida por modTime/size).

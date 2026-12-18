@@ -301,6 +301,40 @@ void LibraryCacheManager::updateSeratoImport(const juce::File& file,
     requestSave();
 }
 
+void LibraryCacheManager::invalidateAnalysis(const juce::File& file)
+{
+    const auto path = file.getFullPathName();
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        auto it = cache.find(path);
+        if (it != cache.end())
+        {
+            auto& m = it->second;
+            m.bpm = 0.0;
+            m.key = {};
+            m.sections.clear();
+            m.structureSignature = {};
+            m.sectionsVersion = 0;
+            m.sectionsBpm = 0.0;
+            m.sectionsOffset = 0.0;
+            m.keySections.clear();
+            m.keySectionsVersion = 0;
+            m.vocalActivity.clear();
+            m.vocalActivityVersion = 0;
+            m.silenceStart = 0.0;
+            m.silenceEnd = 0.0;
+            m.replayGainDb = 0.0;
+            m.replayGainValid = false;
+            m.audioMetaVersion = 0;
+            isDirty = true;
+            changed = true;
+        }
+    }
+    if (changed)
+        requestSave();
+}
+
 void LibraryCacheManager::updateHotCues(const juce::File& file, const std::array<double, 8>& hotCues)
 {
     auto path = file.getFullPathName();

@@ -1283,7 +1283,18 @@ LibraryComponent::LibraryComponent(juce::AudioFormatManager& fm)
     searchBox.setColour(juce::TextEditor::backgroundColourId, juce::Colour::fromRGB(16, 18, 24));
     searchBox.setColour(juce::TextEditor::textColourId, juce::Colours::white);
     searchBox.setColour(juce::TextEditor::outlineColourId, juce::Colour::fromRGB(36, 40, 54));
-    searchBox.onTextChange = [this]() { filterTracks(searchBox.getText()); };
+    searchBox.onTextChange = [this]() {
+        const auto q = searchBox.getText().trim();
+        if (q.startsWithIgnoreCase ("!reanalizar"))
+        {
+            // Orden del buscador: reanalizar las pistas que cumplan el filtro que
+            // sigue a la orden (si no hay filtro, las de la carpeta/vista actual).
+            filterTracks (q.substring (11).trim());
+            reanalyseFilteredTracks();
+            return;
+        }
+        filterTracks(searchBox.getText());
+    };
     addAndMakeVisible(searchBox);
 
     addBtn.setIcon(LucideIcons::IconType::FolderPlus, 13.0f);
@@ -2321,6 +2332,19 @@ void LibraryComponent::updateActiveTrackContext(const CurrentTrackContext& ctx)
     if (aiMatchView != nullptr)
     {
         aiMatchView->updateActiveTrack(ctx);
+    }
+}
+
+void LibraryComponent::reanalyseFilteredTracks()
+{
+    if (bpmScanner == nullptr)
+        return;
+    for (const auto& t : filteredTracks)
+    {
+        if (t.isDemo)
+            continue;
+        LibraryCacheManager::getInstance().invalidateAnalysis (t.file);
+        bpmScanner->queueTrack (t.file);
     }
 }
 

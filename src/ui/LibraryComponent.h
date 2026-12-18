@@ -89,6 +89,7 @@ public:
     void scanDownloadsFolder();
     TrackItem addTrack(const juce::File& file, const juce::String& folderTag = "Todas las Pistas", const juce::String& rootFolder = {}, bool isDemo = false);
     void filterTracks(const juce::String& query);
+    void reanalyseFilteredTracks();
     void unsyncFolder(const juce::String& folderPath);
 
     // Automix queue management
