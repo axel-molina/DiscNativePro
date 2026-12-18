@@ -1,4 +1,5 @@
 #include "BeatDetector.h"
+#include "BeatUtils.h"
 #include <kiss_fft.h>
 #include <kiss_fftr.h>
 
@@ -362,6 +363,19 @@ BeatAnalysisResult BeatDetector::analyze(juce::AudioFormatReader* reader, const 
             if (s > bestS) { bestS = s; bestB = b; }
         }
         refinedBpm = bestB;
+    }
+
+    // Redondeo a BPM tipicos si la incertidumbre lo permite (BeatUtils::roundBpmWithinRange,
+    // adaptado de Mixxx). El margen sale del error de fase de 25 ms repartido entre
+    // los beats analizados, igual que hace Mixxx con sus regiones constantes.
+    {
+        const double beatLen = 60.0 / refinedBpm;
+        const double analysedSeconds = (double) a.raw.size() / a.rate;
+        const double analysedBeats = juce::jmax (1.0, analysedSeconds / juce::jmax (1e-6, beatLen));
+        const double tol = 0.025 / analysedBeats; // segundos de beat
+        const double minBpm = 60.0 / (beatLen + tol);
+        const double maxBpm = 60.0 / (beatLen - tol);
+        refinedBpm = BeatUtils::roundBpmWithinRange (minBpm, refinedBpm, maxBpm);
     }
     #if defined (DNP_BPM_DEBUG)
     {

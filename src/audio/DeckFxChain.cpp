@@ -24,6 +24,20 @@ void FxSlot::prepare(double sampleRate, int blockSize)
 
     gatePhasePos = 0.0;
     gateEnv = 1.0f;
+
+    flDelayL.assign (kFlangerMaxSamples, 0.0f);
+    flDelayR.assign (kFlangerMaxSamples, 0.0f);
+    flPos = 0;
+    flLfoFrames = 0.0;
+    flPeriodPrev = -1.0;
+    wetSmoothedInit = false;
+
+    for (int s = 0; s < kPhaserStages; ++s)
+    {
+        phInL[s] = phInR[s] = phOutL[s] = phOutR[s] = 0.0f;
+    }
+    phPhaseL = phPhaseR = 0.0f;
+    phLeft = phRight = 0.0f;
 }
 
 void FxSlot::reset()
@@ -39,6 +53,19 @@ void FxSlot::reset()
     crushHoldCount = 0;
     crushHeldL = 0.0f;
     crushHeldR = 0.0f;
+
+    std::fill (flDelayL.begin(), flDelayL.end(), 0.0f);
+    std::fill (flDelayR.begin(), flDelayR.end(), 0.0f);
+    flPos = 0;
+    flLfoFrames = 0.0;
+    flPeriodPrev = -1.0;
+    wetSmoothedInit = false;
+    for (int s = 0; s < kPhaserStages; ++s)
+    {
+        phInL[s] = phInR[s] = phOutL[s] = phOutR[s] = 0.0f;
+    }
+    phPhaseL = phPhaseR = 0.0f;
+    phLeft = phRight = 0.0f;
 }
 
 void FxSlot::process(juce::AudioBuffer<float>& buffer,
@@ -76,29 +103,29 @@ void FxSlot::process(juce::AudioBuffer<float>& buffer,
     {
         case FxType::Echo:
         {
-            // P21: retardo = división de beat seleccionada (tabla de 5 divisiones)
+            // P21 + Mixxx (echoeffect.cpp): retardo por division de beat,
+            // realimentacion regulable y ping-pong (el eco cruza de canal en
+            // cada repeticion en vez de quedarse en el mismo).
             static constexpr float divTable[] = { 0.25f, 0.5f, 0.75f, 1.0f, 2.0f };
-            float beatSec = (currentBpm > 30.0) ? static_cast<float>(60.0 / currentBpm) : 0.5f;
-            float delaySec = beatSec * divTable[juce::jlimit(0, 4, beatDivision.load())];
-
-            int delaySamples = juce::jlimit(1, maxDelaySamples - 1, static_cast<int>(delaySec * sampleRate));
-            float feedback = 0.48f;
+            const float beatSec = (currentBpm > 30.0) ? static_cast<float>(60.0 / currentBpm) : 0.5f;
+            const float delaySec = beatSec * divTable[juce::jlimit(0, 4, beatDivision.load())];
+            const int delaySamples = juce::jlimit(1, maxDelaySamples - 1, static_cast<int>(delaySec * sampleRate));
+            const float feedback = juce::jlimit(0.0f, 0.95f, 0.48f + 0.45f * param);
 
             auto* l = buffer.getWritePointer(0);
             auto* r = numChannels > 1 ? buffer.getWritePointer(1) : l;
 
             for (int i = 0; i < numSamples; ++i)
             {
-                float dryL = l[i];
-                float dryR = r[i];
+                const float dryL = l[i];
+                const float dryR = r[i];
+                const int readPos = (delayWritePos - delaySamples + maxDelaySamples) % maxDelaySamples;
+                const float delayedL = delayBufferL[(size_t) readPos];
+                const float delayedR = delayBufferR[(size_t) readPos];
 
-                int readPos = (delayWritePos - delaySamples + maxDelaySamples) % maxDelaySamples;
-                float delayedL = delayBufferL[static_cast<size_t>(readPos)];
-                float delayedR = delayBufferR[static_cast<size_t>(readPos)];
-
-                delayBufferL[static_cast<size_t>(delayWritePos)] = dryL + delayedL * feedback;
-                delayBufferR[static_cast<size_t>(delayWritePos)] = dryR + delayedR * feedback;
-
+                // Ping-pong por realimentacion cruzada: L -> R y R -> L.
+                delayBufferL[(size_t) delayWritePos] = 0.5f * (dryL + dryR) + delayedR * feedback;
+                delayBufferR[(size_t) delayWritePos] = delayedL * feedback;
                 delayWritePos = (delayWritePos + 1) % maxDelaySamples;
 
                 l[i] = delayedL;
@@ -107,7 +134,6 @@ void FxSlot::process(juce::AudioBuffer<float>& buffer,
             }
             break;
         }
-
         case FxType::Reverb:
         {
             juce::Reverb::Parameters p;
@@ -126,35 +152,111 @@ void FxSlot::process(juce::AudioBuffer<float>& buffer,
 
         case FxType::Flanger:
         {
-            float rate = 0.2f + param * 2.8f;
-            chorus.setRate(rate);
-            chorus.setDepth(0.85f);
-            chorus.setCentreDelay(3.5f);
-            chorus.setFeedback(0.55f);
-            chorus.setMix(1.0f);
+            // Portado de Mixxx (flangereffect.cpp, GPL-2.0-or-later): delay
+            // 0.22..13 ms modulado por un LFO, regeneracion con tanh e
+            // interpolacion lineal. Sustituye al chorus de JUCE.
+            const double sr = sampleRate;
+            const double beatSec = (currentBpm > 30.0) ? 60.0 / currentBpm : 0.5;
+            const double beats = 0.5 + (double) param * 7.5;
+            const double period = juce::jmax (1.0, beats * beatSec * sr);
+            if (flPeriodPrev > 0.0 && std::abs (period - flPeriodPrev) > 1.0)
+                flLfoFrames *= period / flPeriodPrev; // conservar fase al cambiar velocidad
+            flPeriodPrev = period;
 
-            juce::dsp::AudioBlock<float> block(buffer);
-            auto subBlock = block.getSubBlock(0, static_cast<size_t>(numSamples));
-            juce::dsp::ProcessContextReplacing<float> context(subBlock);
-            chorus.process(context);
+            constexpr double kMinDelayMs = 0.22;
+            constexpr double kMaxDelayMs = 13.0;
+            constexpr double kWidthMs = 4.0;
+            const double manualMs = (kMaxDelayMs - kMinDelayMs) / 2.0 + kMinDelayMs;
+            const float regen = 0.5f;
+            const int N = kFlangerMaxSamples;
+
+            auto* l = buffer.getWritePointer(0);
+            auto* r = numChannels > 1 ? buffer.getWritePointer(1) : l;
+
+            for (int i = 0; i < numSamples; ++i)
+            {
+                flLfoFrames += 1.0;
+                if (flLfoFrames >= period) flLfoFrames -= period;
+                const double periodFraction = flLfoFrames / period;
+                const double delayMs = manualMs + kWidthMs * 0.5
+                    * std::sin (juce::MathConstants<double>::twoPi * periodFraction);
+                const double delayFrames = delayMs * sr / 1000.0;
+                const int framePrev = (flPos - (int) std::floor (delayFrames) + N) % N;
+                const int frameNext = (flPos - (int) std::ceil (delayFrames) + N) % N;
+                const float frac = (float) (delayFrames - std::floor (delayFrames));
+                const float dl = flDelayL[(size_t) framePrev]
+                    + frac * (flDelayL[(size_t) frameNext] - flDelayL[(size_t) framePrev]);
+                const float dr = flDelayR[(size_t) framePrev]
+                    + frac * (flDelayR[(size_t) frameNext] - flDelayR[(size_t) framePrev]);
+
+                const float inL = l[i];
+                const float inR = r[i];
+                flDelayL[(size_t) flPos] = std::tanh (inL + regen * dl);
+                flDelayR[(size_t) flPos] = std::tanh (inR + regen * dr);
+                flPos = (flPos + 1) % N;
+
+                l[i] = dl;
+                if (numChannels > 1) r[i] = dr;
+            }
             break;
         }
-
         case FxType::Phaser:
         {
-            float rate = 0.2f + param * 3.5f;
-            phaser.setRate(rate);
-            phaser.setDepth(0.9f);
-            phaser.setFeedback(0.5f);
-            phaser.setMix(1.0f);
+            // Portado de Mixxx (phasereffect.cpp, GPL-2.0-or-later): 8 etapas
+            // todo-paso con LFO desfasado entre canales, realimentacion tanh y
+            // rango de barrido. La etapa es la misma formula que Mixxx:
+            //   out = coef * in + coef * oldOut - oldIn
+            const double sr = sampleRate;
+            const double beatSec = (currentBpm > 30.0) ? 60.0 / currentBpm : 0.5;
+            const double beats = 0.5 + (double) param * 7.5;
+            const double period = juce::jmax (1.0, beats * beatSec * sr);
+            const float freqSkip = (float) (juce::MathConstants<double>::twoPi / period);
+            constexpr int stages = 8;
+            constexpr float feedback = 0.5f;
+            constexpr float depth = 0.9f;
+            constexpr float range = 0.8f;
 
-            juce::dsp::AudioBlock<float> block(buffer);
-            auto subBlock = block.getSubBlock(0, static_cast<size_t>(numSamples));
-            juce::dsp::ProcessContextReplacing<float> context(subBlock);
-            phaser.process(context);
+            auto* l = buffer.getWritePointer(0);
+            auto* r = numChannels > 1 ? buffer.getWritePointer(1) : l;
+            float coefL = 0.0f, coefR = 0.0f;
+
+            for (int i = 0; i < numSamples; ++i)
+            {
+                float xl = l[i] + std::tanh (phLeft * feedback);
+                float xr = r[i] + std::tanh (phRight * feedback);
+
+                phPhaseL = std::fmod (phPhaseL + freqSkip, juce::MathConstants<float>::twoPi);
+                phPhaseR = std::fmod (phPhaseR + freqSkip + juce::MathConstants<float>::pi,
+                                      juce::MathConstants<float>::twoPi);
+                if ((i & 7) == 0)
+                {
+                    const float wl = range * (0.5f + 0.5f * std::sin (phPhaseL));
+                    const float wr = range * (0.5f + 0.5f * std::sin (phPhaseR));
+                    const float twl = std::tanh (wl / 2.0f);
+                    const float twr = std::tanh (wr / 2.0f);
+                    coefL = (1.0f - twl) / (1.0f + twl);
+                    coefR = (1.0f - twr) / (1.0f + twr);
+                }
+                for (int s = 0; s < stages; ++s)
+                {
+                    const float yl = coefL * xl + coefL * phOutL[s] - phInL[s];
+                    phInL[s] = xl;
+                    phOutL[s] = yl;
+                    xl = yl;
+                    const float yr = coefR * xr + coefR * phOutR[s] - phInR[s];
+                    phInR[s] = xr;
+                    phOutR[s] = yr;
+                    xr = yr;
+                }
+                phLeft = xl;
+                phRight = xr;
+
+                l[i] = l[i] * (1.0f - 0.5f * depth) + xl * depth * 0.5f;
+                if (numChannels > 1)
+                    r[i] = r[i] * (1.0f - 0.5f * depth) + xr * depth * 0.5f;
+            }
             break;
         }
-
         case FxType::BitCrusher:
         {
             float bits = juce::jmap(param, 0.0f, 1.0f, 12.0f, 3.0f);
@@ -227,17 +329,27 @@ void FxSlot::process(juce::AudioBuffer<float>& buffer,
         }
     }
 
-    // 3. Dry/Wet Crossfade: buffer = dry * (1 - wet) + wetSample * wet
-    float dryGain = 1.0f - wet;
+    // 3. Dry/Wet Crossfade con rampa por muestra desde el valor del bloque anterior
+    // (sin saltos al mover el mando WET o activar el efecto).
+    if (! wetSmoothedInit)
+    {
+        wetSmoothed = wet;
+        wetSmoothedInit = true;
+    }
+    const float wetStep = (wet - wetSmoothed) / (float) juce::jmax (1, numSamples);
     for (int ch = 0; ch < numChannels; ++ch)
     {
         auto* out = buffer.getWritePointer(ch);
         const auto* inDry = scratch.getReadPointer(ch);
+        float w = wetSmoothed;
         for (int i = 0; i < numSamples; ++i)
         {
-            out[i] = (inDry[i] * dryGain) + (out[i] * wet);
+            w += wetStep;
+            const float dw = 1.0f - w;
+            out[i] = (inDry[i] * dw) + (out[i] * w);
         }
     }
+    wetSmoothed = wet;
 }
 
 DeckFxChain::DeckFxChain()

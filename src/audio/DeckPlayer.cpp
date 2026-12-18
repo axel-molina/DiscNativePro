@@ -309,6 +309,7 @@ bool DeckPlayer::loadFile(const juce::File& audioFile)
                 {
                     hotCues[i].store(meta.hotCues[i]);
                     hotCuesActive[i].store(true);
+                    hotCueLabels[i] = meta.hotCueLabels[i];
                 }
             }
             // F6: preset Magic y switch guardados para esta pista.
@@ -2161,6 +2162,7 @@ void DeckPlayer::setHotCue(int index, double positionSeconds)
         auto uIdx = static_cast<size_t>(index);
         hotCues[uIdx].store(positionSeconds);
         hotCuesActive[uIdx].store(true);
+        hotCueLabels[uIdx].clear();
         // F6: guardar un cue manual desactiva Magic (el usuario toma control).
         if (magicOn.exchange(false))
             persistAutoCues();
@@ -2186,10 +2188,24 @@ void DeckPlayer::clearHotCue(int index)
     {
         auto uIdx = static_cast<size_t>(index);
         hotCuesActive[uIdx].store(false);
+        hotCueLabels[uIdx].clear();
         // F6: borrar un cue manual también desactiva Magic.
         if (magicOn.exchange(false))
             persistAutoCues();
     }
+}
+
+void DeckPlayer::setHotCueLabel(int index, const juce::String& label)
+{
+    if (index >= 0 && index < numHotCues)
+        hotCueLabels[static_cast<size_t>(index)] = label;
+}
+
+juce::String DeckPlayer::getHotCueLabel(int index) const
+{
+    if (index < 0 || index >= numHotCues)
+        return {};
+    return hotCueLabels[static_cast<size_t>(index)];
 }
 
 bool DeckPlayer::hasHotCue(int index) const
@@ -2483,6 +2499,12 @@ void DeckPlayer::releaseLoopRoll()
     if (!slipEnabled.load())
         setPosition(end, false); // sin slip: continuar desde el fin del loop
     // con slip: el hilo de audio desengancha y retoma en la posicion virtual
+}
+
+void DeckPlayer::setReplayGainDb(double db)
+{
+    const double clamped = juce::jlimit(-15.0, 15.0, db);
+    replayGainLinear.store((float) std::pow(10.0, clamped / 20.0));
 }
 
 void DeckPlayer::setGridBpm(double bpm)

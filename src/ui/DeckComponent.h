@@ -214,6 +214,7 @@ private:
     DjButton magicCuesButton { "MAG" }; // F6: on/off del preset Magic Cues
     // cached (enabled,active) to avoid 60Hz repaint spam
     std::array<int, DeckPlayer::numHotCues> hotCueButtonShown { -1, -1, -1, -1, -1, -1, -1, -1 };
+    std::array<juce::String, DeckPlayer::numHotCues> hotCueTextShown;
     int magicCuesShown { -1 };
     void refreshHotCueButtons();
     void persistHotCues(); // P27: guarda los hotcues en la caché de biblioteca

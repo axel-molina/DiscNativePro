@@ -73,6 +73,33 @@ struct FxSlot
     double gatePhasePos { 0.0 };
     float  gateEnv { 1.0f };
 
+    // Flanger portado de Mixxx (GPL-2.0-or-later, flangereffect.cpp): delay
+    // modulado por LFO (0.22..13 ms), regeneracion con saturacion tanh e
+    // interpolacion lineal. Sustituye al chorus de JUCE que usabamos antes.
+    static constexpr int kFlangerMaxSamples = 2048; // ~13 ms a 96 kHz
+    std::vector<float> flDelayL;
+    std::vector<float> flDelayR;
+    int flPos { 0 };
+    double flLfoFrames { 0.0 };
+
+    // Phaser portado de Mixxx (phasereffect.cpp): hasta 12 etapas todo-paso,
+    // LFO desfasado entre canales, realimentacion con tanh y rango de barrido.
+    static constexpr int kPhaserStages = 12;
+    float phInL[kPhaserStages] {};
+    float phInR[kPhaserStages] {};
+    float phOutL[kPhaserStages] {};
+    float phOutR[kPhaserStages] {};
+    float phPhaseL { 0.0f };
+    float phPhaseR { 0.0f };
+    float phLeft { 0.0f };
+    float phRight { 0.0f };
+
+    // Suavizado del mezclador seco/humedo (evita chasquidos al mover WET/ON) y
+    // ultimo periodo del LFO del flanger (para conservar la fase al cambiar velocidad).
+    float wetSmoothed { 0.5f };
+    bool wetSmoothedInit { false };
+    double flPeriodPrev { -1.0 };
+
     void prepare(double sampleRate, int blockSize);
     void reset();
     void process(juce::AudioBuffer<float>& buffer,

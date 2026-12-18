@@ -1,4 +1,7 @@
 #include "LibraryComponent.h"
+#include "LibrarySearchQuery.h"
+#include "../services/SeratoImport.h"
+#include "../audio/AudioMetaAnalyzer.h"
 #include "DjLookAndFeel.h"
 #include "BpmFormat.h"
 #include "DeckComponent.h"
@@ -994,6 +997,17 @@ public:
                         }
                     }
 
+                    // Silencio inicial/final + ReplayGain 2 en un solo recorrido del audio,
+                    // solo si la cache no tiene esta version del analisis.
+                    if (!threadShouldExit()
+                        && (!haveCache || cachedMeta.audioMetaVersion != LibraryCacheManager::audioMetaAlgoVersion))
+                    {
+                        const auto am = AudioMeta::analyze(*reader);
+                        if (nextFile.existsAsFile())
+                            LibraryCacheManager::getInstance().updateSilenceAndGain(
+                                nextFile, am.silenceStart, am.silenceEnd, am.gainDb, am.gainValid);
+                    }
+
                     if (callback && !threadShouldExit())
                     {
                         LibraryCacheManager::getInstance().updateBpmAndKey(nextFile, detectedBpm, detectedKey, duration);
@@ -1269,7 +1283,18 @@ LibraryComponent::LibraryComponent(juce::AudioFormatManager& fm)
     searchBox.setColour(juce::TextEditor::backgroundColourId, juce::Colour::fromRGB(16, 18, 24));
     searchBox.setColour(juce::TextEditor::textColourId, juce::Colours::white);
     searchBox.setColour(juce::TextEditor::outlineColourId, juce::Colour::fromRGB(36, 40, 54));
-    searchBox.onTextChange = [this]() { filterTracks(searchBox.getText()); };
+    searchBox.onTextChange = [this]() {
+        const auto q = searchBox.getText().trim();
+        if (q.startsWithIgnoreCase ("!reanalizar"))
+        {
+            // Orden del buscador: reanalizar las pistas que cumplan el filtro que
+            // sigue a la orden (si no hay filtro, las de la carpeta/vista actual).
+            filterTracks (q.substring (11).trim());
+            reanalyseFilteredTracks();
+            return;
+        }
+        filterTracks(searchBox.getText());
+    };
     addAndMakeVisible(searchBox);
 
     addBtn.setIcon(LucideIcons::IconType::FolderPlus, 13.0f);
@@ -1988,6 +2013,54 @@ void LibraryComponent::scanDownloadsFolder()
     }
 }
 
+
+namespace
+{
+    // Importa los tags de Serato de la pista una sola vez: hot cues y loops
+    // ("Serato Markers2") y beatgrid ("Serato BeatGrid"). No pisa cues manuales
+    // ni grid editado, y no se repite si el usuario borra sus cues despues.
+    void importSeratoCuesIfMissing (const juce::File& file)
+    {
+        CachedTrackMetadata meta;
+        const bool have = LibraryCacheManager::getInstance().getTrack (file, meta);
+        if (have && meta.seratoImported)
+            return;
+
+        SeratoImport::MarkerData md;
+        const bool haveMarkers = SeratoImport::readMarkers (file, md);
+
+        bool haveCues = false;
+        if (have)
+            for (double c : meta.hotCues)
+                if (c > 0.0) { haveCues = true; break; }
+
+        bool importedCues = false;
+        if (! haveCues && haveMarkers)
+        {
+            for (double c : md.cueSeconds)
+                if (c > 0.0) { importedCues = true; break; }
+            if (importedCues)
+                LibraryCacheManager::getInstance().updateHotCues (file, md.cueSeconds);
+        }
+
+        std::vector<std::pair<double, double>> loops;
+        for (const auto& lp : md.loops)
+            loops.emplace_back (lp.startSecs, lp.endSecs);
+        // Las etiquetas solo se asocian si los cues importados son los de Serato.
+        const std::array<juce::String, 8> labels = importedCues ? md.cueLabels : std::array<juce::String, 8> {};
+        LibraryCacheManager::getInstance().updateSeratoImport (file, labels, loops);
+
+        if (! have || meta.gridBpm <= 0.0)
+        {
+            double bpm = 0.0, firstBeat = 0.0;
+            if (SeratoImport::readBeatGrid (file, bpm, firstBeat))
+            {
+                LibraryCacheManager::getInstance().updateGrid (file, bpm, firstBeat);
+                LibraryCacheManager::getInstance().updateBpmAndKey (file, bpm, {}, 0.0);
+            }
+        }
+    }
+}
 TrackItem LibraryComponent::addTrack(const juce::File& file, const juce::String& folderTag, const juce::String& rootFolder, bool isDemo)
 {
     // Fast O(1) duplicate check
@@ -2019,6 +2092,9 @@ TrackItem LibraryComponent::addTrack(const juce::File& file, const juce::String&
         item.bpm = cachedMeta.bpm;
         item.key = cachedMeta.key;
         item.rating = cachedMeta.rating;
+        item.year = cachedMeta.year;
+        item.genre = cachedMeta.genre;
+        item.bitrateKbps = cachedMeta.bitrateKbps;
         item.structureSignature = cachedMeta.structureSignature;
         item.sections = cachedMeta.sections;
         allTracks.push_back(item);
@@ -2028,6 +2104,8 @@ TrackItem LibraryComponent::addTrack(const juce::File& file, const juce::String&
         if ((item.bpm <= 0.0 || item.key == "--" || item.key.isEmpty() || item.duration <= 0.0
              || sectionsMissing) && bpmScanner != nullptr)
             bpmScanner->queueTrack(file);
+        if (!isDemo)
+            importSeratoCuesIfMissing (file);
         return item;
     }
 
@@ -2048,6 +2126,11 @@ TrackItem LibraryComponent::addTrack(const juce::File& file, const juce::String&
         item.title = DeckComponent::sanitizeTrackString(item.title);
         item.artist = DeckComponent::sanitizeTrackString(item.artist);
         item.album = DeckComponent::sanitizeTrackString(item.album);
+
+        item.year = reader->metadataValues.getValue("year", "").getIntValue();
+        item.genre = reader->metadataValues.getValue("genre", "");
+        if (item.duration > 0.0 && file.getSize() > 0)
+            item.bitrateKbps = (int) std::lround ((double) file.getSize() * 8.0 / item.duration / 1000.0);
 
         if (item.artist.isEmpty() || item.artist == "Artista Local" || item.artist == "Local Artist")
         {
@@ -2155,6 +2238,9 @@ TrackItem LibraryComponent::addTrack(const juce::File& file, const juce::String&
     if (! isDemo && bpmScanner != nullptr)
         bpmScanner->queueTrack(file);
 
+    if (!isDemo)
+        importSeratoCuesIfMissing (file);
+
     allTracks.push_back(item);
     return item;
 }
@@ -2257,6 +2343,19 @@ void LibraryComponent::updateActiveTrackContext(const CurrentTrackContext& ctx)
     }
 }
 
+void LibraryComponent::reanalyseFilteredTracks()
+{
+    if (bpmScanner == nullptr)
+        return;
+    for (const auto& t : filteredTracks)
+    {
+        if (t.isDemo)
+            continue;
+        LibraryCacheManager::getInstance().invalidateAnalysis (t.file);
+        bpmScanner->queueTrack (t.file);
+    }
+}
+
 void LibraryComponent::filterTracks(const juce::String& query)
 {
     filteredTracks.clear();
@@ -2297,15 +2396,25 @@ void LibraryComponent::filterTracks(const juce::String& query)
         if (!matchesFolder)
             continue;
 
-        // 2. Check search query matching
+        // 2. Check search query matching (campos: bpm:, artist:, key:, ...)
         if (q.isNotEmpty())
         {
-            if (!t.title.toLowerCase().contains(q) &&
-                !t.artist.toLowerCase().contains(q) &&
-                !t.album.toLowerCase().contains(q))
-            {
+            LibrarySearch::TrackFields f;
+            f.title = t.title;
+            f.artist = t.artist;
+            f.album = t.album;
+            f.key = t.key;
+            f.folder = t.folder;
+            f.filePath = t.file.getFullPathName();
+            f.bpm = t.bpm;
+            f.duration = t.duration;
+            f.rating = t.rating;
+            f.year = t.year;
+            f.genre = t.genre;
+            f.bitrateKbps = t.bitrateKbps;
+            f.structure = t.structureSignature;
+            if (! LibrarySearch::matches (f, query))
                 continue;
-            }
         }
 
         filteredTracks.push_back(t);
@@ -2746,13 +2855,19 @@ void LibraryComponent::showTrackContextMenu(int rowNumber)
     const auto& store = PlaylistStore::getInstance();
     auto playlists = store.getPlaylists();
 
-    enum { idEditGrid = 3, idRemove = 1, idNew = 2, idDeleteFile = 4, idFirstPlaylist = 100 };
+    enum { idEditGrid = 3, idRemove = 1, idNew = 2, idDeleteFile = 4, idReanalyze = 5, idReanalyzeFolder = 6, idFirstPlaylist = 100 };
 
     juce::PopupMenu m;
     // P45 (Notion #21): edición de BPM/beat grid estilo Virtual DJ — aplica
     // sobre la fila clicada (editor mono-pista), sin cargar la bandeja.
     m.addItem(idEditGrid,
               LanguageManager::trUtf8("Editar BPM / beat grid", "Edit BPM / beat grid"),
+              true, false);
+    m.addItem(idReanalyze,
+              LanguageManager::trUtf8("Reanalizar pista (BPM, grid, secciones)", "Re-analyze track (BPM, grid, sections)"),
+              true, false);
+    m.addItem(idReanalyzeFolder,
+              LanguageManager::trUtf8("Reanalizar carpeta entera", "Re-analyze whole folder"),
               true, false);
     if (inPlaylistView)
         m.addItem(idRemove,
@@ -2782,7 +2897,31 @@ void LibraryComponent::showTrackContextMenu(int rowNumber)
     m.addSubMenu(LanguageManager::trUtf8("Añadir a playlist", "Add to playlist"), plMenu);
 
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withMousePosition(),
-        [this, inPlaylistView, itemToPlaylist, tracks, clickedFile = filteredTracks[static_cast<size_t>(rowNumber)].file](int result) {
+        [this, inPlaylistView, itemToPlaylist, tracks, clickedFile = filteredTracks[static_cast<size_t>(rowNumber)].file,
+         clickedFolder = filteredTracks[static_cast<size_t>(rowNumber)].folder](int result) {
+            // Invalida el analisis automatico y lo vuelve a encolar (no toca cues ni
+            // grid manual). Carpeta = pistas con el mismo origen de biblioteca.
+            if (result == idReanalyze && bpmScanner != nullptr)
+            {
+                for (const auto& t : tracks)
+                {
+                    if (t.isDemo) continue;
+                    LibraryCacheManager::getInstance().invalidateAnalysis(t.file);
+                    bpmScanner->queueTrack(t.file);
+                }
+                return;
+            }
+            if (result == idReanalyzeFolder && bpmScanner != nullptr)
+            {
+                for (const auto& t : allTracks)
+                {
+                    if (t.isDemo || t.folder != clickedFolder) continue;
+                    LibraryCacheManager::getInstance().invalidateAnalysis(t.file);
+                    bpmScanner->queueTrack(t.file);
+                }
+                return;
+            }
+
             // P45 (Notion #21): editar BPM/beat grid de la fila clicada.
             if (result == idEditGrid && onEditTrackGrid)
             {

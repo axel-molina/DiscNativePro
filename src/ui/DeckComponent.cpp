@@ -689,11 +689,16 @@ bool DeckComponent::loadAudioFileNow(const juce::File& file, LoadOrigin origin)
         // P16: si esta pista tiene grid corregido y persistido, se aplica
         // sincrónicamente (el publish del análisis lo respeta vía override).
         // Va antes de los labels para que el BPM mostrado sea el corregido.
+        deck.setReplayGainDb(0.0);
         CachedTrackMetadata meta;
-        if (LibraryCacheManager::getInstance().getTrack(file, meta) && meta.gridBpm > 0.0)
+        if (LibraryCacheManager::getInstance().getTrack(file, meta))
         {
-            deck.setGridBpm(meta.gridBpm);
-            deck.setFirstBeatOffset(meta.gridFirstBeatOffset);
+            if (meta.gridBpm > 0.0)
+            {
+                deck.setGridBpm(meta.gridBpm);
+                deck.setFirstBeatOffset(meta.gridFirstBeatOffset);
+            }
+            deck.setReplayGainDb(meta.replayGainDb);
         }
 
         auto cleanTitle = deck.getTrackTitle().replaceCharacter('_', ' ');
@@ -1807,9 +1812,18 @@ void DeckComponent::refreshHotCueButtons()
         bool enabled = !videoDisabled && deck.isLoaded();
         bool active = !videoDisabled && deck.hasHotCue(i);
         int state = (enabled ? 2 : 0) + (active ? 1 : 0);
-        if (state == hotCueButtonShown[static_cast<size_t>(i)])
+        // Etiqueta de Serato si existe (solo mientras el cue esta activo); si no, numero.
+        const juce::String label = active ? deck.getHotCueLabel(i) : juce::String();
+        const juce::String text = label.isNotEmpty() ? label : juce::String(i + 1);
+        const bool textChanged = (text != hotCueTextShown[static_cast<size_t>(i)]);
+        if (state == hotCueButtonShown[static_cast<size_t>(i)] && ! textChanged)
             continue;
         hotCueButtonShown[static_cast<size_t>(i)] = state;
+        if (textChanged)
+        {
+            hotCueTextShown[static_cast<size_t>(i)] = text;
+            pad.setText(text);
+        }
         pad.setEnabled(enabled);
         if (active)
             pad.setCustomColours(DeckPlayer::hotCueColour(i),

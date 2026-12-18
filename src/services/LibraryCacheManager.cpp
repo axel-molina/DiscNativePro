@@ -253,6 +253,88 @@ void LibraryCacheManager::updateGrid(const juce::File& file, double gridBpm, dou
         requestSave(); // A3
 }
 
+void LibraryCacheManager::updateSilenceAndGain(const juce::File& file, double startSecs,
+                                                double endSecs, double gainDb, bool gainValid)
+{
+    const auto path = file.getFullPathName();
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        auto it = cache.find(path);
+        if (it == cache.end())
+        {
+            CachedTrackMetadata meta;
+            meta.title = file.getFileNameWithoutExtension();
+            meta.lastModifiedTime = file.getLastModificationTime().toMilliseconds();
+            meta.fileSizeBytes = file.getSize();
+            it = cache.emplace(path, std::move(meta)).first;
+        }
+        it->second.silenceStart = startSecs;
+        it->second.silenceEnd = endSecs;
+        it->second.replayGainDb = gainDb;
+        it->second.replayGainValid = gainValid;
+        it->second.audioMetaVersion = audioMetaAlgoVersion;
+        isDirty = true;
+    }
+    requestSave();
+}
+void LibraryCacheManager::updateSeratoImport(const juce::File& file,
+        const std::array<juce::String, 8>& labels,
+        const std::vector<std::pair<double, double>>& loops)
+{
+    const auto path = file.getFullPathName();
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        auto it = cache.find(path);
+        if (it == cache.end())
+        {
+            CachedTrackMetadata meta;
+            meta.title = file.getFileNameWithoutExtension();
+            meta.lastModifiedTime = file.getLastModificationTime().toMilliseconds();
+            meta.fileSizeBytes = file.getSize();
+            it = cache.emplace(path, std::move(meta)).first;
+        }
+        it->second.seratoImported = true;
+        it->second.hotCueLabels = labels;
+        it->second.seratoLoops = loops;
+        isDirty = true;
+    }
+    requestSave();
+}
+
+void LibraryCacheManager::invalidateAnalysis(const juce::File& file)
+{
+    const auto path = file.getFullPathName();
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        auto it = cache.find(path);
+        if (it != cache.end())
+        {
+            auto& m = it->second;
+            m.bpm = 0.0;
+            m.key = {};
+            m.sections.clear();
+            m.structureSignature = {};
+            m.sectionsVersion = 0;
+            m.sectionsBpm = 0.0;
+            m.sectionsOffset = 0.0;
+            m.keySections.clear();
+            m.keySectionsVersion = 0;
+            m.vocalActivity.clear();
+            m.vocalActivityVersion = 0;
+            m.silenceStart = 0.0;
+            m.silenceEnd = 0.0;
+            m.replayGainDb = 0.0;
+            m.replayGainValid = false;
+            m.audioMetaVersion = 0;
+            isDirty = true;
+            changed = true;
+        }
+    }
+    if (changed)
+        requestSave();
+}
+
 void LibraryCacheManager::updateHotCues(const juce::File& file, const std::array<double, 8>& hotCues)
 {
     auto path = file.getFullPathName();
@@ -503,16 +585,31 @@ void LibraryCacheManager::loadCache()
                 meta.bpm = static_cast<double>(itemObj->getProperty("bpm"));
                 meta.key = itemObj->getProperty("key").toString();
                 meta.rating = juce::jlimit(0, 5, static_cast<int>(itemObj->getProperty("rating")));
+                meta.year = static_cast<int>(itemObj->getProperty("year"));
+                meta.genre = itemObj->getProperty("genre").toString();
+                meta.bitrateKbps = static_cast<int>(itemObj->getProperty("bitrate"));
                 meta.lastModifiedTime = static_cast<juce::int64>(itemObj->getProperty("modTime"));
                 meta.fileSizeBytes = static_cast<juce::int64>(itemObj->getProperty("size"));
                 meta.gridBpm = static_cast<double>(itemObj->getProperty("gridBpm"));
                 meta.gridFirstBeatOffset = static_cast<double>(itemObj->getProperty("gridOffset"));
-                if (auto* hcArr = itemObj->getProperty("hotCues").getArray())
+                meta.silenceStart = static_cast<double>(itemObj->getProperty("silenceStart"));
+                meta.silenceEnd = static_cast<double>(itemObj->getProperty("silenceEnd"));
+                meta.replayGainDb = static_cast<double>(itemObj->getProperty("replayGainDb"));
+                meta.replayGainValid = static_cast<bool>(itemObj->getProperty("replayGainValid"));
+                meta.audioMetaVersion = static_cast<int>(itemObj->getProperty("audioMetaVersion"));                if (auto* hcArr = itemObj->getProperty("hotCues").getArray())
                 {
                     // F1: las cachés viejas de 4 cues cargan y completan con 0.
                     for (int i = 0; i < 8 && i < (int)hcArr->size(); ++i)
                         meta.hotCues[static_cast<size_t>(i)] = static_cast<double>((*hcArr)[i]);
                 }
+                meta.seratoImported = static_cast<bool>(itemObj->getProperty("seratoImported"));
+                if (auto* lab = itemObj->getProperty("hotCueLabels").getArray())
+                    for (int i = 0; i < 8 && i < (int) lab->size(); ++i)
+                        meta.hotCueLabels[(size_t) i] = (*lab)[i].toString();
+                if (auto* lp = itemObj->getProperty("seratoLoops").getArray())
+                    for (const auto& v : *lp)
+                        if (auto* pair = v.getArray(); pair != nullptr && pair->size() == 2)
+                            meta.seratoLoops.emplace_back((double) (*pair)[0], (double) (*pair)[1]);
                 meta.stemsStatus = itemObj->getProperty("stemsStatus").toString();
                 meta.stemsDir = normalizeStemsDir(itemObj->getProperty("stemsDir").toString());
                 const auto finiteNumber = [](const juce::var& value)
@@ -696,14 +793,32 @@ void LibraryCacheManager::saveCache()
         itemObj->setProperty("bpm", meta.bpm);
         itemObj->setProperty("key", meta.key);
         itemObj->setProperty("rating", meta.rating);
+        itemObj->setProperty("year", meta.year);
+        itemObj->setProperty("genre", meta.genre);
+        itemObj->setProperty("bitrate", meta.bitrateKbps);
         itemObj->setProperty("modTime", meta.lastModifiedTime);
         itemObj->setProperty("size", meta.fileSizeBytes);
         itemObj->setProperty("gridBpm", meta.gridBpm);
         itemObj->setProperty("gridOffset", meta.gridFirstBeatOffset);
-        juce::Array<juce::var> hcArr;
+        itemObj->setProperty("silenceStart", meta.silenceStart);
+        itemObj->setProperty("silenceEnd", meta.silenceEnd);
+        itemObj->setProperty("replayGainDb", meta.replayGainDb);
+        itemObj->setProperty("replayGainValid", meta.replayGainValid);
+        itemObj->setProperty("audioMetaVersion", meta.audioMetaVersion);        juce::Array<juce::var> hcArr;
         for (const auto hc : meta.hotCues)
             hcArr.add(hc);
         itemObj->setProperty("hotCues", hcArr);
+        itemObj->setProperty("seratoImported", meta.seratoImported);
+        juce::Array<juce::var> labArr;
+        for (const auto& l : meta.hotCueLabels) labArr.add(l);
+        itemObj->setProperty("hotCueLabels", labArr);
+        juce::Array<juce::var> loopArr;
+        for (const auto& lp : meta.seratoLoops)
+        {
+            juce::Array<juce::var> p; p.add(lp.first); p.add(lp.second);
+            loopArr.add(p);
+        }
+        itemObj->setProperty("seratoLoops", loopArr);
         itemObj->setProperty("stemsStatus", meta.stemsStatus);
         itemObj->setProperty("stemsDir", meta.stemsDir);
         juce::Array<juce::var> sections;

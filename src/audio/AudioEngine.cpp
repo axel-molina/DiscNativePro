@@ -89,6 +89,7 @@ namespace
     constexpr const char* tempoBlendProperty = "tempoBlend";
     constexpr const char* loadLockProperty = "loadLock";
     constexpr const char* autoplayOnLoadProperty = "autoplayOnLoad";
+    constexpr const char* replayGainProperty = "replayGain";
     constexpr const char* micEnabledProperty = "mic.enabled";
     constexpr const char* micDuckEnabledProperty = "mic.duckEnabled";
     constexpr const char* micGainProperty = "mic.gainDb";
@@ -176,6 +177,7 @@ AudioEngine::AudioEngine()
 
     // Autoplay al cargar: activado de fabrica (default ON) y persistido.
     autoplayOnLoadEnabled.store(readBoolSetting(autoplayOnLoadProperty, true));
+    replayGainEnabled.store(readBoolSetting(replayGainProperty, false));
 
     // Microfono: restaurar lo persistido (disabled de fabrica; duck -12 dB).
     micChannel.enabled.store(readBoolSetting(micEnabledProperty, false));
@@ -504,6 +506,17 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChan
     juce::AudioSourceChannelInfo d2Info(&deck2Buffer, 0, numSamples);
     deck2.getNextAudioBlock(d2Info);
 
+    // ReplayGain 2 por pista (solo si el usuario lo activa en Ajustes): se aplica a la
+    // salida de cada bandeja antes del mezclador.
+    if (replayGainEnabled.load())
+    {
+        const int gainSamples = juce::jmin(numSamples, deck1Buffer.getNumSamples());
+        const float g1 = deck1.getReplayGainLinear();
+        if (std::abs(g1 - 1.0f) > 1.0e-6f) deck1Buffer.applyGain(0, gainSamples, g1);
+        const int gainSamples2 = juce::jmin(numSamples, deck2Buffer.getNumSamples());
+        const float g2 = deck2.getReplayGainLinear();
+        if (std::abs(g2 - 1.0f) > 1.0e-6f) deck2Buffer.applyGain(0, gainSamples2, g2);
+    }
     // F7: relevo. Un deck que se detuvo en su borde de sección arranca al otro
     // si quedó armado (Shift+PLAY); mismos atómicos que usa la UI.
     if (deck1.boundaryStopFired.exchange(false) && deck2.startAtBoundary.exchange(false))
@@ -647,6 +660,12 @@ void AudioEngine::setLoadLockEnabled(bool enabled)
 {
     loadLockEnabled.store(enabled);
     writeBoolSetting(loadLockProperty, enabled);
+}
+
+void AudioEngine::setReplayGainEnabled(bool enabled)
+{
+    replayGainEnabled.store(enabled);
+    writeBoolSetting(replayGainProperty, enabled);
 }
 
 void AudioEngine::setAutoplayOnLoadEnabled(bool enabled)
