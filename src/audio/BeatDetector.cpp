@@ -340,7 +340,7 @@ BeatAnalysisResult BeatDetector::analyze(juce::AudioFormatReader* reader, const 
     {
         const double period = 60.0 / bpm * a.fps;
         if (period < 2.0) return 0.0;
-        double bestS = -1.0, bestP = 0.0;
+        double bestS = -1.0;
         const int steps = 64;
         for (int i = 0; i < steps; ++i)
         {
@@ -348,7 +348,7 @@ BeatAnalysisResult BeatDetector::analyze(juce::AudioFormatReader* reader, const 
             double s = 0.0;
             for (double p = ph; p < (double) a.onset.size(); p += period)
                 s += onsetAtFn (p);
-            if (s > bestS) { bestS = s; bestP = ph; }
+            if (s > bestS) bestS = s;
         }
         return bestS;
     };
