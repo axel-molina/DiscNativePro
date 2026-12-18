@@ -12,5 +12,5 @@ struct BeatAnalysisResult
 class BeatDetector
 {
 public:
-    static BeatAnalysisResult analyze(juce::AudioFormatReader* reader);
+    static BeatAnalysisResult analyze(juce::AudioFormatReader* reader, const juce::File* file = nullptr);
 };

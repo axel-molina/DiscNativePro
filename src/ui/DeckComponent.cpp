@@ -643,6 +643,7 @@ bool DeckComponent::loadAudioFileNow(const juce::File& file, LoadOrigin origin)
     lastPersistedBpm = -1.0;
     if (deck.loadFile(file))
     {
+        engine.releaseSyncLock();
         isVideoMode = false;
         isVideoPlaying = false;
         videoAudioThroughMixer = false;

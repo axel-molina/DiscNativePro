@@ -7,6 +7,65 @@
 #include <algorithm>
 #include <numeric>
 #include <cstdio>
+#include <cstring>
+
+namespace
+{
+    // Lee el frame TBPM del ID3v2 (JUCE no lo expone en metadataValues en MP3).
+    double readTbpmTag (const juce::File& file)
+    {
+        if (! file.existsAsFile()) return 0.0;
+        std::unique_ptr<juce::FileInputStream> fis (file.createInputStream());
+        if (fis == nullptr) return 0.0;
+        char hdr[10];
+        if (fis->read (hdr, 10) != 10) return 0.0;
+        if (hdr[0] != 'I' || hdr[1] != 'D' || hdr[2] != '3') return 0.0;
+        const int ver = hdr[3];
+        if (ver < 3) return 0.0; // ID3v2.2 usa frames de 6 bytes: no soportado
+        const bool v4 = ver >= 4;
+        auto ss = [] (const unsigned char* p) -> unsigned
+        { return ((unsigned)p[0] << 21) | ((unsigned)p[1] << 14) | ((unsigned)p[2] << 7) | p[3]; };
+        int total = (int) ss ((const unsigned char*) hdr + 6);
+        total = juce::jmin (total, 1024 * 1024);
+        if (total <= 0) return 0.0;
+        std::vector<char> buf ((size_t) total);
+        const int got = fis->read (buf.data(), total);
+        if (got <= 0) return 0.0;
+        int pos = 0;
+        // Extended header (flag 0x40): saltarlo.
+        if ((hdr[5] & 0x40) != 0)
+        {
+            if (got < 4) return 0.0;
+            const unsigned extSize = v4 ? ss ((const unsigned char*) buf.data())
+                                        : (((unsigned) (unsigned char) buf[0] << 24) | ((unsigned) (unsigned char) buf[1] << 16)
+                                           | ((unsigned) (unsigned char) buf[2] << 8) | (unsigned) (unsigned char) buf[3]);
+            pos = v4 ? (int) extSize : (int) extSize + 4; // v2.4 incluye el propio campo
+            if (pos < 0 || pos > got) return 0.0;
+        }
+        while (pos + 10 <= got)
+        {
+            const char* id = buf.data() + pos;
+            if (id[0] == 0) break;
+            unsigned size = 0;
+            if (v4) size = ss ((const unsigned char*) buf.data() + (size_t) pos + 4);
+            else size = ((unsigned) (unsigned char) buf[(size_t) pos + 4] << 24) | ((unsigned) (unsigned char) buf[(size_t) pos + 5] << 16)
+                      | ((unsigned) (unsigned char) buf[(size_t) pos + 6] << 8) | (unsigned) (unsigned char) buf[(size_t) pos + 7];
+            const unsigned avail = (unsigned) (got - pos - 10);
+            if (size == 0 || size > avail) break;
+            if (std::memcmp (id, "TBPM", 4) == 0)
+            {
+                const char* d = buf.data() + pos + 10;
+                const int start = 1; // primer byte = codificacion (0 latin1, 3 utf8...)
+                juce::String s (juce::String::createStringFromData (d + start, (int) size - start));
+                const double v = s.getDoubleValue();
+                if (v >= 60.0 && v <= 200.0) return v;
+            }
+            pos += 10 + (int) size;
+        }
+        return 0.0;
+    }
+}
+
 
 // Detector de BPM estilo "DJ" (VirtualDJ / djay):
 //   1. decodificar a mono y bajar a ~11 kHz (con media de caja como antialias)
@@ -229,7 +288,7 @@ namespace
     }
 }
 
-BeatAnalysisResult BeatDetector::analyze(juce::AudioFormatReader* reader)
+BeatAnalysisResult BeatDetector::analyze(juce::AudioFormatReader* reader, const juce::File* file)
 {
     BeatAnalysisResult defaultRes;
     if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
@@ -312,6 +371,16 @@ BeatAnalysisResult BeatDetector::analyze(juce::AudioFormatReader* reader)
         std::fprintf (stderr, "  [dbg] comb medio: %.2f=%.4f  %.2f=%.4f  %.2f=%.4f\n", refinedBpm/2, combMean(refinedBpm/2), refinedBpm, combMean(refinedBpm), refinedBpm*2, combMean(refinedBpm*2));
     }
 #endif
+
+    // TBPM del ID3v2 del fichero: si es valido (75-180) se prefiere, como
+    // hacen los DJ (djay muestra 150 en una pista con TBPM=150 que el detector
+    // da 149.07). JUCE no expone este frame en metadataValues para MP3.
+    if (file != nullptr)
+    {
+        const double tagBpm = readTbpmTag (*file);
+        if (tagBpm >= 60.0 && tagBpm <= 200.0)
+            refinedBpm = tagBpm;
+    }
 
     BeatAnalysisResult result;
     result.bpm = refinedBpm;

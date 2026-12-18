@@ -88,6 +88,7 @@ public:
     // One-shot pitch match: deckIndex takes the current BPM of the other deck.
     // Returns false when the sync is not applicable (other deck unloaded / invalid BPM).
     bool syncDeckTo(int deckIndex);
+    void releaseSyncLock();
     void setCrossfader(float val);
     void applyTempoBlend(float crossfaderVal);
 
@@ -185,6 +186,14 @@ private:
     // (cruce del crossfader al centro) o hasta reactivar Tempo Blend. Sin esto el
     // rearme por deriva volvia a alinear y arrastraba la otra bandeja al seek.
     std::atomic<bool> phaseUserOverride { false };
+
+    // SYNC continuo (como VDJ): mantiene la fase de la bandeja enganchada
+    // al master hasta que el usuario hace un seek manual.
+    std::atomic<bool> syncLockActive { false };
+    std::atomic<int> syncLockMaster { 1 };
+    // Ultimo pitchPercent que escribio el controlador de SYNC (detecta si el
+    // usuario mueve el fader del esclavo y suelta el enganche).
+    std::atomic<float> syncAppliedPitchPercent { 0.0f };
     juce::uint32 lastUserSeek1 { 0 };
     juce::uint32 lastUserSeek2 { 0 };
 
