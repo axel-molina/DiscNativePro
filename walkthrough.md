@@ -6321,3 +6321,56 @@ el medido con S3 (0.8 % / ~20 MB).
   entrada «Acceso denegado / separaciones que no aparecen» con la ruta vieja y la migración.
 - `README.md`: mismos cambios en los bullets de Stems, con la línea «Desde v1.6.1».
 - `CMakeLists.txt`: `project(... VERSION 1.6.1)` y el comentario de P70.
+
+---
+
+# P97 — SYNC visible + estado de fase con un solo dueño, y release 1.7.0 (2026-12-18)
+
+## Qué se cambió
+
+**A1 — Indicador persistente de SYNC.** `AudioEngine` expone `isSyncLocked()` y `syncLockMasterIndex()`
+(lecturas atómicas). El botón SYNC pasa a `setClickingTogglesState(true)` y su color sale del engine en
+cada tick del `timerCallback` de `DeckComponent`, así los cuatro caminos de suelta silenciosos se
+reflejan solos. El azul se pinta solo en la bandeja **esclava**; el master es la referencia y queda
+neutro. El ámbar queda reservado para el sync no aplicable y se apaga a los 800 ms.
+
+`syncDeckTo` devuelve `false` tanto si el sync no era aplicable como si acaba de soltar un enganche por
+toggle, así que el clic lee el estado **antes y después**: ámbar solo cuando
+`!applied && !(wasLocked && !lockedNow)`.
+
+**A2 — Un solo dueño del estado de fase (opción B).** `armPhaseAlign()` y `releaseSyncLock()` ya no
+escriben los siete campos de fase: publican un comando en un único `std::atomic<int> phaseCmd`
+(0 nada, 1 soltar, 2 armar master 0, 3 armar master 1) y `processPhaseAlign()` lo consume con
+`exchange` **antes de cualquier guard**, para que una suelta pendiente se aplique aunque las bandejas
+estén paradas o sin cargar. Los dos sitios que soltaban desde dentro del callback usan
+`releaseSyncLockNow()`. Un solo atómico codifica comando y master para que el orden se preserve: con dos
+atómicos un arm y un release en el mismo bloque perdían la secuencia.
+
+Se descartó la opción A (volver atómicos los siete campos) porque quita la UB pero deja la carrera
+lógica: un `arm` del hilo de mensajes podía pisar un `Idle` del callback y el enganche se perdía en
+silencio.
+
+## Verificación
+
+`cmake --build build -j 8` (Release, worktree `/tmp/dnp-rel170`): 0 errores, **0 warnings en `src/`**. El
+único warning es el del dylib de ONNX (`building for macOS-13.3, but linking with dylib
+'@rpath/libonnxruntime.1.dylib' which was built for newer version 14.0`), preexistente.
+
+Relanzada: PID 95921, viva a los 20 s, sin crash log nuevo (el más reciente sigue siendo
+`DiscNativePro-2026-12-16-203109.ips`).
+
+**No verificado**: el comportamiento visual del SYNC. Requiere dos pistas cargadas y pulsar el botón, que
+no se puede automatizar desde acá. Checklist entregado al usuario: enganchar (azul en el esclavo),
+soltar por toggle / carga de pista / fader de pitch / TEMPO BLEND (neutro, sin ámbar), sync no aplicable
+(ámbar 0,8 s) y rearme de fase con el fader al centro.
+
+## Release 1.7.0
+
+- `CMakeLists.txt`: `project(... VERSION 1.7.0)`.
+- `docs/manual_usuario.md`: SYNC continuo (indicador, cuatro caminos de suelta, ámbar solo para no
+  aplicable), Magic Cues v2 por secciones con ajuste al compás y el descarte de cues repetidos, detector
+  de BPM (flujo espectral + autocorrelación, 60–200, TBPM del ID3), carpetas recordadas y última
+  unidad USB, color por stem, porcentaje en el badge y DirectML en Windows.
+- `README.md`: bullets «Desde v1.7.0» en decks, stems y biblioteca USB.
+
+Fuera del release, a propósito: **P96** (modal de estrellas) sigue sin commitear en la rama del usuario.

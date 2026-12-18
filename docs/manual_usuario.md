@@ -44,6 +44,9 @@ aparezca en los próximos inicios; si después querés volver a verlo, usá
 
 - **Importar**: botón de carpeta o arrastrar carpetas/archivos al árbol.
   Formatos soportados: WAV, MP3, FLAC, AIFF, M4A/AAC, OGG.
+- **Carpetas recordadas**: desde **1.7.0** las carpetas que importaste y la
+  última unidad y carpeta de la pestaña **Pendrive / USB** se guardan entre
+  arranques, así que no hay que volver a abrirlas a mano.
 - El árbol lateral organiza por carpetas y **su borde derecho se arrastra** para
   ensancharlo o achicarlo (160–420 px); el ancho queda guardado entre sesiones.
 - La tabla muestra BPM, tonalidad, álbum, duración y estado de análisis. Cada
@@ -54,6 +57,11 @@ aparezca en los próximos inicios; si después querés volver a verlo, usá
   refleja también en la biblioteca y en la cola Automix. Los cambios de pitch
   no reemplazan el BPM original guardado; esta sincronización no modifica el
   detector ni garantiza que el tempo estimado sea musicalmente correcto.
+- **Detección de BPM**: desde **1.7.0** el tempo se estima por flujo espectral y
+  autocorrelación sobre los primeros 2 minutos de la pista, con refinamiento de
+  la fase del primer golpe. El rango de búsqueda es **60–200 BPM**. Si el archivo
+  trae el frame **TBPM** de ID3 y está dentro de ese rango, ese valor reemplaza
+  al estimado.
 - **Valoración**: columna de 5 estrellas. Clic sobre la estrella N puntúa la
   pista con N (0–5) y se guarda por archivo; el clic derecho no puntúa, abre el
   menú de la fila.
@@ -103,7 +111,17 @@ aparezca en los próximos inicios; si después querés volver a verlo, usá
 ## Decks
 
 - **Play/Cue/Sync**: transporte estándar. Sync ajusta el tempo contra el otro
-  deck (usando el BPM detectado).
+  deck (usando el BPM detectado) y además alinea la fase del beat.
+- **SYNC continuo**: desde **1.7.0** el enganche no se pierde al tocar el pitch.
+  Mientras el botón **SYNC** está en azul, esa bandeja sigue al master en tempo y
+  en fase, aunque el master cambie de tempo con su propio fader. El azul es
+  persistente y se pinta solo en la bandeja **esclava**: el master es la
+  referencia y queda neutro. El enganche se suelta por cuatro caminos —pulsar
+  SYNC de nuevo en la misma bandeja, cargar una pista en la bandeja enganchada,
+  mover el fader de pitch del esclavo, o apagar **TEMPO BLEND**— y en todos el
+  botón vuelve a neutro, sin destello. El ámbar queda reservado para cuando el
+  sync no se puede aplicar (la otra bandeja está vacía o sin BPM válido) y dura
+  menos de un segundo.
 - **Pitch (fader)**: cambia el tempo. Con **KeyLock** activado el tono se
   mantiene; sin keylock el tono acompaña el tempo. El rango por defecto es
   **±10 %** (elegible en Ajustes), así SYNC llega a diferencias de tempo mayores
@@ -150,11 +168,17 @@ aparezca en los próximos inicios; si después querés volver a verlo, usá
   relevo entre decks: el deck se detiene en el borde de sección y el otro
   arranca si también estaba armado. Cargar otra pista o hacer seek limpia la
   cola.
-- **Magic Cues**: con el preset activo, los primeros hot cues se asignan solos
-  a partir de las secciones y la actividad vocal (intro, primera voz, drop,
-  outro…). El botón **«MAG»** junto a los pads (azul = activo en esa pista) lo
-  enciende o apaga; fijar o borrar un cue manual desactiva Magic en esa pista.
-  El comportamiento al cargar se elige en **Ajustes → General → Magic Cues**.
+- **Magic Cues**: con el preset activo, los hot cues se asignan solos a partir de
+  las secciones detectadas y la actividad vocal, en este orden: intro, primera
+  voz, buildup, drop, estribillo, puente, outro, y dos puntos de salida (16 y 8
+  compases antes del final). Cada cue se ajusta al compás más cercano usando el
+  BPM y el primer golpe detectados, así caen sobre el grid y no en el instante
+  exacto del cambio de sección. Si dos cues caen en el mismo punto, el segundo se
+  descarta y el pad queda vacío; lo mismo pasa con el pad de intro cuando la
+  pista arranca en 0. El botón **«MAG»** junto a los pads (azul = activo en esa
+  pista) lo enciende o apaga; fijar o borrar un cue manual desactiva Magic en esa
+  pista. El comportamiento al cargar se elige en **Ajustes → General → Magic
+  Cues**.
 - **Tonalidad por tramos**: el badge KEY del deck muestra la clave del tramo
   actual; si difiere de la clave dominante de la pista antepone **«Δ»** y
   resalta el borde (el tooltip muestra ambas claves).
@@ -219,11 +243,18 @@ USB, no solo en Mis Archivos):
   apagarlo se corta la separación y se libera su memoria, así que tener una pista
   cargada y pausada no consume CPU ni RAM. Si la separación ya había terminado, lo
   que quedó en RAM se conserva a propósito para que volver a encender sea
-  instantáneo.
+  instantáneo. Desde **1.7.0** cada stem tiene además su propio color, que se
+  apaga con más contraste cuando el stem está en OFF.
 - Ajustes → General → modo de stems se aplica a **todos** los decks, incluido el
   preview que suena desde la biblioteca; antes hacía falta reiniciar la app para
   que el preview cambiara de modo.
-- El estado de separación se ve en la biblioteca (badge) y en Ajustes.
+- El estado de separación se ve en la biblioteca (badge) y en Ajustes. En la
+  tabla y en la cola Automix el badge muestra **STEMS** cuando la pista ya está
+  separada y **SEP N %** mientras se está procesando.
+- **Aceleración por GPU en Windows**: desde **1.7.0** el Modo Rápido (2 stems)
+  usa **DirectML** cuando hay una GPU compatible, y cae a CPU si no está
+  disponible. El estado queda anotado en un fichero junto al ejecutable, porque
+  el log de la app todavía no escribe a disco.
 - Desde **v1.5.0**, todos los instaladores y paquetes oficiales incluyen **ambos
   modelos**: 2-stem (33 MB) y 4-stem (171 MB). Ambos modos funcionan **sin internet**;
   el Modo Completo necesita precalcular cada pista, pero no descargar el modelo.

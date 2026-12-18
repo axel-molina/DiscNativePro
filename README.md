@@ -11,6 +11,7 @@
   - Jog wheels interactivos con simulación de vinilo, scratch y pitch bend.
   - Detección precisa de BPM y beat grid en tiempo real.
   - Hot Cues, loops automáticos cuantizados y sincronización inteligente (Sync).
+  - Desde **v1.7.0**: **SYNC continuo** —la bandeja enganchada sigue al master en tempo y fase aunque el master cambie de tempo, con indicador azul persistente en el esclavo y suelta por toggle, carga de pista, fader de pitch o TEMPO BLEND— y **Magic Cues v2** por secciones (intro, primera voz, buildup, drop, estribillo, puente, outro y dos puntos de salida), con cada cue ajustado al compás más cercano. El detector de BPM pasó a flujo espectral + autocorrelación (60–200 BPM, con el frame TBPM del ID3 cuando existe).
   - Desde **v1.6.0**: **8 hot cues con color por pista**, **Magic Cues** (preset automático de cues desde la estructura de la pista), **Phrase Loop/Jump** («SEC» / «JMP») sobre **secciones estimadas** (intro, verso, drop, outro…), badge KEY con la tonalidad del tramo («Δ» cuando difiere de la clave dominante) y cola de **acciones programadas**: Cmd/Ctrl+clic en una sección para saltar, Shift+clic en un stem para cambiarlo en el borde de sección y Shift+clic en PLAY para el relevo entre decks.
   - Región de loop marcada en la onda central y el overview; pitch bend momentáneo (+/−) mientras se mantiene apretado; rango de pitch por defecto ±10 %.
   - **Modo Ondas** (waves de precisión): dos formas de onda panorámicas conmutables desde la barra superior, con beat grid real por pista y numeración `compás.beat`, zoom compartido con la rueda, arrastre relativo que no salta la aguja y medidor de fase entre bandejas. Desde **v1.6.0** la franja del deck es más alta para que la fila **KEY / BEAT GRID** quede siempre legible.
@@ -29,6 +30,7 @@
   - **Modo Completo (4 stems)**: VOC/DRM/BAS/OTH precalculados en background, con encolado de carpetas enteras y precálculo de biblioteca.
   - Botón ON/OFF por stem y uno general; estado visible en la biblioteca y en Ajustes.
   - Desde **v1.6.1**: apagar STEMS corta la separación y libera su memoria, y los dos motores de ONNX Runtime corren sin *spinning* de hilos — una pista cargada y en pausa deja de consumir medio núcleo y ~170 MB por bandeja. En Windows y Linux la caché de stems se reubicó a `%APPDATA%\DiscNativePro\` y `~/.config/DiscNativePro/`, con migración automática de lo ya separado.
+  - Desde **v1.7.0**: el Modo Rápido usa **DirectML (GPU) en Windows**, con fallback a CPU y el estado anotado en un fichero junto al ejecutable; los botones de stem tienen **color por stem** y el badge de la tabla y de la cola Automix muestra el **porcentaje de separación** mientras procesa.
   - Desde **v1.5.0**, todos los instaladores y paquetes oficiales incluyen **ambos modelos**: 2-stem (33 MB) y 4-stem (171 MB). Los dos modos funcionan **sin internet**; el Completo requiere precalcular cada pista. Las descargas de **Ajustes → General → Stems** quedan como recuperación para instalaciones incompletas o builds propias.
 
 - **Integración de Video DJ con YouTube**:
@@ -48,7 +50,7 @@
   - Desde **v1.5.2**, al terminar el análisis de una bandeja, el BPM base se actualiza también en la biblioteca y en la cola Automix, sin guardar los cambios de pitch como BPM original.
   - Editor de BPM / beat grid por clic derecho, con audición por preview sin necesidad de cargar la pista a una bandeja.
   - Ordenamiento por cualquier columna (texto natural, BPM/duración numéricos, KEY en Camelot) y **valoración por estrellas** (0–5) guardada por archivo. Desde **v1.6.0**, columna **ESTRUCTURA** (firma de secciones con icono de color, análisis en segundo plano) y selector **«COLUMNAS»** para mostrar u ocultar columnas.
-  - **Biblioteca USB**: árbol jerárquico de discos y carpetas, sidebar arrastrable y persistido, orden por columnas y navegación/carga completa desde la controladora.
+  - **Biblioteca USB**: árbol jerárquico de discos y carpetas, sidebar arrastrable y persistido, orden por columnas y navegación/carga completa desde la controladora. Desde **v1.7.0**, las carpetas importadas y la última unidad/carpeta de la vista USB se recuerdan entre arranques.
   - **Automix**: cola reordenable por arrastre con mezcla automática y **AutoMix IA**; panel redimensionable y ocultable, disponible también en la vista USB.
   - Menú contextual para **eliminar archivos del disco** y borrado de la caché temporal de YouTube (tope de 500 MB, se limpia al cerrar).
   - **Descargas de YouTube**: el botón Descargar distingue **Listo** (caché temporal) de **Guardado** (en disco) y desde **v1.5.1** la pista entra al instante en **Biblioteca → Descargas**, sin reiniciar. La carpeta por defecto es `~/Music/DiscNativePro/Downloads` y se cambia en **Ajustes → General**.
