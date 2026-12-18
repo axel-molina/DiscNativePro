@@ -253,7 +253,8 @@ void LibraryCacheManager::updateGrid(const juce::File& file, double gridBpm, dou
         requestSave(); // A3
 }
 
-void LibraryCacheManager::updateSilence(const juce::File& file, double startSecs, double endSecs)
+void LibraryCacheManager::updateSilenceAndGain(const juce::File& file, double startSecs,
+                                                double endSecs, double gainDb, bool gainValid)
 {
     const auto path = file.getFullPathName();
     {
@@ -269,12 +270,16 @@ void LibraryCacheManager::updateSilence(const juce::File& file, double startSecs
         }
         it->second.silenceStart = startSecs;
         it->second.silenceEnd = endSecs;
+        it->second.replayGainDb = gainDb;
+        it->second.replayGainValid = gainValid;
+        it->second.audioMetaVersion = audioMetaAlgoVersion;
         isDirty = true;
     }
     requestSave();
 }
-
-void LibraryCacheManager::updateReplayGain(const juce::File& file, double gainDb)
+void LibraryCacheManager::updateSeratoImport(const juce::File& file,
+        const std::array<juce::String, 8>& labels,
+        const std::vector<std::pair<double, double>>& loops)
 {
     const auto path = file.getFullPathName();
     {
@@ -288,11 +293,14 @@ void LibraryCacheManager::updateReplayGain(const juce::File& file, double gainDb
             meta.fileSizeBytes = file.getSize();
             it = cache.emplace(path, std::move(meta)).first;
         }
-        it->second.replayGainDb = gainDb;
+        it->second.seratoImported = true;
+        it->second.hotCueLabels = labels;
+        it->second.seratoLoops = loops;
         isDirty = true;
     }
     requestSave();
 }
+
 void LibraryCacheManager::updateHotCues(const juce::File& file, const std::array<double, 8>& hotCues)
 {
     auto path = file.getFullPathName();
@@ -549,12 +557,22 @@ void LibraryCacheManager::loadCache()
                 meta.gridFirstBeatOffset = static_cast<double>(itemObj->getProperty("gridOffset"));
                 meta.silenceStart = static_cast<double>(itemObj->getProperty("silenceStart"));
                 meta.silenceEnd = static_cast<double>(itemObj->getProperty("silenceEnd"));
-                meta.replayGainDb = static_cast<double>(itemObj->getProperty("replayGainDb"));                if (auto* hcArr = itemObj->getProperty("hotCues").getArray())
+                meta.replayGainDb = static_cast<double>(itemObj->getProperty("replayGainDb"));
+                meta.replayGainValid = static_cast<bool>(itemObj->getProperty("replayGainValid"));
+                meta.audioMetaVersion = static_cast<int>(itemObj->getProperty("audioMetaVersion"));                if (auto* hcArr = itemObj->getProperty("hotCues").getArray())
                 {
                     // F1: las cachés viejas de 4 cues cargan y completan con 0.
                     for (int i = 0; i < 8 && i < (int)hcArr->size(); ++i)
                         meta.hotCues[static_cast<size_t>(i)] = static_cast<double>((*hcArr)[i]);
                 }
+                meta.seratoImported = static_cast<bool>(itemObj->getProperty("seratoImported"));
+                if (auto* lab = itemObj->getProperty("hotCueLabels").getArray())
+                    for (int i = 0; i < 8 && i < (int) lab->size(); ++i)
+                        meta.hotCueLabels[(size_t) i] = (*lab)[i].toString();
+                if (auto* lp = itemObj->getProperty("seratoLoops").getArray())
+                    for (const auto& v : *lp)
+                        if (auto* pair = v.getArray(); pair != nullptr && pair->size() == 2)
+                            meta.seratoLoops.emplace_back((double) (*pair)[0], (double) (*pair)[1]);
                 meta.stemsStatus = itemObj->getProperty("stemsStatus").toString();
                 meta.stemsDir = normalizeStemsDir(itemObj->getProperty("stemsDir").toString());
                 const auto finiteNumber = [](const juce::var& value)
@@ -744,10 +762,23 @@ void LibraryCacheManager::saveCache()
         itemObj->setProperty("gridOffset", meta.gridFirstBeatOffset);
         itemObj->setProperty("silenceStart", meta.silenceStart);
         itemObj->setProperty("silenceEnd", meta.silenceEnd);
-        itemObj->setProperty("replayGainDb", meta.replayGainDb);        juce::Array<juce::var> hcArr;
+        itemObj->setProperty("replayGainDb", meta.replayGainDb);
+        itemObj->setProperty("replayGainValid", meta.replayGainValid);
+        itemObj->setProperty("audioMetaVersion", meta.audioMetaVersion);        juce::Array<juce::var> hcArr;
         for (const auto hc : meta.hotCues)
             hcArr.add(hc);
         itemObj->setProperty("hotCues", hcArr);
+        itemObj->setProperty("seratoImported", meta.seratoImported);
+        juce::Array<juce::var> labArr;
+        for (const auto& l : meta.hotCueLabels) labArr.add(l);
+        itemObj->setProperty("hotCueLabels", labArr);
+        juce::Array<juce::var> loopArr;
+        for (const auto& lp : meta.seratoLoops)
+        {
+            juce::Array<juce::var> p; p.add(lp.first); p.add(lp.second);
+            loopArr.add(p);
+        }
+        itemObj->setProperty("seratoLoops", loopArr);
         itemObj->setProperty("stemsStatus", meta.stemsStatus);
         itemObj->setProperty("stemsDir", meta.stemsDir);
         juce::Array<juce::var> sections;

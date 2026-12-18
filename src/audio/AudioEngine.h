@@ -83,6 +83,9 @@ public:
 
     // Autoplay al cargar: reproduce la pista al cargarla en la bandeja.
     // Persistido en settings.json; por defecto activado (true).
+    // ReplayGain 2 por pista (desactivado por defecto, settings.json "replayGain").
+    void setReplayGainEnabled(bool enabled);
+    bool isReplayGainEnabled() const { return replayGainEnabled.load(); }
     void setAutoplayOnLoadEnabled(bool enabled);
     bool isAutoplayOnLoadEnabled() const { return autoplayOnLoadEnabled.load(); }
     // One-shot pitch match: deckIndex takes the current BPM of the other deck.
@@ -168,6 +171,7 @@ private:
     std::atomic<bool> previewActive { false }; // P45: deck de previsualización
     std::atomic<bool> loadLockEnabled { false };
     std::atomic<bool> autoplayOnLoadEnabled { true };
+    std::atomic<bool> replayGainEnabled { false };
     std::atomic<float> currentCrossfaderVal { 0.0f };
     enum class CrossfaderZone { Deck1, Center, Deck2 };
     CrossfaderZone lastCrossfaderZone { CrossfaderZone::Center };

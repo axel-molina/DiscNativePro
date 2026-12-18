@@ -6,7 +6,7 @@
 // Mixxx (GPL-2.0-or-later, src/library/searchqueryparser.cpp):
 //   - palabras sueltas: coincidencia parcial en titulo/artista/album
 //   - campo:valor para filtrar (title/t, artist/a, album/al, key/k,
-//     bpm/b, duration/du, rating/r, folder/dir, path, type/ext, id, structure)
+//     bpm/b, duration/du, rating/r, folder/dir, path, type/ext, structure)
 //   - key/k admite notacion musical o Camelot; con ~key: busca claves compatibles
 //     (misma, relativa mayor/menor y vecinas +-1 en la rueda)
 //   - texto entre comillas ("artist:\"Daft Punk\"")
@@ -25,7 +25,6 @@ namespace LibrarySearch
         juce::String key;
         juce::String folder;
         juce::String filePath;
-        juce::String id;
         juce::String structure;
         double bpm { 0.0 };
         double duration { 0.0 };

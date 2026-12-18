@@ -1,8 +1,7 @@
 #include "LibraryComponent.h"
 #include "LibrarySearchQuery.h"
 #include "../services/SeratoImport.h"
-#include "../audio/SilenceDetector.h"
-#include "../audio/ReplayGain.h"
+#include "../audio/AudioMetaAnalyzer.h"
 #include "DjLookAndFeel.h"
 #include "BpmFormat.h"
 #include "DeckComponent.h"
@@ -998,17 +997,15 @@ public:
                         }
                     }
 
-                    // Silencio inicial/final y ganancia ReplayGain 2 (si la cache aun no los tiene).
-                    if (!threadShouldExit() && (!haveCache || cachedMeta.silenceEnd <= 0.0
-                                                || cachedMeta.replayGainDb == 0.0))
+                    // Silencio inicial/final + ReplayGain 2 en un solo recorrido del audio,
+                    // solo si la cache no tiene esta version del analisis.
+                    if (!threadShouldExit()
+                        && (!haveCache || cachedMeta.audioMetaVersion != LibraryCacheManager::audioMetaAlgoVersion))
                     {
-                        auto silence = SilenceDetector::analyze(*reader);
-                        if (silence.valid && nextFile.existsAsFile())
-                            LibraryCacheManager::getInstance().updateSilence(
-                                nextFile, silence.firstSoundSecs, silence.lastSoundSecs);
-                        auto rg = ReplayGain::analyze(*reader);
-                        if (rg.valid && nextFile.existsAsFile())
-                            LibraryCacheManager::getInstance().updateReplayGain(nextFile, rg.gainDb);
+                        const auto am = AudioMeta::analyze(*reader);
+                        if (nextFile.existsAsFile())
+                            LibraryCacheManager::getInstance().updateSilenceAndGain(
+                                nextFile, am.silenceStart, am.silenceEnd, am.gainDb, am.gainValid);
                     }
 
                     if (callback && !threadShouldExit())
@@ -2008,25 +2005,39 @@ void LibraryComponent::scanDownloadsFolder()
 
 namespace
 {
-    // Importa los tags de Serato de la pista si la cache no tiene ya datos
-    // propios: hot cues ("Serato Markers2") y beatgrid ("Serato BeatGrid").
-    // No pisa cues manuales ni grid editado.
+    // Importa los tags de Serato de la pista una sola vez: hot cues y loops
+    // ("Serato Markers2") y beatgrid ("Serato BeatGrid"). No pisa cues manuales
+    // ni grid editado, y no se repite si el usuario borra sus cues despues.
     void importSeratoCuesIfMissing (const juce::File& file)
     {
         CachedTrackMetadata meta;
         const bool have = LibraryCacheManager::getInstance().getTrack (file, meta);
+        if (have && meta.seratoImported)
+            return;
+
+        SeratoImport::MarkerData md;
+        const bool haveMarkers = SeratoImport::readMarkers (file, md);
 
         bool haveCues = false;
         if (have)
             for (double c : meta.hotCues)
                 if (c > 0.0) { haveCues = true; break; }
 
-        if (! haveCues)
+        bool importedCues = false;
+        if (! haveCues && haveMarkers)
         {
-            std::array<double, 8> cues {};
-            if (SeratoImport::readHotCues (file, cues))
-                LibraryCacheManager::getInstance().updateHotCues (file, cues);
+            for (double c : md.cueSeconds)
+                if (c > 0.0) { importedCues = true; break; }
+            if (importedCues)
+                LibraryCacheManager::getInstance().updateHotCues (file, md.cueSeconds);
         }
+
+        std::vector<std::pair<double, double>> loops;
+        for (const auto& lp : md.loops)
+            loops.emplace_back (lp.startSecs, lp.endSecs);
+        // Las etiquetas solo se asocian si los cues importados son los de Serato.
+        const std::array<juce::String, 8> labels = importedCues ? md.cueLabels : std::array<juce::String, 8> {};
+        LibraryCacheManager::getInstance().updateSeratoImport (file, labels, loops);
 
         if (! have || meta.gridBpm <= 0.0)
         {
@@ -2366,7 +2377,6 @@ void LibraryComponent::filterTracks(const juce::String& query)
             f.bpm = t.bpm;
             f.duration = t.duration;
             f.rating = t.rating;
-            f.id = t.id;
             f.structure = t.structureSignature;
             if (! LibrarySearch::matches (f, query))
                 continue;

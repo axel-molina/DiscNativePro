@@ -92,6 +92,7 @@ private:
 
     juce::Label generalSectionDeck;
     juce::ToggleButton loadLockToggle;
+    juce::ToggleButton replayGainToggle;
     juce::ToggleButton autoplayOnLoadToggle;
     juce::Label jogModeLabel;
     juce::ComboBox jogModeCombo;

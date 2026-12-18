@@ -412,6 +412,15 @@ void SettingsModalComponent::setupGeneralTab()
     };
     bodyContent.addChildComponent(autoplayOnLoadToggle);
 
+    replayGainToggle.setButtonText(LanguageManager::trUtf8("Normalizar volumen (ReplayGain 2, -18 LUFS)", "Normalize loudness (ReplayGain 2, -18 LUFS)"));
+    replayGainToggle.setTooltip(LanguageManager::trUtf8("Ajusta el volumen de cada pista a -18 LUFS (requiere analisis al escanear)", "Adjusts each track to -18 LUFS (needs analysis on scan)"));
+    replayGainToggle.setToggleState(audioEngine.isReplayGainEnabled(), juce::dontSendNotification);
+    replayGainToggle.setColour(juce::ToggleButton::textColourId, juce::Colours::white.withAlpha(0.85f));
+    replayGainToggle.onClick = [this]() {
+        audioEngine.setReplayGainEnabled(replayGainToggle.getToggleState());
+    };
+    bodyContent.addChildComponent(replayGainToggle);
+
     jogModeLabel.setText(juce::String::fromUTF8("Modo Jog Wheel:"), juce::dontSendNotification);
     jogModeLabel.setFont(juce::FontOptions(UiType::body, juce::Font::plain));
     jogModeLabel.setColour(juce::Label::textColourId, juce::Colour::fromRGB(160, 165, 180));
@@ -904,6 +913,7 @@ void SettingsModalComponent::refreshLanguage()
     generalSectionDeck.setText(LanguageManager::trUtf8("Comportamiento de Decks", "Deck Behavior"), juce::dontSendNotification);
     loadLockToggle.setButtonText(LanguageManager::trUtf8("Protección de carga (Load Lock): Bloquear carga si el deck reproduce en vivo", "Load Lock: Prevent loading tracks into playing decks"));
     autoplayOnLoadToggle.setButtonText(LanguageManager::trUtf8("Reproducir al cargar (Autoplay en bandeja)", "Autoplay on load"));
+    replayGainToggle.setButtonText(LanguageManager::trUtf8("Normalizar volumen (ReplayGain 2, -18 LUFS)", "Normalize loudness (ReplayGain 2, -18 LUFS)"));
     jogModeLabel.setText(LanguageManager::trUtf8("Modo Jog Wheel:", "Jog Wheel Mode:"), juce::dontSendNotification);
     int curJog = jogModeCombo.getSelectedId();
     jogModeCombo.clear(juce::dontSendNotification);
@@ -2295,6 +2305,7 @@ void SettingsModalComponent::setupSearchIndex()
     add(0, "Idioma de la interfaz", "Interface language", &languageCombo);
     add(0, "Protección de carga (Load Lock)", "Load Lock", &loadLockToggle);
     add(0, "Reproducir al cargar (autoplay)", "Autoplay on load", &autoplayOnLoadToggle);
+    add(0, "Normalizar volumen (ReplayGain)", "ReplayGain normalization", &replayGainToggle);
     add(0, "Modo del jog wheel", "Jog wheel mode", &jogModeCombo);
     add(0, "Rango de pitch por defecto", "Default pitch range", &pitchRangeCombo);
     add(0, "Auto-CUE (primer beat al cargar)", "Auto-CUE (first beat on load)", &autoCueToggle);
@@ -3179,6 +3190,7 @@ void SettingsModalComponent::updateTabVisibility()
     generalSectionDeck.setVisible(isGeneral);
     loadLockToggle.setVisible(isGeneral);
     autoplayOnLoadToggle.setVisible(isGeneral);
+    replayGainToggle.setVisible(isGeneral);
     jogModeLabel.setVisible(isGeneral);
     jogModeCombo.setVisible(isGeneral);
     pitchRangeLabel.setVisible(isGeneral);
@@ -3772,6 +3784,8 @@ void SettingsModalComponent::resized()
         loadLockToggle.setBounds(gArea.removeFromTop(22));
         gArea.removeFromTop(4);
         autoplayOnLoadToggle.setBounds(gArea.removeFromTop(22));
+        gArea.removeFromTop(4);
+        replayGainToggle.setBounds(gArea.removeFromTop(22));
         gArea.removeFromTop(4);
 
         auto row1 = gArea.removeFromTop(24);

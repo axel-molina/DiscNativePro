@@ -280,8 +280,6 @@ namespace
                 if (want.startsWithChar ('.')) want = want.substring (1);
                 r = ext == want;
             }
-            else if (field == "id")
-                r = equalsCI (f.id, stripQuotes (value));
             else if (field == "structure")
                 r = containsCI (f.structure, stripQuotes (value));
             else
