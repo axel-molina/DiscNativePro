@@ -6374,3 +6374,28 @@ soltar por toggle / carga de pista / fader de pitch / TEMPO BLEND (neutro, sin �
 - `README.md`: bullets «Desde v1.7.0» en decks, stems y biblioteca USB.
 
 Fuera del release, a propósito: **P96** (modal de estrellas) sigue sin commitear en la rama del usuario.
+
+## CI y publicación
+
+Run de release `50244092635` (tag `v1.7.0`), los cuatro jobs en verde: Windows x64 10m37s, Linux x64
+6m52s, macOS Universal 4h08m42s, Publish Official Release 1m53s. Publicada el 2026-12-18 a las 11:08:06Z
+con los siete assets de siempre (Windows Setup.exe + msix, macOS dmg + Universal.zip, Linux tar.gz +
+AppImage + deb).
+
+`appcast.xml` quedó commiteado en `main` por el job de publicación (`b34f029 ci: appcast.xml para
+v1.7.0`): item «Version 1.7.0» con `sparkle:edSignature` y `length="162533109"`, que coincide con el
+tamaño del `DiscNativePro-macOS-Universal.zip` publicado.
+
+### Crash de apagado visto en el RC (no atribuido a P97)
+
+`DiscNativePro-2026-12-18-034605.ips` (03:46:05, PID 95921, build con A1/A2): SIGABRT por
+`__cxa_pure_virtual` en `juce::ListBox::RowComponent::RowAccessibilityHandler::getCurrentState()`,
+alcanzado desde `~AccessibilityHandler` → `giveAwayFocus()` → `getParent()` durante
+`~LibraryComponent` → `~ListBox` → `~TableListBox::Header` → `~Component`, es decir en el apagado de la
+app. La pila no tiene un solo frame de P97.
+
+No se pudo reproducir: el apagado limpio del build 1.7.0 y el apagado con un cliente de accesibilidad
+real adjunto (walker `AXUIElement`, `AXIsProcessTrusted: true`, 96 elementos visitados) salieron sin
+crash log nuevo. El disparador requiere handlers de accesibilidad de fila vivos al apagar. Queda sin
+establecer si es preexistente: los PRs #12/#14 y el badge de stems tocaron la tabla en este ciclo, y no
+se probó v1.6.1 con un cliente AX. Follow-up pendiente, fuera de este release.
