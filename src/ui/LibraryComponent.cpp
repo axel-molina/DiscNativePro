@@ -2844,13 +2844,19 @@ void LibraryComponent::showTrackContextMenu(int rowNumber)
     const auto& store = PlaylistStore::getInstance();
     auto playlists = store.getPlaylists();
 
-    enum { idEditGrid = 3, idRemove = 1, idNew = 2, idDeleteFile = 4, idFirstPlaylist = 100 };
+    enum { idEditGrid = 3, idRemove = 1, idNew = 2, idDeleteFile = 4, idReanalyze = 5, idReanalyzeFolder = 6, idFirstPlaylist = 100 };
 
     juce::PopupMenu m;
     // P45 (Notion #21): edición de BPM/beat grid estilo Virtual DJ — aplica
     // sobre la fila clicada (editor mono-pista), sin cargar la bandeja.
     m.addItem(idEditGrid,
               LanguageManager::trUtf8("Editar BPM / beat grid", "Edit BPM / beat grid"),
+              true, false);
+    m.addItem(idReanalyze,
+              LanguageManager::trUtf8("Reanalizar pista (BPM, grid, secciones)", "Re-analyze track (BPM, grid, sections)"),
+              true, false);
+    m.addItem(idReanalyzeFolder,
+              LanguageManager::trUtf8("Reanalizar carpeta entera", "Re-analyze whole folder"),
               true, false);
     if (inPlaylistView)
         m.addItem(idRemove,
@@ -2880,7 +2886,31 @@ void LibraryComponent::showTrackContextMenu(int rowNumber)
     m.addSubMenu(LanguageManager::trUtf8("Añadir a playlist", "Add to playlist"), plMenu);
 
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withMousePosition(),
-        [this, inPlaylistView, itemToPlaylist, tracks, clickedFile = filteredTracks[static_cast<size_t>(rowNumber)].file](int result) {
+        [this, inPlaylistView, itemToPlaylist, tracks, clickedFile = filteredTracks[static_cast<size_t>(rowNumber)].file,
+         clickedFolder = filteredTracks[static_cast<size_t>(rowNumber)].folder](int result) {
+            // Invalida el analisis automatico y lo vuelve a encolar (no toca cues ni
+            // grid manual). Carpeta = pistas con el mismo origen de biblioteca.
+            if (result == idReanalyze && bpmScanner != nullptr)
+            {
+                for (const auto& t : tracks)
+                {
+                    if (t.isDemo) continue;
+                    LibraryCacheManager::getInstance().invalidateAnalysis(t.file);
+                    bpmScanner->queueTrack(t.file);
+                }
+                return;
+            }
+            if (result == idReanalyzeFolder && bpmScanner != nullptr)
+            {
+                for (const auto& t : allTracks)
+                {
+                    if (t.isDemo || t.folder != clickedFolder) continue;
+                    LibraryCacheManager::getInstance().invalidateAnalysis(t.file);
+                    bpmScanner->queueTrack(t.file);
+                }
+                return;
+            }
+
             // P45 (Notion #21): editar BPM/beat grid de la fila clicada.
             if (result == idEditGrid && onEditTrackGrid)
             {
