@@ -1993,20 +1993,35 @@ void LibraryComponent::scanDownloadsFolder()
 
 namespace
 {
-    // Si la pista no tiene hot cues propios en cache, intenta importarlos de los
-    // tags de Serato ("Serato Markers2"). No pisa cues manuales existentes.
+    // Importa los tags de Serato de la pista si la cache no tiene ya datos
+    // propios: hot cues ("Serato Markers2") y beatgrid ("Serato BeatGrid").
+    // No pisa cues manuales ni grid editado.
     void importSeratoCuesIfMissing (const juce::File& file)
     {
         CachedTrackMetadata meta;
         const bool have = LibraryCacheManager::getInstance().getTrack (file, meta);
+
+        bool haveCues = false;
         if (have)
-        {
             for (double c : meta.hotCues)
-                if (c > 0.0) return;
+                if (c > 0.0) { haveCues = true; break; }
+
+        if (! haveCues)
+        {
+            std::array<double, 8> cues {};
+            if (SeratoImport::readHotCues (file, cues))
+                LibraryCacheManager::getInstance().updateHotCues (file, cues);
         }
-        std::array<double, 8> cues {};
-        if (SeratoImport::readHotCues (file, cues))
-            LibraryCacheManager::getInstance().updateHotCues (file, cues);
+
+        if (! have || meta.gridBpm <= 0.0)
+        {
+            double bpm = 0.0, firstBeat = 0.0;
+            if (SeratoImport::readBeatGrid (file, bpm, firstBeat))
+            {
+                LibraryCacheManager::getInstance().updateGrid (file, bpm, firstBeat);
+                LibraryCacheManager::getInstance().updateBpmAndKey (file, bpm, {}, 0.0);
+            }
+        }
     }
 }
 TrackItem LibraryComponent::addTrack(const juce::File& file, const juce::String& folderTag, const juce::String& rootFolder, bool isDemo)

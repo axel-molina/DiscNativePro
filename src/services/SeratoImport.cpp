@@ -170,3 +170,104 @@ bool SeratoImport::readHotCues (const juce::File& file, std::array<double, 8>& c
     }
     return false;
 }
+
+namespace
+{
+    float readF32BE (const unsigned char* p)
+    {
+        const unsigned u = be32 (p);
+        float fv = 0.0f;
+        std::memcpy (&fv, &u, sizeof (fv));
+        return fv;
+    }
+
+    bool parseBeatGridPayload (const unsigned char* d, int n, double& bpm, double& firstBeatSecs)
+    {
+        if (n < 6) return false;
+        const unsigned version = ((unsigned) d[0] << 8) | d[1];
+        if (version != 0x0100) return false;
+        const unsigned numMarkers = be32 (d + 2);
+        if (numMarkers == 0) return false;
+        if ((double) 6 + (double) numMarkers * 8.0 > (double) n) return false;
+
+        firstBeatSecs = (double) readF32BE (d + 6);
+        if (! (firstBeatSecs >= 0.0)) return false;
+
+        const unsigned char* term = d + 6 + (numMarkers - 1) * 8;
+        const double termPos = (double) readF32BE (term);
+        const double b = (double) readF32BE (term + 4);
+        if (! (termPos >= 0.0) || ! (b > 0.0))
+            return false;
+        bpm = b;
+        return true;
+    }
+}
+
+bool SeratoImport::readBeatGrid (const juce::File& file, double& bpm, double& firstBeatSecs)
+{
+    bpm = 0.0;
+    firstBeatSecs = 0.0;
+    if (! file.existsAsFile()) return false;
+    std::unique_ptr<juce::FileInputStream> fis (file.createInputStream());
+    if (fis == nullptr) return false;
+    char hdr[10];
+    if (fis->read (hdr, 10) != 10) return false;
+    if (hdr[0] != 'I' || hdr[1] != 'D' || hdr[2] != '3') return false;
+    const int ver = (unsigned char) hdr[3];
+    if (ver < 3) return false;
+    const bool v4 = ver >= 4;
+    int total = (int) syncsafe ((const unsigned char*) hdr + 6);
+    total = juce::jmin (total, 2 * 1024 * 1024);
+    if (total <= 0) return false;
+    std::vector<char> buf ((size_t) total);
+    const int got = fis->read (buf.data(), total);
+    if (got <= 0) return false;
+    int pos = 0;
+    if ((hdr[5] & 0x40) != 0)
+    {
+        if (got < 4) return false;
+        const unsigned extSize = v4 ? syncsafe ((const unsigned char*) buf.data())
+                                    : be32 ((const unsigned char*) buf.data());
+        pos = v4 ? (int) extSize : (int) extSize + 4;
+        if (pos < 0 || pos > got) return false;
+    }
+    const auto* data = (const unsigned char*) buf.data();
+    while (pos + 10 <= got)
+    {
+        const char* id = buf.data() + pos;
+        if (id[0] == 0) break;
+        const unsigned size = v4 ? syncsafe (data + pos + 4) : be32 (data + pos + 4);
+        const unsigned avail = (unsigned) (got - pos - 10);
+        if (size == 0 || size > avail) break;
+        if (std::memcmp (id, "GEOB", 4) == 0)
+        {
+            const unsigned char* d = data + pos + 10;
+            const int n = (int) size;
+            if (n >= 4)
+            {
+                const int encoding = (int) d[0];
+                int p2 = 1;
+                while (p2 < n && d[p2] != 0) ++p2;
+                if (p2 < n)
+                {
+                    ++p2;
+                    juce::String fn = readId3Text (d, n, p2, encoding);
+                    juce::String description = readId3Text (d, n, p2, encoding);
+                    juce::ignoreUnused (fn);
+                    if (description == "Serato BeatGrid" && p2 < n)
+                    {
+                        double b = 0.0, fb = 0.0;
+                        if (parseBeatGridPayload (d + p2, n - p2, b, fb))
+                        {
+                            bpm = b;
+                            firstBeatSecs = fb;
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        pos += 10 + (int) size;
+    }
+    return false;
+}
