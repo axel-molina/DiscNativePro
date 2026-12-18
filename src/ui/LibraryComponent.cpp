@@ -1,4 +1,6 @@
 #include "LibraryComponent.h"
+#include "LibrarySearchQuery.h"
+#include "../services/SeratoImport.h"
 #include "DjLookAndFeel.h"
 #include "BpmFormat.h"
 #include "DeckComponent.h"
@@ -1988,6 +1990,25 @@ void LibraryComponent::scanDownloadsFolder()
     }
 }
 
+
+namespace
+{
+    // Si la pista no tiene hot cues propios en cache, intenta importarlos de los
+    // tags de Serato ("Serato Markers2"). No pisa cues manuales existentes.
+    void importSeratoCuesIfMissing (const juce::File& file)
+    {
+        CachedTrackMetadata meta;
+        const bool have = LibraryCacheManager::getInstance().getTrack (file, meta);
+        if (have)
+        {
+            for (double c : meta.hotCues)
+                if (c > 0.0) return;
+        }
+        std::array<double, 8> cues {};
+        if (SeratoImport::readHotCues (file, cues))
+            LibraryCacheManager::getInstance().updateHotCues (file, cues);
+    }
+}
 TrackItem LibraryComponent::addTrack(const juce::File& file, const juce::String& folderTag, const juce::String& rootFolder, bool isDemo)
 {
     // Fast O(1) duplicate check
@@ -2028,6 +2049,8 @@ TrackItem LibraryComponent::addTrack(const juce::File& file, const juce::String&
         if ((item.bpm <= 0.0 || item.key == "--" || item.key.isEmpty() || item.duration <= 0.0
              || sectionsMissing) && bpmScanner != nullptr)
             bpmScanner->queueTrack(file);
+        if (!isDemo)
+            importSeratoCuesIfMissing (file);
         return item;
     }
 
@@ -2154,6 +2177,9 @@ TrackItem LibraryComponent::addTrack(const juce::File& file, const juce::String&
     // estructura (el scanner deduplica archivos ya pendientes).
     if (! isDemo && bpmScanner != nullptr)
         bpmScanner->queueTrack(file);
+
+    if (!isDemo)
+        importSeratoCuesIfMissing (file);
 
     allTracks.push_back(item);
     return item;
@@ -2297,15 +2323,21 @@ void LibraryComponent::filterTracks(const juce::String& query)
         if (!matchesFolder)
             continue;
 
-        // 2. Check search query matching
+        // 2. Check search query matching (campos: bpm:, artist:, key:, ...)
         if (q.isNotEmpty())
         {
-            if (!t.title.toLowerCase().contains(q) &&
-                !t.artist.toLowerCase().contains(q) &&
-                !t.album.toLowerCase().contains(q))
-            {
+            LibrarySearch::TrackFields f;
+            f.title = t.title;
+            f.artist = t.artist;
+            f.album = t.album;
+            f.key = t.key;
+            f.folder = t.folder;
+            f.filePath = t.file.getFullPathName();
+            f.bpm = t.bpm;
+            f.duration = t.duration;
+            f.rating = t.rating;
+            if (! LibrarySearch::matches (f, query))
                 continue;
-            }
         }
 
         filteredTracks.push_back(t);

@@ -1,0 +1,172 @@
+#include "SeratoImport.h"
+
+#include <cstring>
+#include <vector>
+
+namespace
+{
+    unsigned syncsafe (const unsigned char* p)
+    {
+        return ((unsigned) p[0] << 21) | ((unsigned) p[1] << 14) | ((unsigned) p[2] << 7) | (unsigned) p[3];
+    }
+
+    unsigned be32 (const unsigned char* p)
+    {
+        return ((unsigned) p[0] << 24) | ((unsigned) p[1] << 16) | ((unsigned) p[2] << 8) | (unsigned) p[3];
+    }
+
+    // Avanza una cadena terminada en NUL segun la codificacion del texto ID3
+    // (0/3 = 1 byte de fin; 1/2 = 2 bytes de fin) y devuelve su contenido.
+    juce::String readId3Text (const unsigned char* d, int n, int& pos, int encoding)
+    {
+        const int start = pos;
+        if (encoding == 1 || encoding == 2)
+        {
+            for (; pos + 1 < n; pos += 2)
+            {
+                if (d[pos] == 0 && d[pos + 1] == 0)
+                {
+                    const int len = pos - start;
+                    pos += 2;
+                    return juce::String (juce::String::createStringFromData (
+                        (const char*) d + start, len));
+                }
+            }
+            pos = n;
+            return {};
+        }
+        for (; pos < n; ++pos)
+        {
+            if (d[pos] == 0)
+            {
+                const int len = pos - start;
+                ++pos;
+                return juce::String (juce::String::createStringFromData (
+                    (const char*) d + start, len));
+            }
+        }
+        pos = n;
+        return {};
+    }
+
+    bool parseMarkers2 (const unsigned char* d, int n, std::array<double, 8>& out)
+    {
+        if (n < 2 || d[0] != 0x01 || d[1] != 0x01)
+            return false;
+
+        juce::String b64;
+        for (int i = 2; i < n; ++i)
+        {
+            const auto c = (char) d[i];
+            if (c == '\n' || c == '\r' || c == ' ' || c == '\t') continue;
+            b64 << c;
+        }
+
+        juce::MemoryOutputStream mos;
+        if (! juce::Base64::convertFromBase64 (mos, b64))
+            return false;
+        const auto* data = (const unsigned char*) mos.getData();
+        const int size = (int) mos.getDataSize();
+        if (size < 2 || data[0] != 0x01 || data[1] != 0x01)
+            return false;
+
+        bool any = false;
+        int off = 2;
+        while (off < size)
+        {
+            int nul = off;
+            while (nul < size && data[nul] != 0) ++nul;
+            if (nul >= size) break;
+            const int nameLen = nul - off;
+            if (nameLen == 0) break; // fin de las entradas
+            const juce::String name ((const char*) data + off, (size_t) nameLen);
+            off = nul + 1;
+            if (off + 4 > size) break;
+            const unsigned entrySize = be32 (data + off);
+            off += 4;
+            if ((int) entrySize > size - off) break;
+            const unsigned char* e = data + off;
+            const int en = (int) entrySize;
+
+            if (name == "CUE" && en >= 13 && e[0] == 0 && e[6] == 0 && e[10] == 0 && e[11] == 0)
+            {
+                const int index = (int) e[1];
+                const unsigned posMs = be32 (e + 2);
+                if (index < 8)
+                {
+                    out[(size_t) index] = (double) posMs / 1000.0;
+                    any = true;
+                }
+            }
+            off += en;
+        }
+        return any;
+    }
+
+    bool parseGeob (const unsigned char* d, int n, std::array<double, 8>& out)
+    {
+        if (n < 4) return false;
+        const int encoding = (int) d[0];
+        int pos = 1;
+
+        // MIME (siempre Latin-1, terminador de 1 byte)
+        while (pos < n && d[pos] != 0) ++pos;
+        if (pos >= n) return false;
+        ++pos;
+
+        // Filename y description con la codificacion del frame
+        juce::String filename = readId3Text (d, n, pos, encoding);
+        juce::ignoreUnused (filename);
+        juce::String description = readId3Text (d, n, pos, encoding);
+        juce::ignoreUnused (description);
+        if (description != "Serato Markers2") return false;
+        if (pos >= n) return false;
+        return parseMarkers2 (d + pos, n - pos, out);
+    }
+} // namespace
+
+bool SeratoImport::readHotCues (const juce::File& file, std::array<double, 8>& cueSeconds)
+{
+    cueSeconds.fill (0.0);
+    if (! file.existsAsFile()) return false;
+    std::unique_ptr<juce::FileInputStream> fis (file.createInputStream());
+    if (fis == nullptr) return false;
+    char hdr[10];
+    if (fis->read (hdr, 10) != 10) return false;
+    if (hdr[0] != 'I' || hdr[1] != 'D' || hdr[2] != '3') return false;
+    const int ver = (unsigned char) hdr[3];
+    if (ver < 3) return false;
+    const bool v4 = ver >= 4;
+    int total = (int) syncsafe ((const unsigned char*) hdr + 6);
+    total = juce::jmin (total, 2 * 1024 * 1024);
+    if (total <= 0) return false;
+    std::vector<char> buf ((size_t) total);
+    const int got = fis->read (buf.data(), total);
+    if (got <= 0) return false;
+    int pos = 0;
+    if ((hdr[5] & 0x40) != 0)
+    {
+        if (got < 4) return false;
+        const unsigned extSize = v4 ? syncsafe ((const unsigned char*) buf.data())
+                                    : be32 ((const unsigned char*) buf.data());
+        pos = v4 ? (int) extSize : (int) extSize + 4;
+        if (pos < 0 || pos > got) return false;
+    }
+
+    const auto* data = (const unsigned char*) buf.data();
+    while (pos + 10 <= got)
+    {
+        const char* id = buf.data() + pos;
+        if (id[0] == 0) break;
+        const unsigned size = v4 ? syncsafe (data + pos + 4) : be32 (data + pos + 4);
+        const unsigned avail = (unsigned) (got - pos - 10);
+        if (size == 0 || size > avail) break;
+        if (std::memcmp (id, "GEOB", 4) == 0)
+        {
+            if (parseGeob (data + pos + 10, (int) size, cueSeconds))
+                return true;
+        }
+        pos += 10 + (int) size;
+    }
+    return false;
+}

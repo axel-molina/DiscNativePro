@@ -110,6 +110,7 @@ target_sources(DiscNativePro
         src/audio/DjMixer.cpp
         src/audio/BeatDetector.h
         src/audio/BeatDetector.cpp
+        src/audio/BeatUtils.cpp
         src/audio/TrackSection.h
         src/audio/SectionAnalyzer.h
         src/audio/SectionAnalyzer.cpp
@@ -136,6 +137,7 @@ target_sources(DiscNativePro
         src/audio/Mp3Exporter.cpp
         src/services/FfmpegLocator.h
         src/services/FfmpegLocator.cpp
+        src/services/SeratoImport.cpp
         src/audio/SampleTrackGenerator.h
         src/audio/SampleTrackGenerator.cpp
         src/midi/MidiManager.h
@@ -219,6 +221,7 @@ target_sources(DiscNativePro
         src/ui/MixerComponent.cpp
         src/ui/LibraryComponent.h
         src/ui/LibraryComponent.cpp
+        src/ui/LibrarySearchQuery.cpp
         src/ui/YouTubeLibraryView.h
         src/ui/YouTubeLibraryView.cpp
         src/ui/UsbLibraryView.h
