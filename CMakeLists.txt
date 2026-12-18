@@ -111,6 +111,8 @@ target_sources(DiscNativePro
         src/audio/BeatDetector.h
         src/audio/BeatDetector.cpp
         src/audio/BeatUtils.cpp
+        src/audio/SilenceDetector.cpp
+        src/audio/ReplayGain.cpp
         src/audio/TrackSection.h
         src/audio/SectionAnalyzer.h
         src/audio/SectionAnalyzer.cpp

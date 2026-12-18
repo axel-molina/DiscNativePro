@@ -140,6 +140,71 @@ namespace
         return std::abs (value - v) <= 0.5;
     }
 
+    // --- tonalidad: notacion musical ("Am", "F#m", "C") o Camelot ("8A") ---
+    juce::String keyToCamelot (juce::String s)
+    {
+        s = s.trim();
+        if (s.isEmpty()) return {};
+        // "8A / Am": usar la parte que ya sea Camelot
+        const int slash = s.indexOfChar ('/');
+        juce::String a = (slash > 0 ? s.substring (0, slash) : s).trim().toUpperCase();
+        juce::String b = slash > 0 ? s.substring (slash + 1).trim() : juce::String();
+        auto isCamelot = [] (const juce::String& v)
+        {
+            if (v.length() < 2) return false;
+            const auto letter = v[v.length() - 1];
+            if (letter != 'A' && letter != 'B') return false;
+            for (int i = 0; i < v.length() - 1; ++i)
+                if (! juce::CharacterFunctions::isDigit (v[i])) return false;
+            return v.getIntValue() >= 1 && v.getIntValue() <= 12;
+        };
+        if (isCamelot (a)) return a;
+        if (isCamelot (b.toUpperCase())) return b.toUpperCase();
+        // nota: Am / F#m / C / Bb ...
+        juce::String s2 = b.isNotEmpty() ? b : s;
+        const bool minor = s2.length() >= 2 && (s2.endsWithChar ('m') || s2.endsWithChar ('M'));
+        juce::String note = minor ? s2.dropLastCharacters (1) : s2;
+        note = note.trim().toUpperCase();
+        if (note == "DB") note = "C#";
+        else if (note == "EB") note = "D#";
+        else if (note == "GB") note = "F#";
+        else if (note == "AB") note = "G#";
+        else if (note == "BB") note = "A#";
+        if (minor)
+        {
+            if (note == "G#") return "1A"; if (note == "D#") return "2A";
+            if (note == "A#") return "3A"; if (note == "F") return "4A";
+            if (note == "C") return "5A";  if (note == "G") return "6A";
+            if (note == "D") return "7A";  if (note == "A") return "8A";
+            if (note == "E") return "9A";  if (note == "B") return "10A";
+            if (note == "F#") return "11A"; if (note == "C#") return "12A";
+        }
+        else
+        {
+            if (note == "B") return "1B";  if (note == "F#") return "2B";
+            if (note == "C#") return "3B"; if (note == "G#") return "4B";
+            if (note == "D#") return "5B"; if (note == "A#") return "6B";
+            if (note == "F") return "7B";  if (note == "C") return "8B";
+            if (note == "G") return "9B";  if (note == "D") return "10B";
+            if (note == "A") return "11B"; if (note == "E") return "12B";
+        }
+        return {};
+    }
+
+    bool keysCompatible (const juce::String& a, const juce::String& b)
+    {
+        const auto ca = keyToCamelot (a);
+        const auto cb = keyToCamelot (b);
+        if (ca.isEmpty() || cb.isEmpty()) return false;
+        if (ca.equalsIgnoreCase (cb)) return true;
+        const int na = ca.dropLastCharacters (1).getIntValue();
+        const int nb = cb.dropLastCharacters (1).getIntValue();
+        const bool sameLetter = ca[ca.length() - 1] == cb[cb.length() - 1];
+        if (! sameLetter) return na == nb; // relativa mayor/menor
+        int diff = std::abs (na - nb);
+        diff = juce::jmin (diff, 12 - diff);
+        return diff == 1; // vecinas en la rueda
+    }
     struct Term { juce::String field; juce::String value; bool negate = false; };
 
     bool matchText (const LibrarySearch::TrackFields& f, const juce::String& field, juce::String value)
@@ -203,6 +268,22 @@ namespace
                 if (parseDouble (stripQuotes (value), v))
                     r = (f.rating == (int) v);
             }
+            else if (field == "key" || field == "k")
+            {
+                if (fuzzy) r = keysCompatible (f.key, stripQuotes (value));
+                else r = matchText (f, field, value);
+            }
+            else if (field == "type" || field == "ext")
+            {
+                auto ext = f.filePath.fromLastOccurrenceOf (".", false, false).toLowerCase();
+                auto want = stripQuotes (value).trim().toLowerCase();
+                if (want.startsWithChar ('.')) want = want.substring (1);
+                r = ext == want;
+            }
+            else if (field == "id")
+                r = equalsCI (f.id, stripQuotes (value));
+            else if (field == "structure")
+                r = containsCI (f.structure, stripQuotes (value));
             else
                 r = matchText (f, field, value);
 

@@ -49,7 +49,7 @@ namespace
         return {};
     }
 
-    bool parseMarkers2 (const unsigned char* d, int n, std::array<double, 8>& out)
+    bool parseMarkers2 (const unsigned char* d, int n, SeratoImport::MarkerData& out)
     {
         if (n < 2 || d[0] != 0x01 || d[1] != 0x01)
             return false;
@@ -92,9 +92,33 @@ namespace
             {
                 const int index = (int) e[1];
                 const unsigned posMs = be32 (e + 2);
-                if (index < 8)
+                int labelLen = 0;
+                while (12 + labelLen < en && e[12 + labelLen] != 0) ++labelLen;
+                if (index >= 0 && index < 8)
                 {
-                    out[(size_t) index] = (double) posMs / 1000.0;
+                    out.cueSeconds[(size_t) index] = (double) posMs / 1000.0;
+                    out.cueLabels[(size_t) index] = juce::String::createStringFromData (
+                        (const char*) e + 12, labelLen);
+                    out.cueColors[(size_t) index] = ((int) e[7] << 16) | ((int) e[8] << 8) | (int) e[9];
+                    any = true;
+                }
+            }
+            else if (name == "LOOP" && en >= 21 && e[0] == 0
+                     && be32 (e + 10) == 0xFFFFFFFFu && e[14] == 0 && e[18] == 0)
+            {
+                const int index = (int) e[1];
+                const unsigned startMs = be32 (e + 2);
+                const unsigned endMs = be32 (e + 6);
+                int labelLen = 0;
+                while (20 + labelLen < en && e[20 + labelLen] != 0) ++labelLen;
+                if (endMs > startMs)
+                {
+                    SeratoImport::MarkerData::Loop lp;
+                    lp.index = index;
+                    lp.startSecs = (double) startMs / 1000.0;
+                    lp.endSecs = (double) endMs / 1000.0;
+                    lp.label = juce::String::createStringFromData ((const char*) e + 20, labelLen);
+                    out.loops.push_back (lp);
                     any = true;
                 }
             }
@@ -102,8 +126,7 @@ namespace
         }
         return any;
     }
-
-    bool parseGeob (const unsigned char* d, int n, std::array<double, 8>& out)
+    bool parseGeob (const unsigned char* d, int n, SeratoImport::MarkerData& out)
     {
         if (n < 4) return false;
         const int encoding = (int) d[0];
@@ -125,9 +148,9 @@ namespace
     }
 } // namespace
 
-bool SeratoImport::readHotCues (const juce::File& file, std::array<double, 8>& cueSeconds)
+bool SeratoImport::readMarkers (const juce::File& file, MarkerData& out)
 {
-    cueSeconds.fill (0.0);
+    out = MarkerData {};
     if (! file.existsAsFile()) return false;
     std::unique_ptr<juce::FileInputStream> fis (file.createInputStream());
     if (fis == nullptr) return false;
@@ -163,11 +186,23 @@ bool SeratoImport::readHotCues (const juce::File& file, std::array<double, 8>& c
         if (size == 0 || size > avail) break;
         if (std::memcmp (id, "GEOB", 4) == 0)
         {
-            if (parseGeob (data + pos + 10, (int) size, cueSeconds))
+            if (parseGeob (data + pos + 10, (int) size, out))
                 return true;
         }
         pos += 10 + (int) size;
     }
+    return false;
+}
+
+bool SeratoImport::readHotCues (const juce::File& file, std::array<double, 8>& cueSeconds)
+{
+    cueSeconds.fill (0.0);
+    MarkerData md;
+    if (! readMarkers (file, md))
+        return false;
+    cueSeconds = md.cueSeconds;
+    for (double c : cueSeconds)
+        if (c > 0.0) return true;
     return false;
 }
 

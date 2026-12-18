@@ -228,6 +228,8 @@ public:
     // análisis; los valores detectados se conservan para resetGrid().
     void setGridBpm(double bpm);          // clamp 40..250, recalcula currentBpm con el pitch
     void setFirstBeatOffset(double sec);  // clamp [0, duración]
+    void setReplayGainDb(double db);       // ganancia lineal para AudioEngine (ReplayGain 2)
+    float getReplayGainLinear() const { return replayGainLinear.load(); }
     void resetGrid();                     // vuelve a los valores detectados
     bool hasGridOverride() const { return gridBpmOverride.load() > 0.0 || gridOffsetOverride.load() >= 0.0; }
     double getDetectedBpm() const    { return detectedBpm.load(); }
@@ -336,6 +338,7 @@ private:
     std::atomic<double> cuePositionSeconds { 0.0 };
     std::atomic<double> originalBpm { 0.0 };
     std::atomic<double> currentBpm { 0.0 };
+    std::atomic<float> replayGainLinear { 1.0f };
     std::atomic<double> firstBeatOffsetSeconds { 0.0 };
 
     // P16: grid corregido a mano. detected* guarda lo que publicó el análisis

@@ -253,6 +253,46 @@ void LibraryCacheManager::updateGrid(const juce::File& file, double gridBpm, dou
         requestSave(); // A3
 }
 
+void LibraryCacheManager::updateSilence(const juce::File& file, double startSecs, double endSecs)
+{
+    const auto path = file.getFullPathName();
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        auto it = cache.find(path);
+        if (it == cache.end())
+        {
+            CachedTrackMetadata meta;
+            meta.title = file.getFileNameWithoutExtension();
+            meta.lastModifiedTime = file.getLastModificationTime().toMilliseconds();
+            meta.fileSizeBytes = file.getSize();
+            it = cache.emplace(path, std::move(meta)).first;
+        }
+        it->second.silenceStart = startSecs;
+        it->second.silenceEnd = endSecs;
+        isDirty = true;
+    }
+    requestSave();
+}
+
+void LibraryCacheManager::updateReplayGain(const juce::File& file, double gainDb)
+{
+    const auto path = file.getFullPathName();
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        auto it = cache.find(path);
+        if (it == cache.end())
+        {
+            CachedTrackMetadata meta;
+            meta.title = file.getFileNameWithoutExtension();
+            meta.lastModifiedTime = file.getLastModificationTime().toMilliseconds();
+            meta.fileSizeBytes = file.getSize();
+            it = cache.emplace(path, std::move(meta)).first;
+        }
+        it->second.replayGainDb = gainDb;
+        isDirty = true;
+    }
+    requestSave();
+}
 void LibraryCacheManager::updateHotCues(const juce::File& file, const std::array<double, 8>& hotCues)
 {
     auto path = file.getFullPathName();
@@ -507,7 +547,9 @@ void LibraryCacheManager::loadCache()
                 meta.fileSizeBytes = static_cast<juce::int64>(itemObj->getProperty("size"));
                 meta.gridBpm = static_cast<double>(itemObj->getProperty("gridBpm"));
                 meta.gridFirstBeatOffset = static_cast<double>(itemObj->getProperty("gridOffset"));
-                if (auto* hcArr = itemObj->getProperty("hotCues").getArray())
+                meta.silenceStart = static_cast<double>(itemObj->getProperty("silenceStart"));
+                meta.silenceEnd = static_cast<double>(itemObj->getProperty("silenceEnd"));
+                meta.replayGainDb = static_cast<double>(itemObj->getProperty("replayGainDb"));                if (auto* hcArr = itemObj->getProperty("hotCues").getArray())
                 {
                     // F1: las cachés viejas de 4 cues cargan y completan con 0.
                     for (int i = 0; i < 8 && i < (int)hcArr->size(); ++i)
@@ -700,7 +742,9 @@ void LibraryCacheManager::saveCache()
         itemObj->setProperty("size", meta.fileSizeBytes);
         itemObj->setProperty("gridBpm", meta.gridBpm);
         itemObj->setProperty("gridOffset", meta.gridFirstBeatOffset);
-        juce::Array<juce::var> hcArr;
+        itemObj->setProperty("silenceStart", meta.silenceStart);
+        itemObj->setProperty("silenceEnd", meta.silenceEnd);
+        itemObj->setProperty("replayGainDb", meta.replayGainDb);        juce::Array<juce::var> hcArr;
         for (const auto hc : meta.hotCues)
             hcArr.add(hc);
         itemObj->setProperty("hotCues", hcArr);

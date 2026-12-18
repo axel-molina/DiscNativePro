@@ -23,7 +23,10 @@ struct CachedTrackMetadata
     // P16: beat grid corregido a mano. gridBpm <= 0 = sin corrección.
     double gridBpm { 0.0 };
     double gridFirstBeatOffset { 0.0 };
-    // P27: hotcues persistentes por pista (segundos; 0 = vacío). F1: 8 slots.
+    // Silencio al inicio/fin (segundos, umbral -60 dB) y ganancia ReplayGain 2 (dB).
+    double silenceStart { 0.0 };
+    double silenceEnd { 0.0 };
+    double replayGainDb { 0.0 };    // P27: hotcues persistentes por pista (segundos; 0 = vacío). F1: 8 slots.
     std::array<double, 8> hotCues {};
     juce::int64 lastModifiedTime { 0 };
     juce::int64 fileSizeBytes { 0 };
@@ -56,7 +59,8 @@ public:
     void storeTrack(const juce::File& file, const CachedTrackMetadata& meta, bool autoSave = false);
     void updateBpmAndKey(const juce::File& file, double bpm, const juce::String& key, double duration = 0.0);
     void updateGrid(const juce::File& file, double gridBpm, double gridFirstBeatOffset);
-    void updateSections(const juce::File& file, const std::vector<TrackSection>& sections,
+    void updateSilence(const juce::File& file, double startSecs, double endSecs);
+    void updateReplayGain(const juce::File& file, double gainDb);    void updateSections(const juce::File& file, const std::vector<TrackSection>& sections,
                         double bpm, double firstBeatOffset);
     void updateKeySections(const juce::File& file, const std::vector<KeySectionResult>& keySections);
     // F3: la versión la aporta DeckPlayer (este módulo no conoce su constante).

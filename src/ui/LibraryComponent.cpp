@@ -1,6 +1,8 @@
 #include "LibraryComponent.h"
 #include "LibrarySearchQuery.h"
 #include "../services/SeratoImport.h"
+#include "../audio/SilenceDetector.h"
+#include "../audio/ReplayGain.h"
 #include "DjLookAndFeel.h"
 #include "BpmFormat.h"
 #include "DeckComponent.h"
@@ -994,6 +996,19 @@ public:
                                 sections.clear();
                             }
                         }
+                    }
+
+                    // Silencio inicial/final y ganancia ReplayGain 2 (si la cache aun no los tiene).
+                    if (!threadShouldExit() && (!haveCache || cachedMeta.silenceEnd <= 0.0
+                                                || cachedMeta.replayGainDb == 0.0))
+                    {
+                        auto silence = SilenceDetector::analyze(*reader);
+                        if (silence.valid && nextFile.existsAsFile())
+                            LibraryCacheManager::getInstance().updateSilence(
+                                nextFile, silence.firstSoundSecs, silence.lastSoundSecs);
+                        auto rg = ReplayGain::analyze(*reader);
+                        if (rg.valid && nextFile.existsAsFile())
+                            LibraryCacheManager::getInstance().updateReplayGain(nextFile, rg.gainDb);
                     }
 
                     if (callback && !threadShouldExit())
@@ -2351,6 +2366,8 @@ void LibraryComponent::filterTracks(const juce::String& query)
             f.bpm = t.bpm;
             f.duration = t.duration;
             f.rating = t.rating;
+            f.id = t.id;
+            f.structure = t.structureSignature;
             if (! LibrarySearch::matches (f, query))
                 continue;
         }

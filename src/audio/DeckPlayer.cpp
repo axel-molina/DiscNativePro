@@ -2485,6 +2485,12 @@ void DeckPlayer::releaseLoopRoll()
     // con slip: el hilo de audio desengancha y retoma en la posicion virtual
 }
 
+void DeckPlayer::setReplayGainDb(double db)
+{
+    const double clamped = juce::jlimit(-15.0, 15.0, db);
+    replayGainLinear.store((float) std::pow(10.0, clamped / 20.0));
+}
+
 void DeckPlayer::setGridBpm(double bpm)
 {
     const double clamped = juce::jlimit(40.0, 250.0, bpm);

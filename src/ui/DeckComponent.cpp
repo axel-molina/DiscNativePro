@@ -689,11 +689,16 @@ bool DeckComponent::loadAudioFileNow(const juce::File& file, LoadOrigin origin)
         // P16: si esta pista tiene grid corregido y persistido, se aplica
         // sincrónicamente (el publish del análisis lo respeta vía override).
         // Va antes de los labels para que el BPM mostrado sea el corregido.
+        deck.setReplayGainDb(0.0);
         CachedTrackMetadata meta;
-        if (LibraryCacheManager::getInstance().getTrack(file, meta) && meta.gridBpm > 0.0)
+        if (LibraryCacheManager::getInstance().getTrack(file, meta))
         {
-            deck.setGridBpm(meta.gridBpm);
-            deck.setFirstBeatOffset(meta.gridFirstBeatOffset);
+            if (meta.gridBpm > 0.0)
+            {
+                deck.setGridBpm(meta.gridBpm);
+                deck.setFirstBeatOffset(meta.gridFirstBeatOffset);
+            }
+            deck.setReplayGainDb(meta.replayGainDb);
         }
 
         auto cleanTitle = deck.getTrackTitle().replaceCharacter('_', ' ');
