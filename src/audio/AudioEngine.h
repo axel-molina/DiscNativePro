@@ -89,6 +89,11 @@ public:
     // Returns false when the sync is not applicable (other deck unloaded / invalid BPM).
     bool syncDeckTo(int deckIndex);
     void releaseSyncLock();
+    // Estado del enganche para la UI. El enganche se pinta en el ESCLAVO: el
+    // master es la referencia y no recibe pitch, asi que la bandeja master no
+    // debe verse enganchada.
+    bool isSyncLocked() const noexcept { return syncLockActive.load (std::memory_order_acquire); }
+    int syncLockMasterIndex() const noexcept { return syncLockMaster.load (std::memory_order_acquire); }
     void setCrossfader(float val);
     void applyTempoBlend(float crossfaderVal);
 
@@ -169,6 +174,9 @@ private:
     mutable juce::File customRecordDir;
 
     // P3-ter: controlador de fase por bloque (audio thread). Sin allocs ni locks nuevos.
+    // Todo este bloque lo escribe UNICAMENTE processPhaseAlign() (hilo de audio).
+    // El hilo de mensajes no lo toca: publica su intencion en phaseCmd y el
+    // controlador la consume al entrar. Asi no hay carrera entre hilos.
     enum class PhaseAlignState { Idle, Settle, Measure };
     PhaseAlignState phaseAlignState { PhaseAlignState::Idle };
     int phaseAlignMasterIndexVal { 0 };
@@ -181,6 +189,15 @@ private:
     bool phaseAlignArmedFlag { false };
     bool phaseNudgeActiveFlag { false };
     float phaseAppliedNudgeVal { 0.0f }; // ultimo bend escrito por el controlador
+
+    // Intencion del hilo de mensajes hacia el controlador de fase. Un solo
+    // atómico codifica el comando y el master para que el orden se preserve:
+    // 0 = nada, 1 = soltar, 2 = armar con master 0, 3 = armar con master 1.
+    static constexpr int phaseCmdNone = 0;
+    static constexpr int phaseCmdRelease = 1;
+    static constexpr int phaseCmdArmMaster0 = 2;
+    static constexpr int phaseCmdArmMaster1 = 3;
+    std::atomic<int> phaseCmd { phaseCmdNone };
 
     // Un seek manual manda: desarma la alineacion hasta el proximo armPhaseAlign
     // (cruce del crossfader al centro) o hasta reactivar Tempo Blend. Sin esto el
@@ -198,6 +215,11 @@ private:
     juce::uint32 lastUserSeek2 { 0 };
 
     void processPhaseAlign();
+    // Los tres helpers de abajo solo tocan atomicos (cualquier hilo) salvo
+    // releasePhaseState(), que es exclusivo del hilo de audio.
+    void dropSyncLockAtomics();
+    void releasePhaseState();
+    void releaseSyncLockNow();
 
     // Abre el dispositivo por defecto intentando 2 entradas + 4 salidas (mic);
     // si el dispositivo no tiene entradas, cae a solo salida. Actualiza

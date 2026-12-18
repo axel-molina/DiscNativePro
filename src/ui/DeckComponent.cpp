@@ -88,32 +88,42 @@ DeckComponent::DeckComponent(int deckNum, DeckPlayer& player, AudioEngine& audio
                                 juce::Colour::fromRGB(142, 149, 165),
                                 juce::Colour::fromRGB(142, 149, 165),
                                 juce::Colour::fromRGB(38, 43, 56));
-    syncButton.setClickingTogglesState(false);
+    syncButton.setClickingTogglesState(true);
     syncButton.setToggleState(false, juce::dontSendNotification);
     syncButton.onClick = [this]() {
+        // El enganche se pinta en el ESCLAVO: el master es la referencia y no
+        // recibe pitch, asi que no debe verse enganchado.
+        const bool wasLocked = engine.isSyncLocked() && engine.syncLockMasterIndex() != deckIndex;
         const bool applied = engine.syncDeckTo(deckIndex);
+        const bool lockedNow = engine.isSyncLocked() && engine.syncLockMasterIndex() != deckIndex;
 
-        const juce::Colour neutralBg     = juce::Colour::fromRGB(24, 27, 36);
-        const juce::Colour neutralFg     = juce::Colour::fromRGB(142, 149, 165);
-        const juce::Colour neutralBorder = juce::Colour::fromRGB(38, 43, 56);
+        // Un clic nuevo manda sobre cualquier flash anterior.
+        syncFlashActive = false;
 
-        if (applied)
-            syncButton.setCustomColours(juce::Colour::fromRGB(37, 99, 235), juce::Colours::white,
-                                        juce::Colours::white, juce::Colour::fromRGB(59, 130, 246));
-        else
+        // syncDeckTo devuelve false tanto si el sync no era aplicable (otra bandeja
+        // vacia / BPM invalido) como si acaba de soltar un enganche por toggle.
+        // Soltar es la unica causa sin error: estaba enganchado y ahora no lo esta.
+        if (!applied && !(wasLocked && !lockedNow))
+        {
+            syncShownLocked = lockedNow;
+            syncFlashActive = true;
+            syncButton.setToggleState(lockedNow, juce::dontSendNotification);
             syncButton.setCustomColours(juce::Colour::fromRGB(180, 118, 20), juce::Colours::white,
                                         juce::Colours::white, juce::Colour::fromRGB(217, 155, 40));
 
-        // One-shot flash: blue when applied (1.5 s), amber when not applicable (0.8 s).
-        juce::Component::SafePointer<DeckComponent> safe (this);
-        DjButton* btn = &syncButton;
-        juce::Timer::callAfterDelay(applied ? 1500 : 800,
-            [safe, btn, neutralBg, neutralFg, neutralBorder]() {
+            juce::Component::SafePointer<DeckComponent> safe (this);
+            juce::Timer::callAfterDelay(800, [safe]() {
                 if (safe == nullptr) return;
-                btn->setCustomColours(neutralBg, neutralFg, neutralFg, neutralBorder);
+                safe->syncFlashActive = false;
+                safe->updateSyncButton(true);
             });
+            return;
+        }
+
+        updateSyncButton();
     };
     addAndMakeVisible(syncButton);
+    updateSyncButton();
 
     // Key Lock / Master Tempo toggle (default ON)
     keyLockButton.setText("KEY");
@@ -1868,6 +1878,24 @@ void DeckComponent::updateKeyLockButton()
                                    on ? juce::Colour::fromRGB(34, 197, 94).withAlpha(0.5f) : juce::Colour::fromRGB(38, 43, 56));
 }
 
+void DeckComponent::updateSyncButton(bool force)
+{
+    // El flash ambar manda hasta que expire; despues el estado real del engine.
+    if (syncFlashActive && !force) return;
+
+    // El enganche se pinta en el esclavo: el master es la referencia.
+    const bool locked = engine.isSyncLocked() && engine.syncLockMasterIndex() != deckIndex;
+    if (!force && locked == syncShownLocked) return;
+
+    syncShownLocked = locked;
+    syncButton.setToggleState(locked, juce::dontSendNotification);
+    // Azul = enganche activo, neutro = suelto (mismo patron que KEY).
+    syncButton.setCustomColours(locked ? juce::Colour::fromRGB(37, 99, 235) : juce::Colour::fromRGB(24, 27, 36),
+                                locked ? juce::Colours::white : juce::Colour::fromRGB(142, 149, 165),
+                                locked ? juce::Colours::white : juce::Colour::fromRGB(142, 149, 165),
+                                locked ? juce::Colour::fromRGB(59, 130, 246) : juce::Colour::fromRGB(38, 43, 56));
+}
+
 void DeckComponent::updateKeyShiftDisplay()
 {
     const int st = deck.getKeyShiftSemitones();
@@ -2111,6 +2139,10 @@ void DeckComponent::updateLabels()
 void DeckComponent::timerCallback()
 {
     jogWheel.updateAngle();
+    // El enganche puede soltarse por cuatro caminos silenciosos (carga de pista,
+    // toggle, TEMPO BLEND y el propio controlador de fase): el estado se lee del
+    // engine, no del boton.
+    updateSyncButton();
     if (isVideoMode)
     {
         updateVideoPlaybackState();

@@ -118,6 +118,7 @@ private:
     void refreshJogWheelVisibility();
     void updateLabels();
     void updateKeyLockButton();
+    void updateSyncButton(bool force = false);
     void updateKeyShiftDisplay();
     // F2: pinta el badge con la tonalidad del tramo actual y el estado de
     // modulación. force = true tras una carga (hay que repintar colores).
@@ -180,6 +181,10 @@ private:
 
     // Pitch Section (Side edge)
     DjButton syncButton { "SYNC" };
+    // Ultimo estado del enganche pintado, para no repintar en cada tick del timer.
+    bool syncShownLocked { false };
+    // Flash ambar en curso (sync no aplicable). Manda sobre el estado del engine.
+    bool syncFlashActive { false };
     DjButton keyLockButton { "KEY" };
     DjButton keyShiftDownButton; // P20: Key Shift -1 st
     DjButton keyShiftUpButton;   // P20: Key Shift +1 st

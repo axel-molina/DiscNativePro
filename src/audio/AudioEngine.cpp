@@ -754,23 +754,42 @@ bool AudioEngine::syncDeckTo(int deckIndex)
     return true;
 }
 
+void AudioEngine::dropSyncLockAtomics()
+{
+    syncLockActive.store (false);
+    phaseUserOverride.store (true);
+    if (std::abs (deck1.getPitchBend()) > 1e-6f || std::abs (deck2.getPitchBend()) > 1e-6f)
+    {
+        deck1.setPitchBend (0.0f);
+        deck2.setPitchBend (0.0f);
+    }
+}
+
+void AudioEngine::releasePhaseState()
+{
+    phaseAlignState = PhaseAlignState::Idle;
+    phaseAlignArmedFlag = false;
+    phaseAlignSeekCount = 0;
+    phaseNudgeActiveFlag = false;
+    phaseAppliedNudgeVal = 0.0f;
+}
+
 void AudioEngine::releaseSyncLock()
 {
     // Limpieza completa (la usan el toggle, TEMPO BLEND, la carga de pista, el
     // seek manual y la intervencion de pitch): no debe quedar una alineacion armada.
-    syncLockActive.store (false);
-    phaseAlignState = PhaseAlignState::Idle;
-    phaseAlignArmedFlag = false;
-    phaseAlignSeekCount = 0;
-    phaseUserOverride.store (true);
-    if (phaseNudgeActiveFlag || std::abs (deck1.getPitchBend()) > 1e-6f
-        || std::abs (deck2.getPitchBend()) > 1e-6f)
-    {
-        deck1.setPitchBend (0.0f);
-        deck2.setPitchBend (0.0f);
-        phaseAppliedNudgeVal = 0.0f;
-        phaseNudgeActiveFlag = false;
-    }
+    // El estado de fase lo escribe solo el hilo de audio, asi que aca se pide y
+    // processPhaseAlign() lo aplica en el siguiente bloque.
+    dropSyncLockAtomics();
+    phaseCmd.store (phaseCmdRelease, std::memory_order_release);
+}
+
+void AudioEngine::releaseSyncLockNow()
+{
+    // Misma limpieza desde el propio controlador de fase, que ya es el dueno del
+    // estado: no hace falta pasar por phaseCmd.
+    dropSyncLockAtomics();
+    releasePhaseState();
 }
 
 void AudioEngine::setCrossfader(float val)
@@ -869,18 +888,33 @@ double AudioEngine::quantizedSeekDelta(double errorSec, double interval)
 
 void AudioEngine::armPhaseAlign(int masterDeckIndex)
 {
-    phaseAlignMasterIndexVal = masterDeckIndex == 0 ? 0 : 1;
-    phaseAlignState = PhaseAlignState::Settle;
-    phaseAlignSettleBlocks = 0;
-    phaseAlignSeekCount = 0;
-    phaseAlignArmedFlag = true;
-    phaseNudgeActiveFlag = false;
-    phaseAppliedNudgeVal = 0.0f;
+    // Solo publica la intencion: el estado de fase lo escribe processPhaseAlign().
+    phaseCmd.store (masterDeckIndex == 0 ? phaseCmdArmMaster0 : phaseCmdArmMaster1,
+                    std::memory_order_release);
     phaseUserOverride.store(false); // el cruce al centro vuelve a ceder el mando
 }
 
 void AudioEngine::processPhaseAlign()
 {
+    // Los pedidos del hilo de mensajes se consumen ANTES de cualquier guard: una
+    // suelta pendiente tiene que aplicarse aunque las bandejas esten paradas o
+    // sin cargar, y un armado no puede quedarse sin efecto por un return temprano.
+    const int cmd = phaseCmd.exchange (phaseCmdNone, std::memory_order_acq_rel);
+    if (cmd == phaseCmdRelease)
+    {
+        releasePhaseState();
+    }
+    else if (cmd != phaseCmdNone)
+    {
+        phaseAlignMasterIndexVal = cmd - phaseCmdArmMaster0;
+        phaseAlignState = PhaseAlignState::Settle;
+        phaseAlignSettleBlocks = 0;
+        phaseAlignSeekCount = 0;
+        phaseAlignArmedFlag = true;
+        phaseNudgeActiveFlag = false;
+        phaseAppliedNudgeVal = 0.0f;
+    }
+
     // Lo arma TEMPO BLEND (al cruzar el fader) o el boton SYNC; con este
     // segundo sigue trabado aunque TEMPO BLEND este apagado.
     if (!tempoBlendActive.load() && !phaseAlignArmedFlag && !syncLockActive.load()) return;
@@ -930,7 +964,7 @@ void AudioEngine::processPhaseAlign()
             phaseAppliedNudgeVal = 0.0f;
             phaseNudgeActiveFlag = false;
         }
-        releaseSyncLock();
+        releaseSyncLockNow();
         return;
     }
 
@@ -942,7 +976,7 @@ void AudioEngine::processPhaseAlign()
         const float actual = slaveDeck.getPitchPercent();
         if (std::abs (actual - applied) > 0.005f)
         {
-            releaseSyncLock();
+            releaseSyncLockNow();
             return;
         }
     }
